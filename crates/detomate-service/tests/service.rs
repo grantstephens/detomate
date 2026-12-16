@@ -1148,6 +1148,82 @@ fn error_of(r: &Resp) -> (StatusCode, Value) {
     (r.status, r.json()["error"].clone())
 }
 
+/// `HEAVY` with the network module on and room above the base difficulty for the proxy scaling.
+const HEAVY_PROXY: &str = r#"
+[net]
+trusted_proxies = ["10.0.0.0/8"]
+[service]
+admin_token = "sekrit"
+[stage2]
+min_bits = 4
+max_bits = 4
+[heavy]
+mem_log2 = 10
+count = 2
+min_bits = 2
+max_bits = 8
+[engine.modules.asn_geo_rdns]
+mode = "on"
+[engine.modules.heavy_rate_vs_probe]
+mode = "on"
+[engine.threshold.explicit]
+low = 0.42
+high = 0.95
+"#;
+
+/// Bits of the heavy puzzle a client at `ip` is given (its own address, so not a trusted proxy).
+async fn heavy_bits_for(toml: &str, ip: &str) -> u64 {
+    let env = Env::new(toml);
+    let r = env
+        .get(
+            "/__detomate/check",
+            PROXY,
+            &[
+                ("x-forwarded-for", ip),
+                ("x-forwarded-uri", "/"),
+                ("user-agent", CHROME),
+            ],
+        )
+        .await;
+    let probe = r.challenge();
+    env.advance(100);
+    let r = env
+        .post(
+            ANSWER,
+            ip,
+            &answer_body(&probe, "interstitial", &s0(), s1()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let next = r.json();
+    assert_eq!(next["next"], "heavy", "{next}");
+    next["bits"].as_u64().unwrap()
+}
+
+#[tokio::test]
+async fn a_proxy_looking_client_gets_a_bigger_heavy_puzzle() {
+    let home = heavy_bits_for(HEAVY_PROXY, BROWSER).await;
+    let hosting = heavy_bits_for(HEAVY_PROXY, HOSTING_IP).await;
+    assert_eq!(home, 2, "no proxy evidence adds nothing to the base");
+    assert!(hosting > home, "hosting {hosting} vs home {home}");
+    assert!(
+        hosting <= 2 + 4,
+        "capped at the configured extra bits: {hosting}"
+    );
+    // Switching the scaling off gives both the base difficulty.
+    let off = HEAVY_PROXY.replace(
+        "max_bits = 8
+",
+        "max_bits = 8
+proxy_bits_per_nat = 0.0
+",
+    );
+    assert_eq!(heavy_bits_for(&off, HOSTING_IP).await, 2);
+    // The total never passes `max_bits`.
+    let tight = HEAVY_PROXY.replace("max_bits = 8", "max_bits = 2");
+    assert_eq!(heavy_bits_for(&tight, HOSTING_IP).await, 2);
+}
+
 #[tokio::test]
 async fn a_client_that_hashes_as_it_did_before_passes_the_heavy_stage() {
     let env = Env::new(HEAVY);

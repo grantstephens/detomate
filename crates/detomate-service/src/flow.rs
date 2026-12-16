@@ -546,7 +546,8 @@ impl Flow {
         let (scores, decision) =
             self.evaluate(Stage::Probe, now_ms, &sig, &cli, true, self.label(headers));
         if let (Decision::Heavy, Some(payload), Some(probe_hps)) = (decision, kept, hps) {
-            let info = self.issue_heavy(&req.load, sig, payload, probe_hps, now_ms)?;
+            let info =
+                self.issue_heavy(&req.load, sig, payload, probe_hps, scores.proxy, now_ms)?;
             return Ok(Answered {
                 next: Next::new(NextKind::Heavy(info)),
                 cookie_note: None,
@@ -845,10 +846,11 @@ impl Flow {
         mut sig: Signals,
         payload: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
         probe_hps: f64,
+        proxy: f32,
         now_ms: u64,
     ) -> Result<HeavyInfo, ApiError> {
         let h = &self.config.heavy;
-        let bits = detomate_pow::heavy_difficulty(
+        let base = detomate_pow::heavy_difficulty(
             sizing_hps(h, sig.ua.as_deref(), probe_hps),
             h.target_ms,
             h.mem_log2,
@@ -858,6 +860,9 @@ impl Flow {
                 max_bits: h.max_bits,
             },
         );
+        let bits = base
+            .saturating_add(proxy_extra_bits(h, proxy))
+            .min(h.max_bits);
         let ctx: [u8; 32] = Sha256::digest(load.as_bytes()).into();
         let issued = self
             .tokens
@@ -1031,6 +1036,17 @@ fn sizing_hps(h: &crate::config::HeavyCfg, ua_header: Option<&str>, probe_hps: f
     probe_hps.max(floor)
 }
 
+/// Bits added to the heavy puzzle for a client that looks proxied: `proxy_bits_per_nat` times the
+/// positive log-odds of the proxy score, rounded, capped at `proxy_max_extra_bits`. A neutral or
+/// human-looking connection (score at or under 0.5) adds nothing.
+fn proxy_extra_bits(h: &crate::config::HeavyCfg, proxy: f32) -> u8 {
+    let p = f64::from(proxy).clamp(1e-6, 1.0 - 1e-6);
+    let nats = (p / (1.0 - p)).ln().max(0.0);
+    let bits = (h.proxy_bits_per_nat * nats).round();
+    // Saturating float-to-int cast; NaN (a non-finite config is rejected at startup) maps to 0.
+    (bits as u8).min(h.proxy_max_extra_bits)
+}
+
 pub fn band(auto: f32, low: f32, high: f32) -> u8 {
     if auto < low {
         0
@@ -1201,7 +1217,32 @@ fn escape_html(out: &mut String, s: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::sizing_hps;
+    use super::{proxy_extra_bits, sizing_hps};
+
+    #[test]
+    fn proxy_scaling_adds_bits_for_proxy_like_scores_only() {
+        let h = crate::config::HeavyCfg::default(); // 3 bits per nat, at most 4 extra
+        // Neutral, human-looking and out-of-range scores add nothing.
+        for p in [0.0, 0.3, 0.5, f32::NAN] {
+            assert_eq!(proxy_extra_bits(&h, p), 0, "{p}");
+        }
+        // A hosting address reads 0.84 nats of proxy evidence: sigma(0.84) = 0.699, 2.5 -> 3 bits.
+        assert_eq!(proxy_extra_bits(&h, 0.699), 3);
+        // 0.6 is 0.405 nats: 1.2 -> 1 bit.
+        assert_eq!(proxy_extra_bits(&h, 0.6), 1);
+        // Monotone, and capped.
+        let bits: Vec<u8> = [0.5, 0.55, 0.65, 0.75, 0.9, 1.0]
+            .map(|p| proxy_extra_bits(&h, p))
+            .to_vec();
+        assert!(bits.windows(2).all(|w| w[0] <= w[1]), "{bits:?}");
+        assert_eq!(*bits.last().unwrap(), 4);
+        // Zero per nat switches it off.
+        let off = crate::config::HeavyCfg {
+            proxy_bits_per_nat: 0.0,
+            ..h
+        };
+        assert_eq!(proxy_extra_bits(&off, 0.99), 0);
+    }
 
     #[test]
     fn heavy_is_sized_from_the_larger_of_the_probe_rate_and_the_device_floor() {

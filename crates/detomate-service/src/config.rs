@@ -142,6 +142,12 @@ pub struct HeavyCfg {
     pub floor_hps_desktop: f64,
     /// The same for phones and tablets.
     pub floor_hps_mobile: f64,
+    /// Extra puzzle bits per nat of proxy log-odds (`ln(proxy / (1 - proxy))`, positive only), so a
+    /// client that looks proxied (hosting or VPN address, timezone mismatch) pays more: each bit
+    /// doubles the work. A hosting address reads about 0.85 nats. 0 switches the scaling off.
+    pub proxy_bits_per_nat: f64,
+    /// Most bits the proxy scaling may add (the total still stops at `max_bits`).
+    pub proxy_max_extra_bits: u8,
 }
 
 impl Default for HeavyCfg {
@@ -156,6 +162,8 @@ impl Default for HeavyCfg {
             // Below the slowest real loads so far (heavy rate: desktop 1.8e6, phones 1.3e6).
             floor_hps_desktop: 1.0e6,
             floor_hps_mobile: 6.0e5,
+            proxy_bits_per_nat: 3.0,
+            proxy_max_extra_bits: 4,
         }
     }
 }
@@ -229,11 +237,18 @@ impl Config {
         if h.target_ms == 0 {
             return bad("heavy.target_ms must be positive");
         }
-        if ![h.floor_hps_desktop, h.floor_hps_mobile]
-            .iter()
-            .all(|f| f.is_finite() && *f >= 0.0)
+        if h.proxy_max_extra_bits > detomate_pow::HEAVY_MAX_BITS {
+            return bad("heavy.proxy_max_extra_bits must be at most 12");
+        }
+        if ![
+            h.floor_hps_desktop,
+            h.floor_hps_mobile,
+            h.proxy_bits_per_nat,
+        ]
+        .iter()
+        .all(|f| f.is_finite() && *f >= 0.0)
         {
-            return bad("heavy floor rates must be finite and not negative");
+            return bad("heavy floor rates and proxy_bits_per_nat must be finite and not negative");
         }
         if self.service.pass_ttl_secs == 0
             || self.service.pass_ttl_secs > detomate_token::MAX_PASS_TTL_SECS
@@ -326,6 +341,8 @@ mod tests {
             "[heavy]\nmin_bits = 5\nmax_bits = 4",
             "[heavy]\ntarget_ms = 0",
             "[heavy]\nfloor_hps_mobile = -1",
+            "[heavy]\nproxy_bits_per_nat = -0.5",
+            "[heavy]\nproxy_max_extra_bits = 13",
             "[heavy]\nbogus = 1",
             "[net]\nheader_allowlist = [\"bad header\"]",
         ] {
