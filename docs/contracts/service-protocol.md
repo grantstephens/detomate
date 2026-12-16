@@ -1,0 +1,168 @@
+# Service and client wire protocol (v1)
+
+Normative for `crates/detomate-service` (server), `crates/detomate-client` + `client/` (browser). Uses `detomate-core` (Engine, Funnel, Gate), `detomate-token` (challenges, pass notes), `detomate-pow`, `detomate-modules`. Module payload keys: `docs/contracts/modules.md`. Design background: `docs/design.md` sections "Funnel and gates", "Deployment", "Client script...", "Pass note...".
+
+`P` = URL prefix, default `/__detomate` (config `service.prefix`). All times unix **milliseconds** unless a name ends `_s`/`exp`. JSON everywhere except the server-internal tokens. Every JSON body carries `"v": 1`; servers reject `v > 1`.
+
+## Scope of v1 (deliberate cuts, stated so nobody builds them by accident)
+- Stages 1 and 2 only. A `Decision::Heavy` is handled as a gate decision (cheapest gate, else refuse) and logged `heavy stage not built`.
+- Gates: `Allow`, `Redirect(url)`, `Refuse`. The return trip from an external gate (client comes back "having passed") is NOT built; a redirect gate's token is handed over (below) and that is all.
+- No reverse-DNS lookups (`ptr` stays `None`), no UDP, no hardware probes, no TTL.
+- Pass notes act as **admission cookies** for `pass_ttl_secs` (default 3600). The design says a note should only give a head start and "never skip a stage"; that cannot be done without an engine prior and is an open design question for the owner. Do not implement head-start logic.
+
+## Flow overview
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant P as Proxy
+  participant S as Service
+  B->>P: GET /page
+  P->>S: GET P/check (forward-auth, original headers)
+  Note over S: stage 1 passive
+  alt clean
+    S-->>P: 200 + X-Detomate-* score headers
+  else needs probe
+    S-->>P: 401 interstitial HTML (load + challenge embedded)
+    B->>S: GET P/r/<load>/{s.css,b.js,i.gif,f.ico}, P/hi/<load>, P/a/loader.js
+    B->>S: GET P/h/<load> (script)
+    B->>S: POST P/api/answer
+    S-->>B: {"next":"pass"} + Set-Cookie
+    B->>P: GET /page (cookie)
+    P->>S: GET P/check (valid cookie) -> 200
+  end
+```
+Widget form: same API, but the page calls `POST P/api/start` (instead of receiving the challenge embedded) and gets the note back in JSON for a hidden form field, verified later with `POST P/api/verify`.
+
+## Endpoints (all under `P`)
+
+| Method + path | Purpose |
+|---|---|
+| `ANY  P/check` | Forward-auth. Original request described by headers (below). |
+| `POST P/api/start` | Widget entry: stage 1 then challenge. |
+| `POST P/api/answer` | Submit proof of work + client probe results. |
+| `POST P/api/verify` | Backend verifies a pass note. |
+| `GET  P/h/<load>` | Script-variant hidden URL. `204`, no body. |
+| `GET  P/hi/<load>` | Image-variant hidden URL. `200 image/gif`, 1x1 transparent. |
+| `GET  P/r/<load>/s.css` `b.js` `i.gif` `f.ico` | Per-load sub-resources for resource-fetch coherence. All `Cache-Control: no-store`. |
+| `GET  P/continue?l=<load>&r=<path>` | No-script continuation (meta refresh target). |
+| `GET  P/a/<file>` | Static client assets from `assets_dir`, whitelist: `loader.js widget.js worker.js client.js client_bg.wasm`; correct `Content-Type`; `Cache-Control: public, max-age=300`. Anything else 404. |
+| `GET  P/admin/mix` | Stage-mix readout JSON; requires `Authorization: Bearer <admin_token>`; 404 if `admin_token` unset. |
+| `GET  P/healthz` | `200 ok`. |
+
+Unknown `P/...` path: 404. Methods other than listed: 405.
+
+### `P/check` (forward-auth)
+Request headers describe the original request (only believed when the peer is in `trusted_proxies`, else the peer itself is the client and these are ignored): `X-Forwarded-For`, `X-Forwarded-Uri` (path+query), `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Method`. Client IP = rightmost entry of `X-Forwarded-For` not inside `trusted_proxies`.
+1. If the original path starts with `P/`, `200` immediately (assets and API must always load).
+2. If a `detomate_pass` cookie holds a valid pass note: `200` with `X-Detomate-Pass: 1` and `X-Detomate-Band: <0..3>`.
+3. Otherwise evaluate `Stage::Passive` (modules with `stage = passive`) and `Funnel::decide(Passive, ..., script_capable = true)`:
+   - `Pass{Full}` -> `200` + score headers. (`Pass{Low}` cannot occur here.)
+   - `Probe` -> `401`, `Content-Type: text/html; charset=utf-8`, `Cache-Control: no-store`, body = interstitial page (below), score headers omitted.
+   - `Gate` -> `Redirect(url)`: `302 Location: url`; `Refuse` (or `Block`): `403` with a small HTML page; `Allow` from a gate: `200`.
+   - `Heavy` cannot occur at Passive.
+Score headers on `200`: `X-Detomate-Auto`, `X-Detomate-Bot`, `X-Detomate-Proxy` (3 decimals), `X-Detomate-Trust: full|low`, `X-Detomate-Verdict: <VERDICT_VERSION>`, `X-Detomate-Reasons: module:+0.48,other:-0.15` (signed `eff`, max 16 entries, only reasons with `eff != 0`).
+Every decision updates `StageMix`.
+
+### `P/api/start` (widget)
+Request `{"v":1}`. Same evaluation as `P/check` steps 3 (no cookie/path logic). Response JSON `Next` (below). Cookies are never set by this endpoint.
+
+### `Next` response object
+```json
+{"v":1,"next":"pass","pass":"<note>","exp":1767225600,"trust":"full"}
+{"v":1,"next":"probe","load":"<22 chars>","chal":"<token>","prefix":"<base64url 16 bytes>","bits":14,"count":8,"ttl_s":300,
+ "h":"P/h/<load>","hi":"P/hi/<load>","api":"P/api/answer"}
+{"v":1,"next":"gate","url":"https://gate.example/?detomate_token=<note>"}
+{"v":1,"next":"refuse"}
+```
+`prefix`, `bits`, `count` are conveniences duplicated from the signed `chal`; the server only ever trusts the token. `h` and `hi` are paths, never absolute URLs.
+Errors: HTTP 4xx with `{"v":1,"error":"<code>"}`; codes: `bad_request`, `too_large`, `expired`, `replayed`, `bad_solution`, `unknown_load`, `unsupported`. A `bad_solution` leaves the challenge redeemable until its expiry.
+
+### Challenge issue (shared by `/check` probe and `/api/start`)
+1. `load = LoadStore::create(now_ms)`.
+2. `bits = detomate_pow::difficulty(scores.auto, range)`; `count = stage2.count`; range from config (default 12..=20, count 8).
+3. `chal = tokens.issue_challenge(Stage::Probe, bits, count, Some(&SHA256(load string bytes)), now_ms)`; the 32-byte ctx binds the challenge to the load.
+4. Response/embedded JSON as the `probe` object above.
+
+### `P/api/answer`
+Request (<= 16 KiB, else `too_large`):
+```json
+{"v":1,"mode":"widget|interstitial","load":"...","chal":"<token>","nonces":[123,4567],
+ "s0":"<base64url of UTF-8 JSON object>","s1":{"clock_tz_consistency":{"ts1":1,"p1":2.5}}}
+```
+- `nonces`: JSON integers, each `< 2^53` (the solver counts up from 0, so they always are).
+- `s0`: base64url (no padding) of the UTF-8 bytes of a JSON object `{"<module name>": {payload...}, ...}` collected **before** solving. `signals_hash = SHA256(raw decoded s0 bytes)` and is the `signals_hash` of the puzzle (binds the solution to those signals; no canonicalisation needed because hashing is over the exact bytes).
+- `s1`: plain JSON object of the same shape, collected **after** solving (end-of-run values such as `ts1`, `p1`); not hashed. Per module, `s0[name]` and `s1[name]` are merged; a key present in both -> `bad_request`.
+- Reserved server-injected keys `hps`, `srv_dt_ms`, `html_age_ms` appearing anywhere in `s0`/`s1` -> `bad_request`. Unknown module names are dropped.
+Server steps, in this order (each failure aborts with the stated error and changes nothing unless noted):
+1. Parse, size, `v`. 2. `loads.get(load)` else `unknown_load`. 3. `open_challenge`; `ctx != SHA256(load)` -> `bad_request`. 4. Decode `s0`, compute `signals_hash`. 5. `tokens.redeem(chal, signals_hash, nonces, now_ms)`: map `Expired -> expired`, `Replayed -> replayed`, PoW errors -> `bad_solution`, others -> `bad_request`. 6. Build `cli` (name -> MessagePack `Value` converted from JSON) and inject server keys:
+   - `hash_rate_vs_device.hps = detomate_pow::hash_rate(puzzle, redeemed.elapsed_ms(now_ms), rtt_ms)` where `rtt_ms = sig.tcp_rtt_us / 1000` if known else `0`; omit the key if `None`.
+   - `clock_tz_consistency.srv_dt_ms = redeemed.elapsed_ms(now_ms)`.
+   - `resource_fetch_coherence.html_age_ms = now_ms - obs.created_ms`.
+7. `Signals` = request extract + `caps.script = true` + `fetches = obs.fetches` + `hidden = obs.hidden_script`. 8. `engine.evaluate(Stage::Probe, now_ms, &sig, &cli)`; `Funnel::decide(Probe, ..., script_capable = true)`. 9. `loads.remove(load)`. 10. Respond with a `Next`: `Pass` -> issue note (below); `Heavy`/`Gate` -> gate path; `Refuse`/`Block` -> `refuse`.
+If `mode == "interstitial"` and the result is `pass`, also `Set-Cookie: detomate_pass=<note>; Path=/; Max-Age=<pass_ttl_secs>; HttpOnly; SameSite=Lax` (+ `Secure` when `service.cookie_secure`, default true).
+
+### `P/continue` (no-script)
+`GET P/continue?l=<load>&r=<path>`: `loads.get(l)` (else `410` HTML "expired, reload"). Signals: `caps.script = false`, `fetches = obs.fetches`, `hidden = obs.hidden_image`; `cli` has only `resource_fetch_coherence.html_age_ms`. Evaluate `Stage::Probe`, `Funnel::decide(Probe, ..., script_capable = false)`. `Pass{Low}` -> issue note, `Set-Cookie` as above, `302` to `r`; gate redirect -> `302`; refuse -> `403` page. `loads.remove(l)`. `r` must match `^/[^/\\]` (single leading slash, no `//`, no backslash, no scheme, <= 2048 bytes) else it becomes `/`.
+
+### Pass note issue and verify
+Band from the final auto score with funnel thresholds `low, high`: `0` if `< low`; `1` if `< low + (high-low)/2`; `2` if `< high`; else `3`. `hw` = `tokens.hw_class_hash(b"v1|" + device + "|" + os)` using `ua::parse` classes only (coarse; hardware probes come later). `exp` from `pass_ttl_secs`.
+`POST P/api/verify` `{"v":1,"pass":"<note>"}` -> `200 {"v":1,"ok":true,"band":1,"exp":1767225600}` or `200 {"v":1,"ok":false}` (never leaks why). The note is only an admission proof for the site that issued it.
+Gate token (`GateRequest.token`): a pass note with the client's band and `ttl = 300`; the `url` handed to the client for `Redirect` gets `detomate_token=<note>` appended as a query parameter.
+
+### Interstitial page
+Rendered by the service from `crates/detomate-service/templates/interstitial.html` (plain `{{placeholder}}` replacement, HTML-escaped values). Required content, in head: viewport meta; `<title>`; `<link rel="stylesheet" href="P/r/<load>/s.css">`; `<link rel="icon" href="P/r/<load>/f.ico">`; `<noscript><meta http-equiv="refresh" content="5;url=P/continue?l=<load>&r=<urlencoded return path>"></noscript>`. In body: `<main aria-live="polite">` with the short message ("Checking your browser..." plus a noscript explanation); `<img src="P/r/<load>/i.gif" width="1" height="1" alt="">`; `<img src="P/hi/<load>" width="1" height="1" alt="" style="display:none">`; `<script src="P/r/<load>/b.js"></script>`; `<script type="application/json" id="detomate-challenge">{probe object}</script>`; `<script src="P/a/loader.js" data-mode="interstitial" data-return="<return path>" defer></script>`. No inline executable script (CSP friendly). `b.js` body is `window.__detomate_load="<load>";`. `s.css` is a few lines of base styling. `f.ico` is a valid 1x1 ICO; `i.gif` a valid 1x1 GIF.
+Fetch recording: each `P/r/<load>/X` request records a `FetchKind` (`s.css` Css, `b.js` Script, `i.gif` Image, `f.ico` Favicon) with `dt_ms` implied by `now - created`. Unknown load -> still serve the asset (200), record nothing.
+
+### Hidden URLs
+`GET P/h/<load>`: `script_hdrs = (header X-Detomate == load) && (Sec-Fetch-Dest absent or "empty")`. `GET P/hi/<load>`: `script_hdrs = false` always. Both record via `record_hidden`; response as in the table; unknown load still gets its normal response, nothing recorded.
+
+## Edge (ServiceEdge)
+
+### `signals::extract`
+Direct mode (`mode = direct`): `net = Direct`; `ip` = XFF rule above if the peer is trusted, else the peer; `tcp_rtt_us` only if the connection is the client's own (peer not in `trusted_proxies`); `caps.direct = tcp_rtt_us.is_some()`. Edge headers are never read.
+CDN mode (`mode = cdn`): `net = Cdn`; peer must be in `trusted_proxies` or the edge headers are ignored with a warning and the request is treated as direct from that peer. Edge headers: `X-Detomate-Edge: base64url(JSON)` and `X-Detomate-Edge-Sig: base64url(HMAC-SHA256(edge_key, the JSON bytes))`, verified in constant time. JSON: `{"ts":ms,"ip":"..","rtt_us":n,"ttl":n,"ja4":"..","h2":"..","asn":n,"cc":"GB"}`, every field but `ts` optional. Reject (warning, signals stay absent) if the signature fails, `edge_key` unset, or `abs(now_ms - ts) > edge_max_skew_ms` (default 30000). Valid -> fields fill `Signals` and `caps.edge = true`. In CDN mode the TCP RTT/TTL of the origin link are never used. Absent fields stay `None` (absence follows each module's silence rule, never suspicion).
+Both modes: `ua` from `User-Agent` (<= 512 bytes, truncated on a char boundary); `hdr` holds only allowlisted headers (value <= 256 bytes); ASN: `asn_db.lookup(client_ip)` fills `asn`, `asn_class`, `cc` unless the edge supplied them. Header injection defence (Anubis lesson): `X-Detomate-Edge*` and forwarding headers from an untrusted peer are ignored, never partially trusted.
+`tcp_rtt_us(fd)`: `getsockopt(IPPROTO_TCP, TCP_INFO)` smoothed `tcpi_rtt` on Linux, `None` on other platforms/errors.
+
+### `asn`
+`IpToAsnTsv::load` parses an iptoasn.com TSV (IPv4 and IPv6 ranges, skips `Not routed` / AS0 rows, tolerates comments/blank lines, errors on nothing but I/O); `lookup` is O(log n) (sorted ranges, separate v4/v6 vectors). `classify(description)` (case-insensitive substring heuristics, all `UNVERIFIED` constants): Hosting for `hosting`, `cloud`, `datacenter`, `data center`, `server`, `vps`, `colo`, `amazon`, `aws`, `google`, `microsoft`, `azure`, `digitalocean`, `linode`, `vultr`, `ovh`, `hetzner`, `contabo`, `scaleway`, `oracle`, `alibaba`, `tencent`; Mobile for `mobile`, `wireless`, `cellular`, `lte`, `gsm`; Education for `university`, `college`, `school`, `edu`; Residential for `broadband`, `cable`, `telecom`, `dsl`, `fiber`, `fibre`, `internet service`; Business for `corp`, `inc`, `ltd`, `llc`, `gmbh` only if nothing above matched; else Unknown. First match in the order Hosting, Mobile, Education, Residential, Business wins.
+
+### Load store (`observe`)
+Keyed internally by `SHA256(load id)` (raw ids are never stored). TTL 300 s from creation (`LoadStore::TTL_MS`), swept opportunistically on every call. Capacity `max_entries` (config `service.max_loads`, default 100_000): when full, the oldest entry is evicted. At most `MAX_FETCHES` fetches kept per load (extras ignored). `record_*` and `get` return `false`/`None` for unknown or expired loads. No IP, UA or other visitor data is stored. All methods thread-safe (one mutex is fine).
+
+## Server-only items (ServiceCore)
+- `storage.rs`: `FileSecretStorage` implementing `detomate_token::Storage`: the deployment secret persisted to `service.secret_file` (created with mode 0600, 32 random bytes hex or raw, atomic write-rename), loaded at start; replay set in memory (`MemoryStorage` delegation); `rotate_secret` rewrites the file. Never a per-process random secret (Anubis lesson).
+- `config.rs`: TOML via serde, `deny_unknown_fields`. Sections: `[service]` `listen` (default `127.0.0.1:8787`), `prefix`, `assets_dir` (default `client/dist`), `secret_file` (default `detomate.secret`), `pass_ttl_secs` (3600), `cookie_secure` (true), `admin_token` (optional), `max_loads` (100000); `[net]` `mode`, `trusted_proxies` (CIDR list), `edge_key_file`, `edge_max_skew_ms`, `asn_tsv` (optional path), `header_allowlist`; `[stage2]` `min_bits` 12, `max_bits` 20, `count` 8; `[engine]` = `detomate_core::Config` verbatim (so presets, module modes, weights live there; modules absent are Record by default); `[record]` `dir` (optional, development-only). Startup prints `startup_report` and warns loudly when `record.dir` is set.
+- `record.rs`: development record mode: if `record.dir` is set, append one JSON line per evaluated load (`ts`, stage, `Signals` minus `ip`, the `cli` map, `Scores` with raw reasons incl. `val`, optional `label` from header `X-Detomate-Label`) to `<dir>/record-YYYYMMDD.jsonl`. A runtime option, off by default, never enabled in documentation examples. This is the single documented exception to store-nothing.
+- `app.rs`/`flow.rs`: axum router, handlers, state (`Engine`, `Funnel`, `GateSet`, `TokenService`, `LoadStore`, `Arc<dyn AsnDb>`, `StageMix`, config), the evaluation pipeline and the interstitial renderer. `main.rs`: `detomate-service --config <file>` (also `--print-default-config`).
+- Time: handlers read the clock once per request (`SystemTime`) and pass `now_ms` down; evaluation code takes `now_ms` as a parameter (testable).
+- Limits: request bodies capped (16 KiB answer, 1 KiB others); no unbounded buffering; all `P/r`, `P/h` handlers O(1).
+- Logging: `tracing`, no client IPs, UAs or notes in logs at `info`.
+
+## Client (`crates/detomate-client` + `client/`)
+
+### Layout
+`crates/detomate-client`: `cdylib` + `rlib`, `wasm-bindgen`, depends on `detomate-pow`. Exports: `solve(prefix: &[u8], bits: u8, count: u8, signals_hash: &[u8]) -> Float64Array` (nonces, all `< 2^53`; validates argument lengths and limits, returns an empty array on invalid input, never panics across the boundary) and `sha256(data: &[u8]) -> Uint8Array`.
+`client/src/`: `loader.js` (entry; ES2018 module, no deps), `worker.js` (module worker: loads the WASM, runs `solve`), `widget.js` (script-tag widget), `client/test/*.mjs` (node tests). `client/build.sh` builds the WASM with `wasm-pack build crates/detomate-client --target web --release`, runs `wasm-opt -Oz` if present, and assembles `client/dist/` containing exactly: `loader.js widget.js worker.js client.js client_bg.wasm`. `client/dist` is git-ignored.
+Budget: `loader.js + worker.js + widget.js` <= 20 KB unminified; `client_bg.wasm` <= 80 KB.
+
+### Loader behaviour (`loader.js`)
+Reads its own `<script>` element: `data-mode` = `interstitial|widget` (default `widget`), `data-return`, `data-api` (widget: base URL of the service, default same origin + `P`), `data-field` (widget hidden input name, default `detomate`).
+1. Challenge object: interstitial -> parse `#detomate-challenge`; widget -> `POST <api>/api/start`.
+2. `next != probe`: act on it immediately (pass/gate/refuse below).
+3. Fire the hidden request at once: `fetch(<origin><h>, {headers:{"X-Detomate": load}, credentials:"omit", cache:"no-store"})`; errors ignored.
+4. Collect `s0` (budget <= 30 ms main thread, loops run for a fixed duration, never a fixed count): module `clock_tz_consistency`: `ts0 = Date.now()`, `p0 = performance.now()` (taken as the first two statements), `res` = smallest nonzero delta between consecutive `performance.now()` reads over a 20 ms spin, `tz = Intl.DateTimeFormat().resolvedOptions().timeZone` (omit the key if unavailable).
+5. `s0` JSON string -> UTF-8 -> bytes; `signals_hash = wasm.sha256(bytes)`.
+6. Start the worker with `{prefix, bits, count, signals_hash}`; the worker returns the nonces. Overall deadline 30 s (worker terminated, widget reports a failure the user can retry). A thrown WASM/worker error is a failure, not a pass.
+7. `s1 = {"clock_tz_consistency":{"ts1":Date.now(),"p1":performance.now()}}` taken immediately after the worker returns.
+8. `POST <api>/api/answer` with `mode`, `load`, `chal`, `nonces`, `s0` (base64url, no padding), `s1`.
+9. Handle the `Next` response: `pass` -> interstitial: `location.replace(data-return)` (the cookie is already set); widget: write the note into `<input type="hidden" name=<field>>` inside the closest `<form>` (create it if missing), dispatch a `detomate:pass` CustomEvent. `gate` -> `location.assign(url)` (interstitial) or render a link (widget). `refuse` -> show a plain message. Error `bad_solution|expired|replayed` -> restart from step 1 at most 2 times, then show a failure message with a retry button.
+
+### Accessibility and privacy rules for the client
+Status text lives in an element with `role="status"` / `aria-live="polite"`; no visual-only state; no modal; works with keyboard only. Never write the timezone or timestamps anywhere except the answer body. No cookies, no localStorage, no third-party requests.
+
+## Conformance and tests (what "done" means)
+- **Service:** in-process tests with `tower::ServiceExt::oneshot` (no sockets) driving the whole flow with a fake clock: clean request -> `200`; scraper UA/hosting ASN with modules `On` -> `401` interstitial containing the challenge JSON; a Rust test solver (from `detomate-pow`) answers `P/api/answer` and gets `pass` + cookie; the cookie then yields `200` on `/check`; replay of the same answer -> `replayed`; tampered `chal`, wrong `load`, reserved keys, oversize body, `bad_solution` leaves the challenge redeemable; `P/continue` with and without fetched resources; open-redirect inputs for `r`; untrusted peer sending `X-Detomate-Edge`/XFF is ignored; CDN mode valid/invalid/skewed signature; `FileSecretStorage` survives a restart (pass note issued before still verifies) and the file is 0600.
+- **Edge:** extract in both modes, XFF rightmost-untrusted, edge signature (valid/bad/skewed/untrusted peer/absent key), ASN TSV lookups (v4, v6, boundaries, not-routed), `classify` table, load store TTL/capacity/eviction/threading.
+- **Client:** `node --test client/test` runs the loader against a mock fetch + the real WASM (build a `--target nodejs` copy in the test setup or load the web build via `WebAssembly.instantiate`): correct `s0` hash binding (a nonce set solved for `s0` verifies in `detomate-pow` via a tiny Rust check or cross-checked against precomputed vectors), probe loops respect fixed durations, restart-on-error behaviour, widget writes the hidden field, return-path handling. Rust: `cargo test -p detomate-client` (native) for argument validation; `cargo check -p detomate-client --target wasm32-unknown-unknown`.
