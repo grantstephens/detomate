@@ -16,6 +16,8 @@ const MODULES = {
   hash_rate_vs_device: { w: 0.6, cap: 0.6, feed: 'bot', silence: 0.5 },
   clock_tz_consistency: { w: 0.5, cap: 0.5, feed: 'bot', silence: 0.5 },
   hidden_url_timing: { w: 0.6, cap: 0.6, feed: 'bot', silence: 0.5 },
+  heavy_rate_vs_probe: { w: 0.6, cap: 0.6, feed: 'bot', silence: 0.5 },
+  heavy_rate_vs_device: { w: 0.6, cap: 0.6, feed: 'bot', silence: 0 },
 };
 const PASSIVE = ['asn_geo_rdns', 'tls_ua_coherence'];
 const PRESETS = { relaxed: [0.45, 0.9], balanced: [0.4, 0.8], strict: [0.35, 0.7] };
