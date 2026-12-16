@@ -61,7 +61,7 @@ docs/                design, plan, contracts, research
 - From research: replay set is an atomic insert-if-absent, recorded only after successful verify; every unsigned challenge field validated before use; bind answer to signals (`prefix:signalsHash:nonce`) so a solution can't be reused with other signals; price stage 2/3 in server-measured elapsed time (min-age floor) not just hash count; stage 3 candidate: HashWX-style per-block generated hash in WASM.
 - Licence guard: ship JA4 (BSD-3) only; JA4H/T/L/S/X are FoxIO non-commercial, do not bundle. No static JA4 bot list; populate from observed traffic only.
 
-### M4 – Cheap modules + client
+### M4 – Cheap modules + client (modules done: six native modules, rules in docs/contracts/modules.md; client script/widget still to do)
 Native modules, each default `Record` until M5 data:
 1. `asn_geo_rdns` (passive; needs MaxMind/ip-to-asn db path config)
 2. `tls_ua_coherence` (JA4 header or direct; modest weight)

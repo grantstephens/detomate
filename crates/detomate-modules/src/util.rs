@@ -29,12 +29,23 @@ pub fn decl(
 
 /// Build one evidence item.
 pub fn ev(val: Value, dir: Direction, feed: Feed, strength: f32, why: &str) -> Evidence {
-    Evidence { val, dir, feed, str: strength, why: why.to_string() }
+    Evidence {
+        val,
+        dir,
+        feed,
+        str: strength,
+        why: why.to_string(),
+    }
 }
 
 /// Build a MessagePack map value from `(key, value)` pairs.
 pub fn map<const N: usize>(pairs: [(&str, Value); N]) -> Value {
-    Value::Map(pairs.into_iter().map(|(k, v)| (Value::from(k), v)).collect())
+    Value::Map(
+        pairs
+            .into_iter()
+            .map(|(k, v)| (Value::from(k), v))
+            .collect(),
+    )
 }
 
 /// Look up `key` in a MessagePack map. `None` if `v` is not a map or has no such key.
@@ -75,7 +86,11 @@ mod tests {
 
     #[test]
     fn readers_are_total() {
-        let m = map([("a", Value::from(3)), ("b", Value::from(1.5)), ("s", Value::from("x"))]);
+        let m = map([
+            ("a", Value::from(3)),
+            ("b", Value::from(1.5)),
+            ("s", Value::from("x")),
+        ]);
         assert_eq!(get_num(&m, "a"), Some(3.0));
         assert_eq!(get_num(&m, "b"), Some(1.5));
         assert_eq!(get_num(&m, "s"), None);

@@ -43,7 +43,10 @@ pub struct Ua {
 
 impl Ua {
     pub fn claims_browser(&self) -> bool {
-        matches!(self.family, Family::Chrome | Family::Edge | Family::Firefox | Family::Safari)
+        matches!(
+            self.family,
+            Family::Chrome | Family::Edge | Family::Firefox | Family::Safari
+        )
     }
 }
 
@@ -69,7 +72,11 @@ const LIBRARIES: &[(&str, &str)] = &[
 
 fn major_after(ua: &str, token: &str) -> Option<u32> {
     let i = ua.find(token)? + token.len();
-    let digits: String = ua[i..].chars().take_while(char::is_ascii_digit).take(6).collect();
+    let digits: String = ua[i..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .take(6)
+        .collect();
     digits.parse().ok()
 }
 
@@ -106,22 +113,37 @@ pub fn parse(ua: &str) -> Ua {
 
     let headless = lower.contains("headlesschrome");
 
-    let (family, major) = if let Some((_, name)) = LIBRARIES.iter().find(|(t, _)| lower.contains(t)) {
+    let (family, major) = if let Some((_, name)) = LIBRARIES.iter().find(|(t, _)| lower.contains(t))
+    {
         (Family::Library(name), None)
     } else if ua.contains("Edg/") || ua.contains("EdgA/") || ua.contains("EdgiOS/") {
-        let m = major_after(ua, "Edg/").or_else(|| major_after(ua, "EdgA/")).or_else(|| major_after(ua, "EdgiOS/"));
+        let m = major_after(ua, "Edg/")
+            .or_else(|| major_after(ua, "EdgA/"))
+            .or_else(|| major_after(ua, "EdgiOS/"));
         (Family::Edge, m)
     } else if ua.contains("Firefox/") || ua.contains("FxiOS/") {
-        (Family::Firefox, major_after(ua, "Firefox/").or_else(|| major_after(ua, "FxiOS/")))
+        (
+            Family::Firefox,
+            major_after(ua, "Firefox/").or_else(|| major_after(ua, "FxiOS/")),
+        )
     } else if ua.contains("Chrome/") || ua.contains("CriOS/") {
-        (Family::Chrome, major_after(ua, "Chrome/").or_else(|| major_after(ua, "CriOS/")))
+        (
+            Family::Chrome,
+            major_after(ua, "Chrome/").or_else(|| major_after(ua, "CriOS/")),
+        )
     } else if ua.contains("Safari/") && ua.contains("Version/") {
         (Family::Safari, major_after(ua, "Version/"))
     } else {
         (Family::Other, None)
     };
 
-    Ua { family, major, os, device, headless }
+    Ua {
+        family,
+        major,
+        os,
+        device,
+        headless,
+    }
 }
 
 #[cfg(test)]
@@ -135,19 +157,40 @@ mod tests {
     #[test]
     fn classifies_common_agents() {
         let u = parse(CHROME_WIN);
-        assert_eq!((u.family, u.major, u.os, u.device), (Family::Chrome, Some(126), Os::Windows, Device::Desktop));
+        assert_eq!(
+            (u.family, u.major, u.os, u.device),
+            (Family::Chrome, Some(126), Os::Windows, Device::Desktop)
+        );
         let u = parse(SAFARI_IPHONE);
-        assert_eq!((u.family, u.major, u.device), (Family::Safari, Some(17), Device::Phone));
+        assert_eq!(
+            (u.family, u.major, u.device),
+            (Family::Safari, Some(17), Device::Phone)
+        );
         let u = parse(CHROME_ANDROID);
-        assert_eq!((u.family, u.os, u.device), (Family::Chrome, Os::Android, Device::Phone));
-        assert_eq!(parse(&CHROME_ANDROID.replace("Mobile ", "")).device, Device::Tablet);
-        assert_eq!(parse("Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0").family, Family::Firefox);
-        assert_eq!(parse(&format!("{CHROME_WIN} Edg/126.0.0.0")).family, Family::Edge);
+        assert_eq!(
+            (u.family, u.os, u.device),
+            (Family::Chrome, Os::Android, Device::Phone)
+        );
+        assert_eq!(
+            parse(&CHROME_ANDROID.replace("Mobile ", "")).device,
+            Device::Tablet
+        );
+        assert_eq!(
+            parse("Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0").family,
+            Family::Firefox
+        );
+        assert_eq!(
+            parse(&format!("{CHROME_WIN} Edg/126.0.0.0")).family,
+            Family::Edge
+        );
     }
 
     #[test]
     fn libraries_and_headless() {
-        assert_eq!(parse("python-requests/2.31.0").family, Family::Library("python-requests"));
+        assert_eq!(
+            parse("python-requests/2.31.0").family,
+            Family::Library("python-requests")
+        );
         assert_eq!(parse("curl/8.5.0").family, Family::Library("curl"));
         assert!(parse(&CHROME_WIN.replace("Chrome/", "HeadlessChrome/")).headless);
         assert!(!parse("curl/8.5.0").claims_browser());
@@ -155,7 +198,13 @@ mod tests {
 
     #[test]
     fn hostile_input_does_not_panic() {
-        for s in ["", "Chrome/", "Chrome/99999999999999999999", &"é".repeat(5000), &"Chrome/1".repeat(2000)] {
+        for s in [
+            "",
+            "Chrome/",
+            "Chrome/99999999999999999999",
+            &"é".repeat(5000),
+            &"Chrome/1".repeat(2000),
+        ] {
             let _ = parse(s);
         }
     }
