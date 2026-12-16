@@ -10,4 +10,4 @@ mkdir -p demo/record-data
 SVC=$!
 trap 'kill $SVC 2>/dev/null' EXIT
 sleep 1
-node demo/proxy.mjs
+node demo/proxy.mjs   # HOST=0.0.0.0 node demo/proxy.mjs to open it to the LAN

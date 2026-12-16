@@ -7,16 +7,33 @@ import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PORT = Number(process.env.PORT || 8080);
+const HOST = process.env.HOST || '127.0.0.1'; // HOST=0.0.0.0 to let phones and other machines on the LAN in
 const SERVICE = new URL(process.env.SERVICE || 'http://127.0.0.1:8787');
 const SITE = join(fileURLToPath(new URL('.', import.meta.url)), 'site');
 const P = '/__detomate';
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 
-/** The label cookie set by /__demo/label; forwarded so record-mode lines carry ground truth. */
-const labelOf = (req) => /(?:^|;\s*)dlabel=([\w.-]{1,64})/.exec(req.headers.cookie || '')?.[1];
+/**
+ * The label cookie set by /__demo/label, forwarded so record-mode lines carry ground truth. The
+ * widget fetches without cookies, so the last label seen for a client (address + user agent) is
+ * remembered for 30 minutes and applied to its cookie-less requests. Demo convenience only.
+ */
+const remembered = new Map();
+const labelOf = (req) => {
+  const key = `${req.socket.remoteAddress}|${req.headers['user-agent'] || ''}`;
+  const fresh = /(?:^|;\s*)dlabel=([\w.-]{1,64})/.exec(req.headers.cookie || '')?.[1];
+  if (fresh) {
+    remembered.set(key, { label: fresh, until: Date.now() + 30 * 60_000 });
+    return fresh;
+  }
+  const m = remembered.get(key);
+  return m && m.until > Date.now() ? m.label : undefined;
+};
+/** Pretend to be this client address (demo only; lets the harness exercise the ASN modules). */
+const clientIp = (req) => (/^[0-9a-fA-F:.]{3,45}$/.test(req.headers['x-demo-ip'] || '') ? req.headers['x-demo-ip'] : req.socket.remoteAddress);
 
 function toService(req, path, { method = req.method, bodyless = false, extra = {} } = {}) {
-  const headers = { ...req.headers, host: SERVICE.host, 'x-forwarded-for': req.socket.remoteAddress, 'x-forwarded-host': req.headers.host, 'x-forwarded-proto': 'http', 'x-forwarded-method': req.method, ...extra };
+  const headers = { ...req.headers, host: SERVICE.host, 'x-forwarded-for': clientIp(req), 'x-forwarded-host': req.headers.host, 'x-forwarded-proto': 'http', 'x-forwarded-method': req.method, ...extra };
   const label = labelOf(req);
   if (label) headers['x-detomate-label'] = label;
   delete headers.connection;
@@ -57,9 +74,20 @@ async function serveStatic(url, res, extra) {
   }
 }
 
+const HUMAN_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Demo: human session</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:34rem;margin:2rem auto;padding:0 1rem}a.b{display:block;margin:.5rem 0;padding:.8rem;border:1px solid #888;border-radius:6px;text-decoration:none}</style>
+<h1>Help calibrate Detomate</h1>
+<p>You are a real person on a real device. Pick what you are using, then browse the demo site normally for a minute: open a few pages and send the Contact form. Nothing is blocked; the check only measures. Your address is never stored.</p>
+<a class="b" href="/__demo/label?l=human-desktop">Desktop or laptop</a>
+<a class="b" href="/__demo/label?l=human-phone">Phone</a>
+<a class="b" href="/__demo/label?l=human-tablet">Tablet</a>`;
+
 createServer(async (req, res) => {
   try {
     const { pathname, searchParams } = new URL(req.url, 'http://x');
+    if (pathname === '/__demo/human') {
+      return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(HUMAN_PAGE);
+    }
     if (pathname === '/__demo/label') {
       const l = (searchParams.get('l') || '').replace(/[^\w.-]/g, '').slice(0, 64);
       res.writeHead(302, { 'set-cookie': `dlabel=${l}; Path=/; Max-Age=86400`, location: '/' }).end();
@@ -84,4 +112,4 @@ createServer(async (req, res) => {
     res.writeHead(500, { 'content-type': 'text/plain' }).end('proxy error');
     console.error(e);
   }
-}).listen(PORT, '127.0.0.1', () => console.log(`demo proxy on http://127.0.0.1:${PORT} -> ${SERVICE.origin}`));
+}).listen(PORT, HOST, () => console.log(`demo proxy on http://${HOST}:${PORT} -> ${SERVICE.origin}`));

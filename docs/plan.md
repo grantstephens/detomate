@@ -83,6 +83,11 @@ Client: tiny loader (<5 KB) + WASM (pow + clock probes), widget + interstitial, 
 - With all modules ON at default weights nothing reaches `high` under any preset; every bot lands in the probe band. The cost layer (PoW) is what bites, as the design says. Native solvers that pay the puzzle pass.
 - Needs real human traffic before any weight is trusted; the harness gives only the bot side.
 
+### M5 follow-ups done
+- Calibration fixes from the first harness run (commit 5e30ffc): UA-only findings no longer need a JA4, `HeadlessChrome` is flagged (0.6), desktop hash-rate lower edge 2e5, unknown-RTT floor 2 ms. After the fix stock Playwright/Puppeteer headless is flagged; stealth stacks and a spoofed UA still look human on every module.
+- ASN database wired into the demo (`demo/data/ip2asn-combined.tsv`, gitignored, free iptoasn.com data). `X-Demo-Ip` lets the harness pose as another address; Google/Amazon/Cloudflare read as hosting. The description heuristics are crude (Fastly reads as neutral, residential ISPs mostly read as Unknown).
+- Human baseline tooling: `/__demo/human` (desktop/phone/tablet labels), `HOST=0.0.0.0` for LAN devices, per-client label memory so cookie-less widget calls are labelled. Real human sessions still have to be collected by people.
+
 ### M6+ (deferred)
 Stage 3 heavy + throughput, hardware probes, UDP, FFI + Go wrapper, WASM custom modules, pluggable storage (Redis), pass-note head start.
 

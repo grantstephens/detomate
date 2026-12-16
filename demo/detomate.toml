@@ -9,6 +9,8 @@ admin_token = "demo-admin"
 
 [net]
 trusted_proxies = ["127.0.0.1/32", "::1/128"]
+# Free iptoasn.com data (public domain): curl -L https://iptoasn.com/data/ip2asn-combined.tsv.gz | gunzip > demo/data/ip2asn-combined.tsv
+asn_tsv = "demo/data/ip2asn-combined.tsv"
 
 [stage2]
 min_bits = 12
