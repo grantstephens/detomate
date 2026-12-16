@@ -135,6 +135,13 @@ pub struct HeavyCfg {
     pub count: u8,
     pub min_bits: u8,
     pub max_bits: u8,
+    /// Lowest rate (SHA-256 compressions per second) a desktop browser is sized for. The puzzle is
+    /// sized from `max(measured stage-2 rate, floor)`: the stage-2 solve is short and includes
+    /// worker start-up, so it reads 3x-14x below the heavy rate on real phones and would
+    /// under-price them. A faster reading still gets a harder puzzle. 0 disables the floor.
+    pub floor_hps_desktop: f64,
+    /// The same for phones and tablets.
+    pub floor_hps_mobile: f64,
 }
 
 impl Default for HeavyCfg {
@@ -146,6 +153,9 @@ impl Default for HeavyCfg {
             count: 4,
             min_bits: 1,
             max_bits: 10,
+            // Below the slowest real loads so far (heavy rate: desktop 1.8e6, phones 1.3e6).
+            floor_hps_desktop: 1.0e6,
+            floor_hps_mobile: 6.0e5,
         }
     }
 }
@@ -218,6 +228,12 @@ impl Config {
         }
         if h.target_ms == 0 {
             return bad("heavy.target_ms must be positive");
+        }
+        if ![h.floor_hps_desktop, h.floor_hps_mobile]
+            .iter()
+            .all(|f| f.is_finite() && *f >= 0.0)
+        {
+            return bad("heavy floor rates must be finite and not negative");
         }
         if self.service.pass_ttl_secs == 0
             || self.service.pass_ttl_secs > detomate_token::MAX_PASS_TTL_SECS
@@ -309,6 +325,7 @@ mod tests {
             "[heavy]\nmax_bits = 13",
             "[heavy]\nmin_bits = 5\nmax_bits = 4",
             "[heavy]\ntarget_ms = 0",
+            "[heavy]\nfloor_hps_mobile = -1",
             "[heavy]\nbogus = 1",
             "[net]\nheader_allowlist = [\"bad header\"]",
         ] {

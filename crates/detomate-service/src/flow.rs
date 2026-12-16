@@ -849,7 +849,7 @@ impl Flow {
     ) -> Result<HeavyInfo, ApiError> {
         let h = &self.config.heavy;
         let bits = detomate_pow::heavy_difficulty(
-            probe_hps,
+            sizing_hps(h, sig.ua.as_deref(), probe_hps),
             h.target_ms,
             h.mem_log2,
             h.count,
@@ -1020,6 +1020,17 @@ fn bound_to(ctx: &Option<Vec<u8>>, load: &str) -> bool {
 }
 
 /// Band `0..=3` of the final automation score against the funnel thresholds.
+/// The rate the heavy puzzle is sized for: the measured stage-2 rate, but never below the floor for
+/// the claimed device class (no floor for a client that claims no device).
+fn sizing_hps(h: &crate::config::HeavyCfg, ua_header: Option<&str>, probe_hps: f64) -> f64 {
+    let floor = match ua_header.map(ua::parse).map(|u| u.device) {
+        Some(ua::Device::Desktop) => h.floor_hps_desktop,
+        Some(ua::Device::Phone | ua::Device::Tablet) => h.floor_hps_mobile,
+        _ => 0.0,
+    };
+    probe_hps.max(floor)
+}
+
 pub fn band(auto: f32, low: f32, high: f32) -> u8 {
     if auto < low {
         0
@@ -1190,6 +1201,28 @@ fn escape_html(out: &mut String, s: &str) {
 
 #[cfg(test)]
 mod tests {
+    use super::sizing_hps;
+
+    #[test]
+    fn heavy_is_sized_from_the_larger_of_the_probe_rate_and_the_device_floor() {
+        const PHONE: &str = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36";
+        const DESKTOP: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
+        let h = crate::config::HeavyCfg::default();
+        // A phone that read slow at stage 2 is priced at the floor, not at the reading.
+        assert_eq!(sizing_hps(&h, Some(PHONE), 9.0e4), h.floor_hps_mobile);
+        assert_eq!(sizing_hps(&h, Some(DESKTOP), 9.0e4), h.floor_hps_desktop);
+        // A fast reading keeps its own, harder, puzzle.
+        assert_eq!(sizing_hps(&h, Some(PHONE), 5.0e6), 5.0e6);
+        // No floor without a device claim; a zero floor switches it off.
+        assert_eq!(sizing_hps(&h, None, 9.0e4), 9.0e4);
+        assert_eq!(sizing_hps(&h, Some("curl/8.0"), 9.0e4), 9.0e4);
+        let off = crate::config::HeavyCfg {
+            floor_hps_mobile: 0.0,
+            ..h
+        };
+        assert_eq!(sizing_hps(&off, Some(PHONE), 9.0e4), 9.0e4);
+    }
+
     use super::*;
 
     #[test]

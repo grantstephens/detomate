@@ -2,8 +2,9 @@
 //! the stage-2 puzzle (`cli["hps"]`, injected by the service) with what the
 //! claimed device class can plausibly do. Rules: docs/contracts/modules.md, section 4.
 //!
-//! Known limit: a bot that claims a device class matching its real hardware
-//! (or one that hashes slowly on purpose) passes; the bands are wide.
+//! Known limits: a bot that claims a device class matching its real hardware (or one that
+//! hashes slowly on purpose) passes; the bands are wide. Only a rate *above* the band accuses:
+//! start-up and network time can only make the measured rate read low, never high.
 
 use detomate_core::Module;
 use detomate_proto::{
@@ -24,8 +25,6 @@ const MOBILE_BAND: (f64, f64) = (5.0e4, 1.2e7);
 const ABOVE_BASE: f32 = 0.4;
 // UNVERIFIED: recalibrate from record-mode data (M5)
 const ABOVE_SLOPE: f64 = 0.6;
-// UNVERIFIED: recalibrate from record-mode data (M5)
-const BELOW_STR: f32 = 0.3;
 // UNVERIFIED: recalibrate from record-mode data (M5)
 const HUMAN_STR: f32 = 0.15;
 
@@ -113,7 +112,9 @@ impl Module for HashRateVsDevice {
             let s = (f64::from(ABOVE_BASE) + ABOVE_SLOPE * (hps / upper).log10()).min(1.0);
             bot(s as f32, "hashes faster than claimed device")
         } else if hps < lower {
-            bot(BELOW_STR, "hashes slower than claimed device")
+            // Slow is no evidence: the stage-2 solve is short and includes worker start-up, so
+            // real phones read 4x-14x below their true rate (heavy-stage data, 4 loads).
+            ModuleOutput::no_opinion(NoOpinion::Neutral)
         } else {
             ModuleOutput::evidence(vec![util::ev(
                 val(),
@@ -166,6 +167,12 @@ mod tests {
         assert_eq!(e.dir, Direction::Bot);
         assert_eq!(e.feed, Feed::Bot);
         e.str
+    }
+
+    fn assert_neutral(ua: &str, hps: f64) {
+        let out = with_hps(Some(ua), hps);
+        assert_eq!(out.no, Some(NoOpinion::Neutral), "{ua} {hps}");
+        assert!(out.ev.is_empty());
     }
 
     fn assert_human(ua: &str, hps: f64) {
@@ -263,7 +270,7 @@ mod tests {
     fn desktop_band_edges() {
         let (lo, hi) = DESKTOP_BAND;
         assert_eq!((lo, hi), (2.0e5, 4.0e7));
-        assert_eq!(bot_str(DESKTOP, lo * (1.0 - 1e-9)), BELOW_STR);
+        assert_neutral(DESKTOP, lo * (1.0 - 1e-9));
         assert_human(DESKTOP, lo);
         assert_human(DESKTOP, 1.0e7);
         assert_human(DESKTOP, hi);
@@ -276,7 +283,7 @@ mod tests {
         let (lo, hi) = MOBILE_BAND;
         assert_eq!((lo, hi), (5.0e4, 1.2e7));
         for ua in [PHONE, TABLET] {
-            assert_eq!(bot_str(ua, lo * (1.0 - 1e-9)), BELOW_STR);
+            assert_neutral(ua, lo * (1.0 - 1e-9));
             assert_human(ua, lo);
             assert_human(ua, 1.0e6);
             assert_human(ua, hi);
@@ -302,14 +309,14 @@ mod tests {
     }
 
     #[test]
-    fn below_band_is_weak_and_fixed() {
-        assert_eq!(bot_str(DESKTOP, 1.0), BELOW_STR);
-        assert_eq!(bot_str(DESKTOP, f64::MIN_POSITIVE), BELOW_STR);
-        assert_eq!(bot_str(PHONE, 1.0e4), BELOW_STR);
+    fn below_band_is_neutral() {
+        assert_neutral(DESKTOP, 1.0);
+        assert_neutral(DESKTOP, f64::MIN_POSITIVE);
+        assert_neutral(PHONE, 1.0e4);
         // A desktop-class rate is inside a phone's band too (only the upper edge is a tell).
         assert_human(PHONE, 1.0e6);
-        // A phone-slow rate is too slow for a desktop.
-        assert_eq!(bot_str(DESKTOP, 1.0e5), BELOW_STR);
+        // A phone-slow rate is below a desktop's band: no opinion, not an accusation.
+        assert_neutral(DESKTOP, 1.0e5);
         // Real desktop hardware measured 0.7-1.4 MH/s in the WASM solver (harness run, M5).
         assert_human(DESKTOP, 7.0e5);
     }
