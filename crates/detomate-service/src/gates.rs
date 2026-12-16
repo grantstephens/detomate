@@ -76,9 +76,7 @@ impl Gate for Configured {
     fn handle(&self, _req: &GateRequest) -> GateAction {
         match &self.url {
             Some(url) => GateAction::Redirect(url.clone()),
-            None => {
-                self.action.clone()
-            }
+            None => self.action.clone(),
         }
     }
 }

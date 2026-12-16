@@ -172,6 +172,10 @@ fn router_in(dir: &Path, toml: &str, clock: &Arc<AtomicU64>, gates: GateSet) -> 
     std::fs::write(dir.join("edge.key"), EDGE_KEY).unwrap();
     std::fs::create_dir_all(dir.join("assets")).unwrap();
     let mut c = Config::from_toml(toml).unwrap();
+    // The grace has its own test; everywhere else a missing hit must not slow the tests down.
+    if !toml.contains("hidden_grace_ms") {
+        c.service.hidden_grace_ms = 0;
+    }
     c.service.secret_file = dir.join("secret");
     c.service.assets_dir = dir.join("assets");
     c.net.asn_tsv = Some(dir.join("ip2asn.tsv"));
@@ -1375,4 +1379,45 @@ async fn a_planted_pass_cookie_does_not_shadow_a_valid_one() {
     let r = env.check("/page", &[("cookie", &both)]).await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.header("x-detomate-pass"), Some("1"));
+}
+
+#[tokio::test]
+async fn an_answer_that_overtakes_the_hidden_hit_still_sees_it() {
+    // Different connections can deliver the answer first. Without a grace the honest client
+    // would be scored as having never fetched the hidden URL.
+    let toml = PROBE_PASS.replace("[service]\n", "[service]\nhidden_grace_ms = 2000\n");
+    let env = Env::new(&toml);
+    let probe = env.check("/page", &[]).await.challenge();
+    env.advance(50);
+    let body = answer_body(&probe, "interstitial", &s0(), s1());
+    let late_hit = async {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        hit_hidden(&env, &probe).await
+    };
+    let (answer, hit) = tokio::join!(env.post("/__detomate/api/answer", BROWSER, &body), late_hit);
+    assert_eq!(hit.status, StatusCode::NO_CONTENT);
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text());
+    // The hit counted: the only module that is On cleared the client instead of scoring silence.
+    assert_eq!(answer.json()["next"], "pass");
+}
+
+#[tokio::test]
+async fn without_any_hidden_hit_the_answer_waits_out_the_grace_and_is_scored_silent() {
+    let toml = PROBE_PASS.replace("[service]\n", "[service]\nhidden_grace_ms = 300\n");
+    let env = Env::new(&toml);
+    let probe = env.check("/page", &[]).await.challenge();
+    env.advance(50);
+    let started = std::time::Instant::now();
+    let answer = env
+        .post(
+            "/__detomate/api/answer",
+            BROWSER,
+            &answer_body(&probe, "interstitial", &s0(), s1()),
+        )
+        .await;
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(250),
+        "waited the grace"
+    );
+    assert_ne!(answer.json()["next"], "pass");
 }

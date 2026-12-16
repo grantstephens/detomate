@@ -383,13 +383,36 @@ impl Flow {
         }))
     }
 
-    /// Redeem a solved challenge and decide.
+    /// Give the hidden-URL hit of the answered load a moment to arrive (see
+    /// `ServiceCfg::hidden_grace_ms`). Returns as soon as it is there, or the load is unknown.
+    pub async fn wait_for_hidden(&self, body: &[u8]) {
+        let grace = self.config.service.hidden_grace_ms;
+        if grace == 0 {
+            return;
+        }
+        let load = serde_json::from_slice::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| v.get("load").and_then(|l| l.as_str().map(str::to_owned)));
+        let Some(load) = load else { return };
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_millis(grace) {
+            match self.loads.get(&load, self.now_ms()) {
+                Some(obs) if obs.hidden_script.is_none() => {}
+                _ => return,
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+
+    /// Redeem a solved challenge and decide. `arrival_ms` is when the request reached the
+    /// server, before any wait for the hidden hit; `now_ms` is the decision time.
     pub fn answer(
         &self,
         peer: PeerInfo,
         headers: &HeaderMap,
         body: &[u8],
         now_ms: u64,
+        arrival_ms: u64,
     ) -> Result<Answered, ApiError> {
         let req: AnswerBody = parse_body(body)?;
         if req.nonces.len() > MAX_NONCES
@@ -435,11 +458,13 @@ impl Flow {
         // Bracket the solve between the hidden hit (sent right before it starts) and the
         // answer: both cross the network once, so the RTT cancels. Without a hit, fall back
         // to the whole issue-to-answer time minus the RTT (includes page and script load).
-        let (solve_ms, rtt_ms) = match sig.hidden {
-            Some(h) => (
-                now_ms.saturating_sub(obs.created_ms.saturating_add(u64::from(h.dt_ms))),
-                0.0,
-            ),
+        let hit = sig
+            .hidden
+            .map(|h| obs.created_ms.saturating_add(u64::from(h.dt_ms)))
+            .filter(|hit| *hit <= arrival_ms);
+        let (solve_ms, rtt_ms) = match hit {
+            Some(hit) => (arrival_ms - hit, 0.0),
+            // No hit, or it overtook the answer (arrived during the grace): fall back.
             None => (elapsed, f64::from(sig.tcp_rtt_us.unwrap_or(0)) / 1000.0),
         };
         if let Some(hps) = detomate_pow::hash_rate(&ch.puzzle, solve_ms as f64, rtt_ms) {

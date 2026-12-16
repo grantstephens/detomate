@@ -88,6 +88,12 @@ Client: tiny loader (<5 KB) + WASM (pow + clock probes), widget + interstitial, 
 - ASN database wired into the demo (`demo/data/ip2asn-combined.tsv`, gitignored, free iptoasn.com data). `X-Demo-Ip` lets the harness pose as another address; Google/Amazon/Cloudflare read as hosting. The description heuristics are crude (Fastly reads as neutral, residential ISPs mostly read as Unknown).
 - Human baseline tooling: `/__demo/human` (desktop/phone/tablet labels), `HOST=0.0.0.0` for LAN devices, per-client label memory so cookie-less widget calls are labelled. Real human sessions still have to be collected by people.
 
+### First human sessions (4 loads: desktop Linux Chrome, Android Firefox; public demo over Tailscale Funnel)
+- All four human loads read human on every module that had an opinion (hash rate fits, clocks consistent, timezone matches, hidden request script-initiated). Projected at balanced/strict thresholds all sit in the probe band, none at `high`; at relaxed one desktop load and both phone loads fall below `low`.
+- Bug found: one desktop load got `hidden_url_timing` "no answer" (a Mild silence, 0.3 nats toward bot). The hidden hit and the answer travel on different connections and can arrive in either order over a tunnel. Fixed: the answer endpoint waits up to `service.hidden_grace_ms` (default 1000) for the hit, and the hash-rate bracket uses the arrival time of the answer.
+- ASN classifier misses: Zen Internet (UK residential ISP) read `business` ("Ltd"), and the phone's address was AS51265 "Mass Response Service GmbH" (Austria), almost certainly a VPN or hosting exit, which also read `business` ("GmbH"). So `asn_geo_rdns` was silent on a real VPN user. Description keywords are not enough; a datacenter/VPN range list or a commercial ASN-type feed is needed.
+- Sample is far too small for any rate (4 loads). Need dozens, across devices and networks.
+
 ### M6+ (deferred)
 Stage 3 heavy + throughput, hardware probes, UDP, FFI + Go wrapper, WASM custom modules, pluggable storage (Redis), pass-note head start.
 

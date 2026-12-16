@@ -282,10 +282,11 @@ async fn answer(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let now = f.now_ms();
     let run = async {
         let raw = read_body(&headers, body, MAX_ANSWER_BYTES).await?;
-        f.answer(peer, &headers, &raw, now)
+        let arrival = f.now_ms();
+        f.wait_for_hidden(&raw).await;
+        f.answer(peer, &headers, &raw, f.now_ms(), arrival)
     };
     match run.await {
         Ok(Answered { next, cookie_note }) => {
