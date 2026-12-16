@@ -2,8 +2,8 @@ mod common;
 
 use common::*;
 use detomate_core::{
-    Config, Decision, Exit, Funnel, GateCost, GateSet, Preset, StageMix, Threshold, Trust,
-    startup_report,
+    Config, ConfigError, DEFAULT_PROBE_MARGIN, Decision, Exit, Funnel, GateCost, GateSet, Preset,
+    StageMix, Threshold, Trust, startup_report,
 };
 use detomate_proto::{Mode, PROTO_VERSION, Scores, Stage};
 
@@ -57,7 +57,7 @@ fn unknown_at_passive_probes_for_every_preset() {
 
 #[test]
 fn thresholds_per_stage() {
-    let c = cfg(Preset::Balanced); // low 0.40, high 0.80
+    let c = cfg(Preset::Balanced); // low 0.40, pass line after the probe 0.47, high 0.80
     let g = GateSet::new(vec![gate("redirect", GateCost::Free)]);
     let at = |st, a| decide(&c, st, a, false, true, &g);
     assert_eq!(at(Stage::Passive, 0.39), FULL);
@@ -65,12 +65,36 @@ fn thresholds_per_stage() {
     assert_eq!(at(Stage::Passive, 0.79), Decision::Probe);
     // Passive signals alone do not skip to a gate by default.
     assert_eq!(at(Stage::Passive, 0.95), Decision::Probe);
+    // Having paid the probe, a clean client may score up to `low + probe_margin`.
     assert_eq!(at(Stage::Probe, 0.39), FULL);
+    assert_eq!(at(Stage::Probe, 0.415), FULL);
+    assert_eq!(at(Stage::Probe, 0.469), FULL);
+    assert_eq!(at(Stage::Probe, 0.471), Decision::Heavy);
     assert_eq!(at(Stage::Probe, 0.60), Decision::Heavy);
     assert_eq!(at(Stage::Probe, 0.80), Decision::Gate(0));
     assert_eq!(at(Stage::Heavy, 0.39), FULL);
-    assert_eq!(at(Stage::Heavy, 0.40), Decision::Gate(0));
+    assert_eq!(at(Stage::Heavy, 0.469), FULL);
+    assert_eq!(at(Stage::Heavy, 0.471), Decision::Gate(0));
     assert_eq!(at(Stage::Heavy, 0.60), Decision::Gate(0));
+}
+
+#[test]
+fn probe_margin_is_validated_and_zero_restores_one_line() {
+    let mut c = cfg(Preset::Balanced);
+    assert_eq!(c.probe_low(), 0.40 + DEFAULT_PROBE_MARGIN);
+    c.probe_margin = 0.0;
+    let g = GateSet::new(vec![gate("redirect", GateCost::Free)]);
+    assert_eq!(
+        decide(&c, Stage::Probe, 0.415, false, true, &g),
+        Decision::Heavy
+    );
+    for bad in [-0.01, f32::NAN, 0.40] {
+        c.probe_margin = bad; // 0.40 + 0.40 = 0.80 = high
+        assert!(
+            matches!(c.check(), Err(ConfigError::ProbeMargin { .. })),
+            "{bad}"
+        );
+    }
 }
 
 #[test]

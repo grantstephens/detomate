@@ -33,6 +33,8 @@ pub enum Decision {
 #[derive(Clone, Copy, Debug)]
 pub struct Funnel {
     low: f32,
+    /// The pass line from the probe stage on (`low` plus the probe margin).
+    probe_low: f32,
     high: f32,
     block: Option<f32>,
     min_stage_to_skip: Stage,
@@ -42,13 +44,15 @@ impl Funnel {
     pub fn new(config: &Config) -> Self {
         Self {
             low: config.low(),
+            probe_low: config.probe_low(),
             high: config.high(),
             block: config.block,
             min_stage_to_skip: config.min_stage_to_skip_to_gate,
         }
     }
 
-    /// Decide for a client whose scores were computed at `stage`. The decision
+    /// Decide for a client whose scores were computed at `stage`. A client passes below `low`
+    /// at the passive stage and below `low + probe_margin` from the probe stage on. The decision
     /// only ever moves forward: `Probe` is never returned after the passive
     /// stage and `Heavy` only after the probe stage.
     ///
@@ -65,10 +69,17 @@ impl Funnel {
         gates: &GateSet,
     ) -> Decision {
         let s = scores.auto;
+        // A client that paid the probe and still looks clean cannot score under `low`, so
+        // from the probe stage on the pass line is `low + probe_margin`.
+        let low = if stage >= Stage::Probe {
+            self.probe_low
+        } else {
+            self.low
+        };
         if strong && self.block.is_some_and(|b| s >= b) {
             return Decision::Block;
         }
-        if s < self.low {
+        if s < low {
             let trust = if script_capable {
                 Trust::Full
             } else {

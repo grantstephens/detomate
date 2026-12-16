@@ -19,6 +19,7 @@ const MODULES = {
 };
 const PASSIVE = ['asn_geo_rdns', 'tls_ua_coherence'];
 const PRESETS = { relaxed: [0.45, 0.9], balanced: [0.4, 0.8], strict: [0.35, 0.7] };
+const MARGIN = 0.07; // Config::probe_margin: pass line from the probe stage on is low + MARGIN
 const K = 0.5, B0 = 0.5; // docs/contracts/scoring.md proxy context
 
 const sigma = (x) => 1 / (1 + Math.exp(-x));
@@ -149,7 +150,7 @@ export function buildReport(lines) {
     return v.length ? `${num(quantile(v, 0.5))} [${num(quantile(v, 0.1))} .. ${num(quantile(v, 0.9))}] (${v.length})` : '-';
   })])));
 
-  out.push('', '## 4. Projected funnel, all modules ON at default weights: share auto < low / low..high / >= high', '',
+  out.push('', '## 4. Projected funnel, all modules ON at default weights: share auto < pass line (low, +0.07 from the probe stage) / pass line..high / >= high', '',
     'Each line is projected independently (passive and probe lines of one load are not merged).', '');
   const rows4 = [];
   for (const k of labels) {
@@ -157,7 +158,8 @@ export function buildReport(lines) {
       const sel = by.get(k).filter((l) => l.stage === stage);
       if (!sel.length) continue;
       const autos = sel.map((l) => project(l.scores?.reasons));
-      rows4.push([k, stage, sel.length, ...Object.values(PRESETS).map(([lo, hi]) => {
+      rows4.push([k, stage, sel.length, ...Object.values(PRESETS).map(([lo0, hi]) => {
+        const lo = lo0 + (stage === 'probe' ? MARGIN : 0);
         const a = autos.filter((x) => x < lo).length, h = autos.filter((x) => x >= hi).length;
         return `${pct(a, sel.length)} / ${pct(sel.length - a - h, sel.length)} / ${pct(h, sel.length)}`;
       })]);

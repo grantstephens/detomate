@@ -61,8 +61,9 @@ const NO_SCRIPT: &str = r#"
 trusted_proxies = ["10.0.0.0/8"]
 [engine.modules.resource_fetch_coherence]
 mode = "on"
+# The pass line after the probe is low + the default 0.07 margin, i.e. 0.49.
 [engine.threshold.explicit]
-low = 0.49
+low = 0.42
 high = 0.9
 "#;
 
