@@ -20,7 +20,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 
  */
 const remembered = new Map();
 const labelOf = (req) => {
-  const key = `${req.socket.remoteAddress}|${req.headers['user-agent'] || ''}`;
+  const key = `${clientIp(req)}|${req.headers['user-agent'] || ''}`;
   const fresh = /(?:^|;\s*)dlabel=([\w.-]{1,64})/.exec(req.headers.cookie || '')?.[1];
   if (fresh) {
     remembered.set(key, { label: fresh, until: Date.now() + 30 * 60_000 });
@@ -29,11 +29,27 @@ const labelOf = (req) => {
   const m = remembered.get(key);
   return m && m.until > Date.now() ? m.label : undefined;
 };
-/** Pretend to be this client address (demo only; lets the harness exercise the ASN modules). */
-const clientIp = (req) => (/^[0-9a-fA-F:.]{3,45}$/.test(req.headers['x-demo-ip'] || '') ? req.headers['x-demo-ip'] : req.socket.remoteAddress);
+const IP = /^[0-9a-fA-F:.]{3,45}$/;
+/**
+ * The client address. Behind a Cloudflare tunnel (TRUST_CF=1; the proxy only listens on loopback,
+ * so only the tunnel client can reach it) that is CF-Connecting-IP. DEMO_ALLOW_FAKE_IP=1 additionally
+ * lets the local harness pose as another address with X-Demo-Ip; never set it on a public demo.
+ */
+const clientIp = (req) => {
+  if (process.env.DEMO_ALLOW_FAKE_IP && IP.test(req.headers['x-demo-ip'] || '')) return req.headers['x-demo-ip'];
+  if (process.env.TRUST_CF && IP.test(req.headers['cf-connecting-ip'] || '')) return req.headers['cf-connecting-ip'];
+  // Tailscale Funnel (TRUST_XFF=1) appends the client address; the proxy only listens on loopback.
+  const xff = process.env.TRUST_XFF && (req.headers['x-forwarded-for'] || '').split(',').pop().trim();
+  if (xff && IP.test(xff)) return xff;
+  return req.socket.remoteAddress;
+};
 
 function toService(req, path, { method = req.method, bodyless = false, extra = {} } = {}) {
   const headers = { ...req.headers, host: SERVICE.host, 'x-forwarded-for': clientIp(req), 'x-forwarded-host': req.headers.host, 'x-forwarded-proto': 'http', 'x-forwarded-method': req.method, ...extra };
+  // Labels come from the cookie (or its memory), never straight from a client header, unless
+  // DEMO_ALLOW_LABEL_HEADER=1 (local harness use).
+  if (!process.env.DEMO_ALLOW_LABEL_HEADER) delete headers['x-detomate-label'];
+  delete headers['x-demo-ip'];
   const label = labelOf(req);
   if (label) headers['x-detomate-label'] = label;
   delete headers.connection;
@@ -85,6 +101,10 @@ const HUMAN_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" c
 createServer(async (req, res) => {
   try {
     const { pathname, searchParams } = new URL(req.url, 'http://x');
+    if (pathname === '/__demo/whoami') {
+      // What this proxy believes about the caller (shown to the caller only), for checking tunnels.
+      return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ip: clientIp(req), xff: req.headers['x-forwarded-for'] || null, label: labelOf(req) || null }));
+    }
     if (pathname === '/__demo/human') {
       return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(HUMAN_PAGE);
     }

@@ -5,7 +5,6 @@ listen = "127.0.0.1:8787"
 assets_dir = "client/dist"
 secret_file = "demo/detomate.secret"
 cookie_secure = false
-admin_token = "demo-admin"
 
 [net]
 trusted_proxies = ["127.0.0.1/32", "::1/128"]
