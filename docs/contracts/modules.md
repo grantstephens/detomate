@@ -21,6 +21,7 @@ Normative for `crates/detomate-modules`. Each module is one file `src/<name>.rs`
 | `clock_tz_consistency` | probe | client_script | bot, proxy | mild | 0.5 | 0.5 |
 | `hidden_url_timing` | probe | none | bot | mild | 0.6 | 0.6 |
 | `heavy_rate_vs_probe` | heavy | client_script | bot | mild | 0.6 | 0.6 |
+| `heavy_rate_vs_device` | heavy | client_script | bot | ignore | 0.6 | 0.6 |
 
 ## `ua.rs` (provided)
 `ua::parse(&str) -> Ua { family, major, os, device, headless }`. Families: `Chrome, Edge, Firefox, Safari, Library(&'static str), Other`. Use it; do not re-parse UA strings.
@@ -97,6 +98,15 @@ Let `r = heavy_hps / probe_hps`.
 - `r < 0.3` -> `Neutral`: a memory-starved phone is slower, and slow is not evidence of a bot.
 - `val`: `{ "r": <f64>, "probe_hps": <f64>, "heavy_hps": <f64> }`.
 - Known limit (in the module doc comment): a bot that solves both stages on the same fast machine passes with a consistent ratio.
+
+## 8. `heavy_rate_vs_device` (heavy; needs script; inputs: `cli["heavy_hps"]` **(svc)** = the same server-computed heavy-solve rate as section 7, injected under this module's name, never client-supplied; `sig.ua`)
+Same shape as section 4 with the heavy rate and its own bands: desktop `[1.5e5, 1.0e7]`, phone/tablet `[3e4, 8e6]` (compressions per second; one desktop Chromium measured 1.8e6-3.1e6 over 40 loads, single-thread native about 2e7, no phone data yet).
+- `heavy_hps` absent, not a number or `<= 0` -> `NoAnswer` (module silence is `ignore`; the missing rate is already `heavy_rate_vs_probe`'s no-answer).
+- `heavy_hps >= 1e8` -> bot `str=1.0` "heavy solve faster than any browser tab can hash" (needs no UA claim: a multi-threaded scan shows up here).
+- No UA, or UA neither a known device nor a claimed browser -> `Neutral`.
+- Above the band -> bot `str = min(1, 0.4 + 0.6 * log10(hps / upper))` "heavy solve faster than claimed device". Below it -> bot `str=0.2` "heavy solve slower than claimed device". Inside -> human `str=0.15` "heavy solve rate fits claimed device".
+- `val`: `{ "heavy_hps": <f64>, "dev": "desktop"|"phone"|"tablet"|"unknown" }`.
+- Known limit (module doc comment): a bot that claims the device class its hardware really is, or that hashes slowly on purpose, passes.
 
 ## Tests every module must have (real failure modes only)
 A module-level table test per rule above (each finding fires at its stated strength; boundary values on both sides), `Neutral`/`CouldNotAsk`/`NoAnswer` cases, human-direction case, all output passes `validate_output` against its own `decl()` (and `validate_decl`), and a no-panic test over hostile input (NaN, inf, i64::MIN/MAX, empty and 64 KiB strings, wrong-typed `cli` fields, `cli` not a map).

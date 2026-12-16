@@ -623,6 +623,10 @@ impl Flow {
         slot.insert("probe_hps".into(), json!(attach.probe_hps));
         if let Some(r) = heavy_hps {
             slot.insert("heavy_hps".into(), json!(r));
+            payload
+                .entry("heavy_rate_vs_device".into())
+                .or_default()
+                .insert("heavy_hps".into(), json!(r));
         }
 
         let cli = to_cli(payload);

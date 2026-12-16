@@ -35,7 +35,7 @@ fn builtin_set_is_valid_unique_and_within_the_single_signal_bound() {
     let engine =
         Engine::new(config(Mode::On), detomate_modules::all()).expect("registry accepts all");
     let caps: Vec<f32> = engine.decls().map(|d| d.cap).collect();
-    assert_eq!(caps.len(), 7);
+    assert_eq!(caps.len(), 8);
     assert!(caps.iter().all(|c| *c <= 0.6), "{caps:?}");
 }
 
