@@ -28,6 +28,7 @@ Normative for `crates/detomate-modules`. Each module is one file `src/<name>.rs`
 Resolution of IP to ASN/class/PTR is done upstream by the service; this module only reads the resolved fields.
 - Both `asn_class` and `asn` and `ptr` are `None` -> `NoOpinion::CouldNotAsk`.
 - `asn_class == Hosting` -> **proxy** item: `dir=bot`, `str=0.8`, why "hosting network"; **bot** item: `dir=bot`, `str=0.6`, why "datacenter address" (a datacenter ASN is direct bot evidence, see scoring contract).
+- `asn_class == Vpn` (a VPN or relay provider's range) -> **proxy** item only: `dir=bot`, `str=0.8`, why "VPN or relay network". No bot item: people use VPNs, and a VPN alone is not bot evidence.
 - `ptr` ends with (case-insensitive, after stripping a trailing `.`) one of `.compute.amazonaws.com`, `.compute-1.amazonaws.com`, `.googleusercontent.com`, `.cloudapp.azure.com`, `.cloudapp.net`, `.linodeusercontent.com`, `.vultrusercontent.com`, `.ovh.net`, `.your-server.de`, `.contaboserver.net`: treated as `Hosting` evidence at `str=0.7` on proxy and `0.5` on bot when `asn_class` was not already `Hosting` (take the max per feed, never add).
 - `asn_class` in `Residential`/`Mobile` and no hosting ptr -> **proxy** item `dir=human`, `str=0.2`, why "residential or mobile network". No bot item.
 - `Business`/`Education`/`Unknown` -> `Neutral` (corporate VPNs live here; do not punish).

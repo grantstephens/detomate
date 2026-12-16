@@ -22,9 +22,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::asn::{AsnDb, IpToAsnTsv, NullAsnDb};
+use crate::asn::{AsnDb, IpToAsnTsv, LayeredDb, NullAsnDb};
+use crate::asn_types::AsnTypes;
 use crate::config::{Config, ConfigError};
+use crate::geo::GeoDb;
 use crate::observe::LoadStore;
+use crate::prefixes::PrefixSet;
 use crate::record::Recorder;
 use crate::signals::{self, EdgeConfig, RequestMeta};
 use crate::storage::FileSecretStorage;
@@ -273,8 +276,35 @@ impl Flow {
             config.net.mode == signals::NetModeCfg::Cdn && edge.edge_key.is_some();
         engine_cfg.caps.direct = config.net.mode == signals::NetModeCfg::Direct;
         let engine = Engine::new(engine_cfg, detomate_modules::all())?;
-        let asn: Arc<dyn AsnDb> = match &config.net.asn_tsv {
-            Some(p) => Arc::new(IpToAsnTsv::load(p).map_err(BuildError::io("net.asn_tsv"))?),
+        let net = &config.net;
+        let asn: Arc<dyn AsnDb> = match &net.asn_tsv {
+            Some(p) => Arc::new(LayeredDb {
+                base: IpToAsnTsv::load(p).map_err(BuildError::io("net.asn_tsv"))?,
+                geo: net
+                    .geo_dir
+                    .as_deref()
+                    .map(GeoDb::load_dir)
+                    .transpose()
+                    .map_err(BuildError::io("net.geo_dir"))?,
+                types: net
+                    .asn_types
+                    .as_deref()
+                    .map(AsnTypes::load)
+                    .transpose()
+                    .map_err(BuildError::io("net.asn_types"))?,
+                hosting: net
+                    .hosting_dir
+                    .as_deref()
+                    .map(PrefixSet::load_dir)
+                    .transpose()
+                    .map_err(BuildError::io("net.hosting_dir"))?,
+                vpn: net
+                    .vpn_dir
+                    .as_deref()
+                    .map(PrefixSet::load_dir)
+                    .transpose()
+                    .map_err(BuildError::io("net.vpn_dir"))?,
+            }),
             None => Arc::new(NullAsnDb),
         };
         let storage = FileSecretStorage::open(&config.service.secret_file)

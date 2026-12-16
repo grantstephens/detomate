@@ -10,4 +10,5 @@ detomate.secret
 demo/record-data/
 demo/detomate.secret
 demo/harness/node_modules/
-demo/data/
+demo/data/*
+!demo/data/fetch.sh

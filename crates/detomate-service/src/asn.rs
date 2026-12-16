@@ -6,6 +6,10 @@ use std::path::Path;
 
 use detomate_proto::AsnClass;
 
+use crate::asn_types::AsnTypes;
+use crate::geo::GeoDb;
+use crate::prefixes::PrefixSet;
+
 /// What a lookup yields.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AsnInfo {
@@ -44,6 +48,8 @@ type Ranges<T> = Vec<(T, T, Rec)>;
 pub struct IpToAsnTsv {
     v4: Ranges<u32>,
     v6: Ranges<u128>,
+    /// AS description by number (one per AS), for layers that refine the class.
+    descriptions: HashMap<u32, String>,
 }
 
 impl IpToAsnTsv {
@@ -59,6 +65,7 @@ impl IpToAsnTsv {
         let mut v6: Ranges<u128> = Vec::new();
         // Descriptions repeat for every range of one AS; classify once per AS.
         let mut classes: HashMap<u32, AsnClass> = HashMap::new();
+        let mut descriptions: HashMap<u32, String> = HashMap::new();
         for line in tsv.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -83,6 +90,9 @@ impl IpToAsnTsv {
                 continue;
             };
             let class = *classes.entry(asn).or_insert_with(|| classify(desc));
+            descriptions
+                .entry(asn)
+                .or_insert_with(|| desc.trim().to_owned());
             let rec = Rec {
                 asn,
                 class,
@@ -96,7 +106,16 @@ impl IpToAsnTsv {
         }
         v4.sort_unstable_by_key(|r| r.0);
         v6.sort_unstable_by_key(|r| r.0);
-        Self { v4, v6 }
+        Self {
+            v4,
+            v6,
+            descriptions,
+        }
+    }
+
+    /// The AS description recorded for `asn`.
+    pub fn description(&self, asn: u32) -> Option<&str> {
+        self.descriptions.get(&asn).map(String::as_str)
     }
 }
 
@@ -126,6 +145,40 @@ impl AsnDb for IpToAsnTsv {
             asn: rec.asn,
             class: rec.class,
             cc,
+        })
+    }
+}
+
+/// The service's address database: the iptoasn ranges, refined by optional layers (see the
+/// contract section "Network data layers"). First match wins for the class: hosting prefix,
+/// VPN prefix, PeeringDB type, then the description keywords. The country comes only from the
+/// RIR delegation layer: the iptoasn country is the ASN's, not the address's.
+pub struct LayeredDb {
+    pub base: IpToAsnTsv,
+    pub geo: Option<GeoDb>,
+    pub types: Option<AsnTypes>,
+    pub hosting: Option<PrefixSet>,
+    pub vpn: Option<PrefixSet>,
+}
+
+impl AsnDb for LayeredDb {
+    fn lookup(&self, ip: IpAddr) -> Option<AsnInfo> {
+        let base = self.base.lookup(ip)?;
+        let ip = ip.to_canonical();
+        let class = if self.hosting.as_ref().is_some_and(|s| s.contains(ip)) {
+            AsnClass::Hosting
+        } else if self.vpn.as_ref().is_some_and(|s| s.contains(ip)) {
+            AsnClass::Vpn
+        } else {
+            self.types
+                .as_ref()
+                .and_then(|t| t.class_of(base.asn, self.base.description(base.asn).unwrap_or("")))
+                .unwrap_or(base.class)
+        };
+        Some(AsnInfo {
+            asn: base.asn,
+            class,
+            cc: self.geo.as_ref().and_then(|g| g.country(ip)),
         })
     }
 }

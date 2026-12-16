@@ -72,6 +72,15 @@ pub struct NetCfg {
     pub edge_max_skew_ms: u64,
     /// iptoasn.com-style TSV; without it no ASN information is available.
     pub asn_tsv: Option<PathBuf>,
+    /// Directory of country data: DB-IP Lite `*.csv` (primary) and RIR `delegated-*` files (fallback). Without it
+    /// no country is known (the iptoasn country is the ASN's, not the address's).
+    pub geo_dir: Option<PathBuf>,
+    /// PeeringDB `net` JSON dump: network type per ASN.
+    pub asn_types: Option<PathBuf>,
+    /// Directory of `*.txt` CIDR lists of cloud and datacenter ranges.
+    pub hosting_dir: Option<PathBuf>,
+    /// Directory of `*.txt` CIDR lists of VPN and relay ranges.
+    pub vpn_dir: Option<PathBuf>,
     /// Request headers copied into the signals (case-insensitive).
     pub header_allowlist: Vec<String>,
 }
@@ -84,6 +93,10 @@ impl Default for NetCfg {
             edge_key_file: None,
             edge_max_skew_ms: 30_000,
             asn_tsv: None,
+            geo_dir: None,
+            asn_types: None,
+            hosting_dir: None,
+            vpn_dir: None,
             header_allowlist: Vec::new(),
         }
     }

@@ -22,6 +22,8 @@ const HOSTING_BOT: f32 = 0.6;
 const PTR_PROXY: f32 = 0.7;
 /// Hosting-looking PTR on a non-hosting ASN class: bot feed strength.
 const PTR_BOT: f32 = 0.5;
+/// VPN or relay range: proxy feed strength (people use VPNs; it is not bot evidence by itself).
+const VPN_PROXY: f32 = 0.8;
 /// Residential or mobile network: proxy feed human strength.
 const RESIDENTIAL_HUMAN: f32 = 0.2;
 
@@ -82,6 +84,7 @@ fn class_name(c: AsnClass) -> &'static str {
         AsnClass::Business => "business",
         AsnClass::Education => "education",
         AsnClass::Hosting => "hosting",
+        AsnClass::Vpn => "vpn",
         AsnClass::Unknown => "unknown",
     }
 }
@@ -138,6 +141,13 @@ impl Module for AsnGeoRdns {
         }
 
         match sig.asn_class {
+            Some(AsnClass::Vpn) => ModuleOutput::evidence(vec![util::ev(
+                val(),
+                Direction::Bot,
+                Feed::Proxy,
+                VPN_PROXY,
+                "VPN or relay network",
+            )]),
             Some(AsnClass::Residential | AsnClass::Mobile) => {
                 let e: Evidence = util::ev(
                     val(),
@@ -178,6 +188,14 @@ mod tests {
     /// (feed, dir, str) triples of an output.
     fn items(o: &ModuleOutput) -> Vec<(Feed, Direction, f32)> {
         o.ev.iter().map(|e| (e.feed, e.dir, e.str)).collect()
+    }
+
+    #[test]
+    fn vpn_range_is_proxy_evidence_only() {
+        let o = run(sig(Some(AsnClass::Vpn), Some(1), None));
+        assert_eq!(o.ev.len(), 1);
+        let e = &o.ev[0];
+        assert_eq!((e.feed, e.dir, e.str), (Feed::Proxy, Direction::Bot, 0.8));
     }
 
     #[test]
