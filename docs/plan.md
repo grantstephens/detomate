@@ -145,3 +145,9 @@ Stage 3 heavy + throughput, hardware probes, UDP, FFI + Go wrapper, WASM custom 
 - Nothing reaches `high` at balanced or relaxed; only the naive solver reaches strict's 0.7. The stealth stacks sit at 0.527.
 - A human on a VPN or hosting exit (human-phone-away, median 0.522) is indistinguishable from a stealth bot on AWS (0.527) at this layer. The score cannot separate them; the PoW cost and gate choice have to. A hosting address is a reason to raise the cost, not a verdict.
 - Tooling: `report.mjs --ends -dc` / `--not-ends -dc` splits the two runs.
+
+### Correction to the threshold analysis (the "by design" conclusion above is wrong)
+- Probe-stage lines are scores *after* the client paid the probe. "Below `low`" there means let in after paying, not "skip the probe" (the report text said the latter; fixed). Passive-stage scores never fall below `low` for anyone (only the ASN module speaks), so nobody skips the probe at any threshold tried.
+- `Funnel::decide` applies the same `low` at every stage, and the service has no heavy stage: `Heavy` goes to the cheapest gate (`flow.rs` `resolve`). A clean human after the probe projects at 0.415 against balanced `low` 0.40, so with modules On every human would go Heavy -> gate, and the default gate refuses. Presets and weights are therefore NOT fine as they stand: the human floor sits above `low`.
+- The design says "a bot that happily pays simply pays", so letting a clean-looking client in after the probe is consistent with it. Price (difficulty from auto) is the lever for stealth bots, and the stealth bots and UK home humans being identical at 0.415 is acceptable on that reading.
+- Open: how to bring the post-probe human floor under `low` (scale human evidence, raise `low` for the Probe stage, or a per-stage `low`), then gate selection for the proxy-looking clients that stay above it.

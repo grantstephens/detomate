@@ -89,10 +89,10 @@ function thresholdAnalysis(lines, scales = [1, 2, 3]) {
     const subs = c === 'human' ? [...new Set(ls.map((l) => l.label.replace(/^human-[a-z]+-?/, '').replace(/^$/, 'all')))].filter((s) => ['home', 'away'].includes(s)) : [];
     return [[c, ls], ...subs.map((s) => [`${c}/${s}`, ls.filter((l) => l.label.endsWith(`-${s}`))])];
   });
-  out.push('', 'Share of loads below `low` (would skip the probe) as the threshold moves, at today\'s human evidence weights:', '');
+  out.push('', 'Share of probe-stage loads below `low` (let in after paying the probe; the rest go to heavy or the gate) as the threshold moves, at today\'s human evidence weights:', '');
   out.push(table(['low', ...groups.map(([g, ls]) => `${g} (${ls.length})`)],
     [0.35, 0.375, 0.4, 0.42, 0.45, 0.475, 0.5].map((lo) => [lo, ...groups.map(([, ls]) => share(ls, (l) => auto(l) < lo))])));
-  out.push('', 'Human evidence scaled (weights and caps on human-direction items multiplied; bot items untouched). Share below `low` 0.40, and share at or above `high` 0.80:', '');
+  out.push('', 'Human evidence scaled (weights and caps on human-direction items multiplied; bot items untouched). Share let in after the probe (below `low` 0.40), and share at or above `high` 0.80:', '');
   out.push(table(['human scale', 'max-human-evidence floor', ...groups.map(([g]) => `${g} <0.40`), ...groups.map(([g]) => `${g} >=0.80`)],
     scales.map((s) => {
       const floor = project(['hash_rate_vs_device', 'clock_tz_consistency', 'hidden_url_timing'].map((m) => ({ m, dir: 'human', str: 1, why: 'x' })), s).toFixed(3);
