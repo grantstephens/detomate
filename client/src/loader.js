@@ -33,7 +33,7 @@ function b64uDecode(text) {
 }
 
 /** A same-origin absolute path: one leading slash, no scheme, no backslash. */
-const isPath = (p) => typeof p === 'string' && p.length <= 2048 && /^\/(?![/\\])/.test(p);
+const isPath = (p) => typeof p === 'string' && p.length <= 2048 && /^\/(?![/\\])[\x21-\x7e]*$/.test(p);
 
 /** Only http(s) URLs may be navigated to or linked. */
 function isHttpUrl(u) {
@@ -139,7 +139,11 @@ function solveInWorker(env, job) {
         ? done(resolve, Array.from(data.nonces))
         : done(reject, new Failure('solver'));
     w.onerror = w.onmessageerror = () => done(reject, new Failure('solver'));
-    w.postMessage(job);
+    try {
+      w.postMessage(job);
+    } catch (_e) {
+      done(reject, new Failure('solver'));
+    }
   });
 }
 

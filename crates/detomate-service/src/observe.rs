@@ -38,6 +38,9 @@ struct Inner {
     entries: HashMap<Key, Entry>,
     /// Insertion order, oldest first.
     order: BTreeMap<u64, Key>,
+    /// The subset of `order` that has shown no activity (no fetch, no hidden hit).
+    /// A flood of bare loads is evicted before loads that behaved like a browser.
+    idle: BTreeMap<u64, Key>,
     next_seq: u64,
 }
 
@@ -45,7 +48,29 @@ impl Inner {
     fn remove(&mut self, key: &Key) {
         if let Some(e) = self.entries.remove(key) {
             self.order.remove(&e.seq);
+            self.idle.remove(&e.seq);
         }
+    }
+
+    /// Mark a load as having shown activity.
+    fn touch(&mut self, key: &Key) {
+        if let Some(e) = self.entries.get(key) {
+            self.idle.remove(&e.seq);
+        }
+    }
+
+    /// Evict one entry: the oldest idle one if there is any, else the oldest.
+    fn evict_one(&mut self) -> bool {
+        let key = match self
+            .idle
+            .first_key_value()
+            .or_else(|| self.order.first_key_value())
+        {
+            Some((_, key)) => *key,
+            None => return false,
+        };
+        self.remove(&key);
+        true
     }
 
     /// Drop every expired entry (oldest first; stops at the first live one).
@@ -119,15 +144,11 @@ impl LoadStore {
                 break (id, key);
             }
         };
-        while inner.entries.len() >= self.max_entries {
-            let Some((_, oldest)) = inner.order.pop_first() else {
-                break;
-            };
-            inner.entries.remove(&oldest);
-        }
+        while inner.entries.len() >= self.max_entries && inner.evict_one() {}
         let seq = inner.next_seq;
         inner.next_seq += 1;
         inner.order.insert(seq, key);
+        inner.idle.insert(seq, key);
         inner.entries.insert(
             key,
             Entry {
@@ -154,6 +175,7 @@ impl LoadStore {
                 dt_ms: dt_ms(obs.created_ms, now_ms),
             });
         }
+        inner.touch(&key_of(load));
         true
     }
 
@@ -177,6 +199,7 @@ impl LoadStore {
             dt_ms: dt_ms(obs.created_ms, now_ms),
             script_hdrs,
         });
+        inner.touch(&key_of(load));
         true
     }
 
@@ -408,5 +431,45 @@ mod tests {
                 })
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod flood_tests {
+    use super::*;
+
+    #[test]
+    fn a_flood_of_bare_loads_evicts_bare_loads_before_active_ones() {
+        let s = LoadStore::new(4);
+        let active = s.create(0);
+        assert!(s.record_fetch(&active, FetchKind::Css, 10));
+        let hit = s.create(1);
+        assert!(s.record_hidden(&hit, HiddenVariant::Script, true, 10));
+        for t in 2..50 {
+            s.create(t);
+        }
+        assert_eq!(s.len(), 4);
+        assert!(
+            s.get(&active, 60).is_some(),
+            "load with a fetch survives the flood"
+        );
+        assert!(
+            s.get(&hit, 60).is_some(),
+            "load with a hidden hit survives the flood"
+        );
+    }
+
+    #[test]
+    fn when_every_load_is_active_the_oldest_goes() {
+        let s = LoadStore::new(2);
+        let ids: Vec<_> = (0..3)
+            .map(|t| {
+                let id = s.create(t);
+                s.record_fetch(&id, FetchKind::Css, t);
+                id
+            })
+            .collect();
+        assert!(s.get(&ids[0], 10).is_none());
+        assert!(s.get(&ids[1], 10).is_some() && s.get(&ids[2], 10).is_some());
     }
 }

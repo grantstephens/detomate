@@ -344,8 +344,8 @@ impl Flow {
         if uri.is_some_and(|u| self.is_service_path(u)) {
             return Ok(Checked::Open);
         }
-        if let Some(note) = pass_cookie(headers)
-            && let Ok(p) = self.tokens.verify_pass(note, now_ms / 1000)
+        if let Some(p) =
+            pass_cookies(headers).find_map(|n| self.tokens.verify_pass(n, now_ms / 1000).ok())
         {
             return Ok(Checked::Note { band: p.band });
         }
@@ -833,18 +833,26 @@ fn append_token(url: &str, note: &str) -> String {
     out
 }
 
+/// The header value if it occurs exactly once: a duplicated header is treated as absent, so a
+/// proxy that appends instead of replacing cannot let a client-chosen first value through.
 fn header_str<'h>(headers: &'h HeaderMap, name: &str) -> Option<&'h str> {
-    headers.get(name)?.to_str().ok()
+    let mut all = headers.get_all(name).iter();
+    let first = all.next()?;
+    if all.next().is_some() {
+        return None;
+    }
+    first.to_str().ok()
 }
 
-/// The `detomate_pass` cookie value, if any `Cookie` header carries one.
-fn pass_cookie(headers: &HeaderMap) -> Option<&str> {
+/// Every `detomate_pass` cookie value, across all `Cookie` headers. A stale or planted copy must
+/// not shadow a valid one, so the caller tries each.
+fn pass_cookies(headers: &HeaderMap) -> impl Iterator<Item = &str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
-        .find_map(|kv| kv.trim().strip_prefix(COOKIE_NAME)?.strip_prefix('='))
+        .filter_map(|kv| kv.trim().strip_prefix(COOKIE_NAME)?.strip_prefix('='))
 }
 
 /// Parse a JSON body: any `v` above 1 is `unsupported`, anything else wrong is `bad_request`.

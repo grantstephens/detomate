@@ -7,6 +7,7 @@ Normative for `crates/detomate-service` (server), `crates/detomate-client` + `cl
 ## Scope of v1 (deliberate cuts, stated so nobody builds them by accident)
 - Stages 1 and 2 only. A `Decision::Heavy` is handled as a gate decision (cheapest gate, else refuse) and logged `heavy stage not built`.
 - Gates: `Allow`, `Redirect(url)`, `Refuse`. The return trip from an external gate (client comes back "having passed") is NOT built; a redirect gate's token is handed over (below) and that is all.
+- Same-origin only: the service sends no CORS headers and handles no `OPTIONS`, so the widget's `data-api` and the loader's assets must be served from the site's own origin (reverse-proxy `P/` to the service). Cross-origin widgets are not supported in v1.
 - No reverse-DNS lookups (`ptr` stays `None`), no UDP, no hardware probes, no TTL.
 - Pass notes act as **admission cookies** for `pass_ttl_secs` (default 3600). The design says a note should only give a head start and "never skip a stage"; that cannot be done without an engine prior and is an open design question for the owner. Do not implement head-start logic.
 

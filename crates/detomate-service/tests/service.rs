@@ -1041,7 +1041,10 @@ async fn record_mode_shows_what_the_server_injected() {
     assert_eq!(cli["clock_tz_consistency"]["ts1"], 101);
     assert_eq!(cli["resource_fetch_coherence"]["html_age_ms"], 100);
     // 8 solutions of 5 bits, bracketed by the hidden hit and the answer: 60 ms.
-    assert_eq!(cli["hash_rate_vs_device"]["hps"], 8.0 * 32.0 / (60.0 / 1000.0));
+    assert_eq!(
+        cli["hash_rate_vs_device"]["hps"],
+        8.0 * 32.0 / (60.0 / 1000.0)
+    );
 }
 
 // ---- no script ----
@@ -1332,4 +1335,44 @@ async fn routing_admin_and_methods() {
         (StatusCode::OK, json!(0))
     );
     assert_eq!(env.now(), T0);
+}
+
+// ---- review fixes ----
+
+#[tokio::test]
+async fn a_duplicated_forwarded_uri_is_not_believed() {
+    let env = Env::new(HOSTING);
+    let r = env
+        .get(
+            "/__detomate/check",
+            PROXY,
+            &[
+                ("x-forwarded-for", HOSTING_IP),
+                ("x-forwarded-uri", "/__detomate/x"),
+                ("x-forwarded-uri", "/page"),
+            ],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_planted_pass_cookie_does_not_shadow_a_valid_one() {
+    let env = Env::new(PROBE_PASS);
+    let probe = env.check("/page", &[]).await.challenge();
+    env.advance(50);
+    hit_hidden(&env, &probe).await;
+    env.advance(50);
+    let answer = env
+        .post(
+            "/__detomate/api/answer",
+            BROWSER,
+            &answer_body(&probe, "interstitial", &s0(), s1()),
+        )
+        .await;
+    let good = cookie_pair(&answer);
+    let both = format!("detomate_pass=garbage; {good}");
+    let r = env.check("/page", &[("cookie", &both)]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.header("x-detomate-pass"), Some("1"));
 }

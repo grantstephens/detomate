@@ -21,11 +21,18 @@ impl FileSecretStorage {
     pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
         let path = path.into();
         let secret = match fs::read(&path) {
-            Ok(raw) => parse(&raw)?,
+            Ok(raw) => {
+                warn_if_shared(&path);
+                parse(&raw)?
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let s = Secret::generate().map_err(to_io)?;
-                write_atomic(&path, &s)?;
-                s
+                match write_atomic(&path, &s, true) {
+                    Ok(()) => s,
+                    // Another instance published its secret first: use theirs.
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => parse(&fs::read(&path)?)?,
+                    Err(e) => return Err(e),
+                }
             }
             Err(e) => return Err(e),
         };
@@ -49,7 +56,7 @@ impl Storage for FileSecretStorage {
     fn rotate_secret(&self) -> Result<(), StorageError> {
         let fresh = Secret::generate()?;
         let mut cur = self.secret.lock().unwrap_or_else(PoisonError::into_inner);
-        write_atomic(&self.path, &fresh)
+        write_atomic(&self.path, &fresh, false)
             .map_err(|e| StorageError::Backend(format!("secret file: {e}")))?;
         *cur = fresh;
         Ok(())
@@ -105,15 +112,35 @@ fn to_hex(b: &[u8; 32]) -> String {
     s
 }
 
-/// Write to a sibling temp file created 0600, flush it to disk, then rename over `path`.
-fn write_atomic(path: &Path, secret: &Secret) -> io::Result<()> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    match fs::remove_file(&tmp) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
+/// Log when the secret file can be read by group or others.
+fn warn_if_shared(path: &Path) {
+    #[cfg(unix)]
+    if let Ok(m) = fs::metadata(path)
+        && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o077 != 0
+    {
+        tracing::warn!(
+            "secret file {} is accessible by other users; chmod 600 it",
+            path.display()
+        );
     }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Write to a sibling temp file created 0600 and flush it to disk, then publish it at `path`.
+/// `exclusive` publishes with a hard link, which fails with `AlreadyExists` instead of replacing a
+/// file another instance created first; otherwise the file is renamed over `path` (rotation).
+fn write_atomic(path: &Path, secret: &Secret, exclusive: bool) -> io::Result<()> {
+    // A name no other writer (thread or process) shares, so concurrent starts cannot delete
+    // each other's temp file. `create_new` below refuses anything already there, symlinks included.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let tmp = PathBuf::from(tmp);
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -122,11 +149,14 @@ fn write_atomic(path: &Path, secret: &Secret) -> io::Result<()> {
         let mut f = opts.open(&tmp)?;
         f.write_all(to_hex(secret.as_bytes()).as_bytes())?;
         f.sync_all()?;
-        fs::rename(&tmp, path)
+        if exclusive {
+            fs::hard_link(&tmp, path)
+        } else {
+            fs::rename(&tmp, path)
+        }
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
+    // After a rename the temp file is gone; after a hard link or an error it is not.
+    let _ = fs::remove_file(&tmp);
     result
 }
 
@@ -209,5 +239,42 @@ mod tests {
         let s = FileSecretStorage::open(dir.path().join("s")).unwrap();
         assert!(s.insert_if_absent([1; 32], 100, 10).unwrap());
         assert!(!s.insert_if_absent([1; 32], 100, 11).unwrap());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod race_tests {
+    use super::*;
+
+    #[test]
+    fn instances_starting_together_share_one_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s");
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let p = path.clone();
+                std::thread::spawn(move || {
+                    *FileSecretStorage::open(&p)
+                        .unwrap()
+                        .get_or_create_secret()
+                        .unwrap()
+                        .as_bytes()
+                })
+            })
+            .collect();
+        let secrets: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert!(
+            secrets.windows(2).all(|w| w[0] == w[1]),
+            "all instances agree"
+        );
+        assert_eq!(
+            secrets[0],
+            *FileSecretStorage::open(&path)
+                .unwrap()
+                .get_or_create_secret()
+                .unwrap()
+                .as_bytes(),
+            "and it is the one on disk"
+        );
     }
 }
