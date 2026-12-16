@@ -21,6 +21,9 @@ min_bits = 12
 max_bits = 16
 count = 8
 
+[heavy]
+target_ms = 1500
+
 [record]
 dir = "demo/record-data"
 
@@ -36,6 +39,8 @@ mode = "record"
 [engine.modules.clock_tz_consistency]
 mode = "record"
 [engine.modules.hidden_url_timing]
+mode = "record"
+[engine.modules.heavy_rate_vs_probe]
 mode = "record"
 
 # With every module at zero weight nobody scores low, so everybody reaches the gate. This

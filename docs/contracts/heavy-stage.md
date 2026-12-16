@@ -63,8 +63,8 @@ Everything else about challenges (TTL 300 s, replay record only after a correct 
 | r | output |
 |---|---|
 | missing, non-finite or non-positive input | `no = NoAnswer` when either key is absent entirely, else `Neutral` |
-| `0.3 <= r <= 3.0` | human, `str = 0.8`, why "heavy solve matches the probe rate" |
-| `r > 3.0` | bot, `str = min(1, 0.5 + (r - 3.0) / 6.0)`, why "heavy solve much faster than the probe suggested" |
+| `0.3 <= r <= 5.0` | human, `str = 0.8`, why "heavy solve matches the probe rate" |
+| `r > 5.0` | bot, `str = min(1, 0.5 + (r - 5.0) / 6.0)`, why "heavy solve much faster than the probe suggested" |
 | `r < 0.3` | `Neutral` (a memory-starved phone is slower; slow is not evidence of a bot) |
 Reasons carry `val = {r, probe_hps, heavy_hps}` in record mode like the other modules do. Name registered in `detomate_modules` after the existing six.
 

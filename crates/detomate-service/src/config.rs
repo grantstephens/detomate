@@ -16,6 +16,7 @@ pub struct Config {
     pub service: ServiceCfg,
     pub net: NetCfg,
     pub stage2: Stage2Cfg,
+    pub heavy: HeavyCfg,
     pub engine: detomate_core::Config,
     pub record: RecordCfg,
     /// `[[gates]]`, in order. None configured means refuse.
@@ -121,6 +122,34 @@ impl Default for Stage2Cfg {
     }
 }
 
+/// `[heavy]`: the stage-3 memory-hard puzzle. Off means a client that would go to the heavy
+/// stage goes to the cheapest gate instead.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HeavyCfg {
+    pub enabled: bool,
+    /// How long the puzzle should take a client that hashes at its measured stage-2 rate.
+    pub target_ms: u64,
+    /// The puzzle uses `2^mem_log2` blocks of 32 bytes.
+    pub mem_log2: u8,
+    pub count: u8,
+    pub min_bits: u8,
+    pub max_bits: u8,
+}
+
+impl Default for HeavyCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            target_ms: 3000,
+            mem_log2: 16,
+            count: 4,
+            min_bits: 1,
+            max_bits: 10,
+        }
+    }
+}
+
 /// `[record]`
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -174,6 +203,21 @@ impl Config {
         }
         if s2.count == 0 || s2.count > detomate_pow::MAX_COUNT {
             return bad("stage2.count must be 1..=32");
+        }
+        let h = &self.heavy;
+        if !(detomate_pow::HEAVY_MIN_MEM_LOG2..=detomate_pow::HEAVY_MAX_MEM_LOG2)
+            .contains(&h.mem_log2)
+        {
+            return bad("heavy.mem_log2 must be 10..=20");
+        }
+        if h.count == 0 || h.count > detomate_pow::HEAVY_MAX_COUNT {
+            return bad("heavy.count must be 1..=8");
+        }
+        if h.min_bits > h.max_bits || h.max_bits > detomate_pow::HEAVY_MAX_BITS {
+            return bad("heavy needs min_bits <= max_bits <= 12");
+        }
+        if h.target_ms == 0 {
+            return bad("heavy.target_ms must be positive");
         }
         if self.service.pass_ttl_secs == 0
             || self.service.pass_ttl_secs > detomate_token::MAX_PASS_TTL_SECS
@@ -258,6 +302,14 @@ mod tests {
             "[service]\npass_ttl_secs = 0",
             "[stage2]\nmin_bits = 21",
             "[stage2]\ncount = 0",
+            "[heavy]\nmem_log2 = 9",
+            "[heavy]\nmem_log2 = 21",
+            "[heavy]\ncount = 0",
+            "[heavy]\ncount = 9",
+            "[heavy]\nmax_bits = 13",
+            "[heavy]\nmin_bits = 5\nmax_bits = 4",
+            "[heavy]\ntarget_ms = 0",
+            "[heavy]\nbogus = 1",
             "[net]\nheader_allowlist = [\"bad header\"]",
         ] {
             assert!(Config::from_toml(bad).is_err(), "{bad}");

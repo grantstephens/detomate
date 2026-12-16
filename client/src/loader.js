@@ -101,7 +101,8 @@ async function postJson(env, url, body, credentials) {
   }
 }
 
-function checkNext(d) {
+/** `heavy` is only valid as the reply to a probe answer (`allowHeavy`). */
+function checkNext(d, allowHeavy = false) {
   switch (d && d.next) {
     case 'pass':
       if (typeof d.pass === 'string') return d;
@@ -111,6 +112,15 @@ function checkNext(d) {
       break;
     case 'refuse':
       return d;
+    case 'heavy':
+      if (
+        allowHeavy && typeof d.load === 'string' && typeof d.chal === 'string' &&
+        typeof d.prefix === 'string' && Number.isInteger(d.bits) && Number.isInteger(d.count) &&
+        Number.isInteger(d.mem) && isPath(d.api)
+      ) {
+        return d;
+      }
+      break;
     case 'probe':
       if (
         typeof d.load === 'string' && typeof d.chal === 'string' && typeof d.prefix === 'string' &&
@@ -147,7 +157,7 @@ function solveInWorker(env, job) {
   });
 }
 
-/** One challenge -> answer round trip. Returns a validated `pass|gate|refuse` response. */
+/** One challenge -> answer (-> heavy) round trip. Returns a validated `pass|gate|refuse` response. */
 async function attempt(cfg, env) {
   let ch;
   if (cfg.mode === 'interstitial') {
@@ -194,7 +204,23 @@ async function attempt(cfg, env) {
     { v: 1, mode: cfg.mode, load: ch.load, chal: ch.chal, nonces, s0: b64uEncode(s0), s1 },
     cfg.mode === 'interstitial' ? 'same-origin' : 'omit',
   );
-  return checkNext(answer);
+  const next = checkNext(answer, true);
+  if (next.next !== 'heavy') return next;
+
+  // Heavy stage: memory-hard puzzle bound to a zero signals hash, in the worker.
+  const heavyNonces = await solveInWorker(env, {
+    prefix: b64uDecode(next.prefix),
+    bits: next.bits,
+    count: next.count,
+    mem: next.mem,
+  });
+  const heavy = await postJson(
+    env,
+    cfg.origin + next.api,
+    { v: 1, mode: cfg.mode, load: next.load, chal: next.chal, nonces: heavyNonces },
+    cfg.mode === 'interstitial' ? 'same-origin' : 'omit',
+  );
+  return checkNext(heavy);
 }
 
 function makeUi(cfg, env) {

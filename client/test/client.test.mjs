@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   HungWorker,
   assertSolution,
   b64uDecode,
   errorBody,
+  heavyBody,
   interstitialDoc,
   interstitialCfg,
   loader,
@@ -12,6 +14,7 @@ import {
   mockFetch,
   passBody,
   probe,
+  solveJob,
   statusOf,
   widgetCfg,
   widgetDoc,
@@ -253,6 +256,79 @@ test('a worker error is a failure, never a pass', async () => {
   };
   assert.equal(await run(widgetCfg(w.script), env), 'failed');
   assert.equal(server.answers().length, 0);
+});
+
+test('wasm solve_heavy reproduces conformance/pow/heavy.json', async () => {
+  const v = JSON.parse(readFileSync(new URL('../../conformance/pow/heavy.json', import.meta.url), 'utf8'));
+  const nonces = await solveJob({
+    prefix: Buffer.from(v.prefix_hex, 'hex'),
+    bits: v.bits,
+    count: v.count,
+    mem: v.mem_log2,
+  });
+  assert.deepEqual(Array.from(nonces), v.nonces);
+});
+
+for (const mode of ['interstitial', 'widget']) {
+  const setup = (opts) => {
+    if (mode === 'interstitial') {
+      const t = interstitial(opts);
+      return { ...t, cfg: interstitialCfg() };
+    }
+    const t = widget(opts);
+    return { ...t, cfg: widgetCfg(t.script) };
+  };
+  const heavyAnswers = { answers: [[200, heavyBody()]] };
+
+  test(`${mode}: heavy after the probe answer is solved and posted, then passes`, async () => {
+    const t = setup(heavyAnswers);
+    assert.equal(await run(t.cfg, t.env), 'pass');
+    const [h] = t.server.heavies();
+    assert.equal(t.server.heavies().length, 1);
+    assert.equal(h.url, 'https://svc.example/__detomate/api/heavy');
+    assert.deepEqual(Object.keys(h.body).sort(), ['chal', 'load', 'mode', 'nonces', 'v']);
+    assert.equal(h.body.mode, mode);
+    assert.equal(h.body.chal, 'heavy-challenge-token');
+    assert.deepEqual(h.body.nonces, [6, 22, 36, 40]);
+    assert.equal(h.init.credentials, mode === 'interstitial' ? 'same-origin' : 'omit');
+    if (mode === 'interstitial') assert.deepEqual(t.loc.calls, [['replace', '/page?a=1&b=%20x#frag']]);
+  });
+
+  test(`${mode}: heavy reply gate and refuse use the normal paths`, async () => {
+    const gate = { v: 1, next: 'gate', url: 'https://gate.example/c' };
+    const g = setup({ ...heavyAnswers, heavies: [[200, gate]] });
+    assert.equal(await run(g.cfg, g.env), 'gate');
+    const r = setup({ ...heavyAnswers, heavies: [[200, { v: 1, next: 'refuse' }]] });
+    assert.equal(await run(r.cfg, r.env), 'refuse');
+    assert.deepEqual(r.loc?.calls ?? [], []);
+  });
+
+  test(`${mode}: a second heavy, a worker error or an out-of-range puzzle is a failure`, async () => {
+    const twice = setup({ ...heavyAnswers, heavies: [[200, heavyBody()]] });
+    assert.equal(await run(twice.cfg, twice.env), 'failed');
+    assert.equal(twice.server.heavies().length, 1);
+
+    const big = setup({ answers: [[200, heavyBody({ mem: 21 })]] });
+    assert.equal(await run(big.cfg, big.env), 'failed');
+    assert.equal(big.server.heavies().length, 0);
+
+    const w = setup(heavyAnswers);
+    let n = 0;
+    const real = w.env.createWorker;
+    w.env.createWorker = () => {
+      if (n++ === 0) return real();
+      const worker = { terminate() {}, postMessage() { setImmediate(() => worker.onerror(new Error('oom'))); } };
+      return worker;
+    };
+    assert.equal(await run(w.cfg, w.env), 'failed');
+    assert.equal(w.server.heavies().length, 0);
+  });
+}
+
+test('heavy is not accepted as the first response', async () => {
+  const w = widget({ start: heavyBody() });
+  assert.equal(await run(widgetCfg(w.script), w.env), 'failed');
+  assert.equal(w.server.heavies().length, 0);
 });
 
 test('invalid challenges and unreachable service fail without throwing', async () => {

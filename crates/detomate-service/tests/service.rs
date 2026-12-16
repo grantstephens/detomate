@@ -10,7 +10,7 @@ use axum::extract::ConnectInfo;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use detomate_core::{Gate, GateAction, GateCost, GateRequest, GateSet};
-use detomate_pow::Puzzle;
+use detomate_pow::{HeavyPuzzle, Puzzle};
 use detomate_service::app::build;
 use detomate_service::config::Config;
 use detomate_service::flow::PeerInfo;
@@ -54,6 +54,38 @@ mode = "on"
 low = 0.49
 high = 0.9
 "#;
+
+/// A clean client scores 0.5 at the probe (pass line 0.49) and so reaches the heavy stage, where
+/// `heavy_rate_vs_probe` is the only module that can move it. The puzzles are tiny: 4 bits x 8
+/// at stage 2, 2 bits x 2 over 1024 blocks at stage 3.
+const HEAVY: &str = r#"
+[net]
+trusted_proxies = ["10.0.0.0/8"]
+[service]
+admin_token = "sekrit"
+[stage2]
+min_bits = 4
+max_bits = 4
+[heavy]
+mem_log2 = 10
+count = 2
+min_bits = 2
+max_bits = 2
+[engine.modules.heavy_rate_vs_probe]
+mode = "on"
+[engine.threshold.explicit]
+low = 0.42
+high = 0.9
+"#;
+
+/// `toml` with the heavy stage off: a client that would reach it goes to the cheapest gate.
+fn heavy_off(toml: &str) -> String {
+    if toml.contains("[heavy]\n") {
+        toml.replacen("[heavy]\n", "[heavy]\nenabled = false\n", 1)
+    } else {
+        format!("{toml}\n[heavy]\nenabled = false\n")
+    }
+}
 
 /// Without script, only fetching the page resources clears a client.
 const NO_SCRIPT: &str = r#"
@@ -715,9 +747,11 @@ async fn interstitial_flow_passes_and_sets_the_admission_cookie() {
 }
 
 fn tampered_note(body: &Value) -> String {
+    // Not the last character: its low bits can be base64 padding that decoding ignores.
     let mut n = body["pass"].as_str().unwrap().to_owned();
-    n.pop();
-    n.push(if n.ends_with('A') { 'B' } else { 'A' });
+    let i = n.len() / 2;
+    let c = if n.as_bytes()[i] == b'A' { "B" } else { "A" };
+    n.replace_range(i..=i, c);
     n
 }
 
@@ -763,7 +797,9 @@ async fn widget_start_issues_a_challenge_and_answer_returns_the_note_without_a_c
 
 #[tokio::test]
 async fn failing_the_probe_refuses_through_the_gate_path() {
-    let env = Env::new(PROBE_PASS);
+    // Without a heavy stage, a client that fails the probe but is not blocked goes to the
+    // cheapest gate; there is none here.
+    let env = Env::new(&heavy_off(PROBE_PASS));
     let probe = env.check("/", &[]).await.challenge();
     // The hidden URL fetched within the same millisecond as the HTML: faster than any round trip.
     hit_hidden(&env, &probe).await;
@@ -1052,6 +1088,471 @@ async fn record_mode_shows_what_the_server_injected() {
     );
 }
 
+// ---- stage 3 ----
+
+const ANSWER: &str = "/__detomate/api/answer";
+const HEAVY_API: &str = "/__detomate/api/heavy";
+/// Hash rate of the probe in these tests: 8 x 2^4 = 128 hashes in the 100 ms before the answer.
+const PROBE_HPS: f64 = 128.0 / (100.0 / 1000.0);
+
+/// A clean client answers its probe 100 ms after the challenge was issued. Returns the probe and
+/// the `Next` that came back.
+async fn probe_answered(env: &Env, mode: &str) -> (Value, Resp) {
+    let probe = env.check("/", &[]).await.challenge();
+    env.advance(100);
+    let r = env
+        .post(ANSWER, BROWSER, &answer_body(&probe, mode, &s0(), s1()))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    (probe, r)
+}
+
+/// Solve the puzzle of a `heavy` Next.
+fn solve_heavy(next: &Value) -> (HeavyPuzzle, Vec<u64>) {
+    let prefix: [u8; 16] = B64
+        .decode(next["prefix"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let p = HeavyPuzzle::new(
+        prefix,
+        next["bits"].as_u64().unwrap() as u8,
+        next["count"].as_u64().unwrap() as u8,
+        next["mem"].as_u64().unwrap() as u8,
+    )
+    .unwrap();
+    let nonces = detomate_pow::solve_heavy(&p, [0; 32]);
+    (p, nonces)
+}
+
+fn heavy_body(next: &Value, mode: &str, nonces: &[u64]) -> Value {
+    json!({"v": 1, "mode": mode, "load": next["load"], "chal": next["chal"], "nonces": nonces})
+}
+
+/// Milliseconds a solver hashing at the probe's rate needs for these nonces.
+fn at_probe_rate_ms(p: &HeavyPuzzle, nonces: &[u64]) -> u64 {
+    (detomate_pow::heavy_hashes(p, nonces).unwrap() / PROBE_HPS * 1000.0).round() as u64
+}
+
+async fn mix(env: &Env) -> Value {
+    env.get(
+        "/__detomate/admin/mix",
+        BROWSER,
+        &[("authorization", "Bearer sekrit")],
+    )
+    .await
+    .json()
+}
+
+fn error_of(r: &Resp) -> (StatusCode, Value) {
+    (r.status, r.json()["error"].clone())
+}
+
+#[tokio::test]
+async fn a_client_that_hashes_as_it_did_before_passes_the_heavy_stage() {
+    let env = Env::new(HEAVY);
+    let (_, r) = probe_answered(&env, "interstitial").await;
+    // Still in the funnel: no note, no cookie, nothing counted yet.
+    assert!(r.header("set-cookie").is_none());
+    let next = r.json();
+    assert_eq!(next["next"], "heavy");
+    let mut keys: Vec<_> = next.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "api", "bits", "chal", "count", "load", "mem", "next", "prefix", "ttl_s", "v"
+        ]
+    );
+    assert_eq!(
+        (
+            next["v"].clone(),
+            next["api"].clone(),
+            next["bits"].clone(),
+            next["count"].clone(),
+            next["mem"].clone(),
+            next["ttl_s"].clone(),
+        ),
+        (
+            json!(1),
+            json!("/__detomate/api/heavy"),
+            json!(2),
+            json!(2),
+            json!(10),
+            json!(300)
+        )
+    );
+    assert_eq!(next["load"].as_str().unwrap().len(), 22);
+    assert_eq!(
+        B64.decode(next["prefix"].as_str().unwrap()).unwrap().len(),
+        16
+    );
+    assert_eq!(mix(&env).await["total"], 0);
+
+    let (p, nonces) = solve_heavy(&next);
+    env.advance(at_probe_rate_ms(&p, &nonces));
+    let r = env
+        .post(
+            HEAVY_API,
+            BROWSER,
+            &heavy_body(&next, "interstitial", &nonces),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let body = r.json();
+    assert_eq!(
+        (body["next"].clone(), body["trust"].clone()),
+        (json!("pass"), json!("full"))
+    );
+    let cookie = r.header("set-cookie").unwrap();
+    assert!(cookie.starts_with(&format!("detomate_pass={}", body["pass"].as_str().unwrap())));
+    let ok = env
+        .check("/page", &[("cookie", cookie.split(';').next().unwrap())])
+        .await;
+    assert_eq!(ok.status, StatusCode::OK);
+    let m = mix(&env).await;
+    assert_eq!(
+        (m["total"].clone(), m["passed_heavy"].clone()),
+        (json!(1), json!(1.0))
+    );
+}
+
+#[tokio::test]
+async fn the_widget_gets_the_note_in_json_without_a_cookie() {
+    let env = Env::new(HEAVY);
+    let (_, r) = probe_answered(&env, "widget").await;
+    let next = r.json();
+    let (p, nonces) = solve_heavy(&next);
+    env.advance(at_probe_rate_ms(&p, &nonces));
+    let r = env
+        .post(HEAVY_API, BROWSER, &heavy_body(&next, "widget", &nonces))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert!(r.header("set-cookie").is_none());
+    let pass = r.json();
+    assert_eq!(pass["next"], "pass");
+    let v = env
+        .post(
+            "/__detomate/api/verify",
+            BROWSER,
+            &json!({"v": 1, "pass": pass["pass"]}),
+        )
+        .await
+        .json();
+    assert_eq!(v["ok"], true);
+}
+
+#[tokio::test]
+async fn a_client_whose_heavy_solve_outruns_its_probe_goes_to_the_gate() {
+    let env = Env::with_gates(HEAVY, GateSet::new(vec![Box::new(RedirectGate)]));
+    let (_, r) = probe_answered(&env, "interstitial").await;
+    let next = r.json();
+    assert_eq!(next["next"], "heavy");
+    let (_, nonces) = solve_heavy(&next);
+    // The solve took 1 ms: thousands of times what its own probe rate allows.
+    env.advance(1);
+    let r = env
+        .post(
+            HEAVY_API,
+            BROWSER,
+            &heavy_body(&next, "interstitial", &nonces),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let body = r.json();
+    assert_eq!(body["next"], "gate");
+    assert!(
+        body["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://gate.example/start?x=1&detomate_token=")
+    );
+    assert!(r.header("set-cookie").is_none());
+    let m = mix(&env).await;
+    assert_eq!(
+        (m["total"].clone(), m["gated"].clone()),
+        (json!(1), json!(1.0))
+    );
+}
+
+#[tokio::test]
+async fn without_a_gate_a_failed_heavy_stage_refuses() {
+    let env = Env::new(HEAVY);
+    let (_, r) = probe_answered(&env, "widget").await;
+    let next = r.json();
+    let (_, nonces) = solve_heavy(&next);
+    env.advance(1);
+    let r = env
+        .post(HEAVY_API, BROWSER, &heavy_body(&next, "widget", &nonces))
+        .await;
+    assert_eq!(r.json(), json!({"v": 1, "next": "refuse"}));
+}
+
+#[tokio::test]
+async fn with_heavy_off_the_client_goes_straight_to_the_cheapest_gate() {
+    let toml = heavy_off(HEAVY);
+    let env = Env::with_gates(&toml, GateSet::new(vec![Box::new(RedirectGate)]));
+    let (probe, r) = probe_answered(&env, "interstitial").await;
+    let body = r.json();
+    assert_eq!(body["next"], "gate");
+    assert!(body["url"].as_str().unwrap().contains("detomate_token="));
+    let m = mix(&env).await;
+    assert_eq!(
+        (m["total"].clone(), m["gated"].clone()),
+        (json!(1), json!(1.0))
+    );
+    // The load was consumed and nothing was left to answer at heavy.
+    let r = env
+        .post(
+            HEAVY_API,
+            BROWSER,
+            &heavy_body(&probe, "interstitial", &[0, 1]),
+        )
+        .await;
+    assert_eq!(error_of(&r), (StatusCode::NOT_FOUND, json!("unknown_load")));
+
+    // No gate configured: refuse, as before.
+    let env = Env::new(&toml);
+    let (_, r) = probe_answered(&env, "interstitial").await;
+    assert_eq!(r.json(), json!({"v": 1, "next": "refuse"}));
+}
+
+#[tokio::test]
+async fn a_probe_answer_that_ended_the_funnel_cannot_be_resubmitted_to_heavy() {
+    let env = Env::new(PROBE_PASS);
+    let probe = env.check("/", &[]).await.challenge();
+    env.advance(100);
+    hit_hidden(&env, &probe).await;
+    env.advance(100);
+    let answer = answer_body(&probe, "widget", &s0(), s1());
+    let r = env.post(ANSWER, BROWSER, &answer).await;
+    assert_eq!(r.json()["next"], "pass");
+    let nonces = answer["nonces"].clone();
+    let r = env
+        .post(
+            HEAVY_API,
+            BROWSER,
+            &json!({"v": 1, "mode": "widget", "load": probe["load"], "chal": probe["chal"], "nonces": nonces}),
+        )
+        .await;
+    assert_eq!(error_of(&r), (StatusCode::NOT_FOUND, json!("unknown_load")));
+}
+
+#[tokio::test]
+async fn challenges_only_work_at_their_own_stage() {
+    let env = Env::new(HEAVY);
+    let (probe, r) = probe_answered(&env, "widget").await;
+    let next = r.json();
+    let (p, nonces) = solve_heavy(&next);
+
+    // The probe's challenge at heavy: the load is waiting for heavy, the token is the wrong kind.
+    let probe_nonces = answer_body(&probe, "widget", &s0(), s1())["nonces"].clone();
+    let r = env
+        .post(
+            HEAVY_API,
+            BROWSER,
+            &json!({"v": 1, "mode": "widget", "load": probe["load"], "chal": probe["chal"], "nonces": probe_nonces}),
+        )
+        .await;
+    assert_eq!(
+        error_of(&r),
+        (StatusCode::BAD_REQUEST, json!("bad_request"))
+    );
+
+    // The heavy challenge at the probe endpoint, with a signals hash it could never match.
+    let mut as_probe = answer_body(&probe, "widget", &s0(), s1());
+    as_probe["chal"] = next["chal"].clone();
+    as_probe["nonces"] = json!(nonces);
+    let r = env.post(ANSWER, BROWSER, &as_probe).await;
+    assert_eq!(
+        error_of(&r),
+        (StatusCode::BAD_REQUEST, json!("bad_request"))
+    );
+
+    // Another load's heavy token is bound to that load.
+    let (other, _) = probe_answered(&env, "widget").await;
+    let r = env
+        .post(
+            HEAVY_API,
+            BROWSER,
+            &json!({"v": 1, "mode": "widget", "load": other["load"], "chal": next["chal"], "nonces": nonces}),
+        )
+        .await;
+    assert_eq!(
+        error_of(&r),
+        (StatusCode::BAD_REQUEST, json!("bad_request"))
+    );
+    let r = env
+        .post(
+            HEAVY_API,
+            BROWSER,
+            &json!({"v": 1, "mode": "widget", "load": "nosuchloadnosuchload00", "chal": next["chal"], "nonces": nonces}),
+        )
+        .await;
+    assert_eq!(error_of(&r), (StatusCode::NOT_FOUND, json!("unknown_load")));
+
+    // None of that spent the real one.
+    env.advance(at_probe_rate_ms(&p, &nonces));
+    let r = env
+        .post(HEAVY_API, BROWSER, &heavy_body(&next, "widget", &nonces))
+        .await;
+    assert_eq!(r.json()["next"], "pass");
+}
+
+#[tokio::test]
+async fn a_wrong_heavy_answer_burns_nothing_and_a_right_one_only_counts_once() {
+    let env = Env::new(HEAVY);
+    let (_, r) = probe_answered(&env, "widget").await;
+    let next = r.json();
+    let (p, nonces) = solve_heavy(&next);
+    let bad_nonce = (0..)
+        .find(|&n| {
+            detomate_pow::heavy_hash(&p, &[0; 32], n)[0].leading_zeros() < u32::from(p.bits())
+        })
+        .unwrap();
+    for wrong in [
+        json!([]),
+        json!(&nonces[..1]),
+        json!([nonces[1], nonces[0]]),
+        json!([bad_nonce, bad_nonce + 1_000_000]),
+    ] {
+        let mut body = heavy_body(&next, "widget", &[]);
+        body["nonces"] = wrong;
+        let r = env.post(HEAVY_API, BROWSER, &body).await;
+        assert_eq!(
+            error_of(&r),
+            (StatusCode::UNPROCESSABLE_ENTITY, json!("bad_solution"))
+        );
+    }
+    let m = mix(&env).await;
+    assert_eq!(m["total"], 0);
+
+    env.advance(at_probe_rate_ms(&p, &nonces));
+    let good = heavy_body(&next, "widget", &nonces);
+    let r = env.post(HEAVY_API, BROWSER, &good).await;
+    assert_eq!(r.json()["next"], "pass");
+    let again = env.post(HEAVY_API, BROWSER, &good).await;
+    assert_eq!(error_of(&again), (StatusCode::CONFLICT, json!("replayed")));
+    assert_eq!(mix(&env).await["total"], 1);
+}
+
+#[tokio::test]
+async fn a_heavy_answer_has_as_long_as_its_challenge_not_as_long_as_the_load() {
+    let env = Env::new(HEAVY);
+    let probe = env.check("/", &[]).await.challenge();
+    // Close to the end of the probe challenge's life; the load is as old.
+    env.advance(250_000);
+    let r = env
+        .post(ANSWER, BROWSER, &answer_body(&probe, "widget", &s0(), s1()))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let next = r.json();
+    assert_eq!(next["next"], "heavy");
+    let (_, nonces) = solve_heavy(&next);
+
+    // 450 s after the load was created, 200 s after the heavy challenge: the load is still there
+    // (a wrong answer reaches the solution check).
+    env.advance(200_000);
+    let wrong = env
+        .post(HEAVY_API, BROWSER, &heavy_body(&next, "widget", &[]))
+        .await;
+    assert_eq!(wrong.status, StatusCode::UNPROCESSABLE_ENTITY);
+    // 301 s after the heavy challenge was issued: it and the load are gone.
+    env.advance(101_000);
+    let r = env
+        .post(HEAVY_API, BROWSER, &heavy_body(&next, "widget", &nonces))
+        .await;
+    assert_eq!(error_of(&r), (StatusCode::NOT_FOUND, json!("unknown_load")));
+}
+
+#[tokio::test]
+async fn heavy_requests_are_bounded_and_versioned() {
+    let env = Env::new(HEAVY);
+    let big = format!(
+        r#"{{"v":1,"mode":"widget","load":"{}","chal":"x","nonces":[]}}"#,
+        "a".repeat(5000)
+    );
+    let r = env
+        .send(request("POST", HEAVY_API, BROWSER, &[], big.into_bytes()))
+        .await;
+    assert_eq!(
+        error_of(&r),
+        (StatusCode::PAYLOAD_TOO_LARGE, json!("too_large"))
+    );
+    for (body, status, code) in [
+        ("not json", StatusCode::BAD_REQUEST, "bad_request"),
+        (r#"{"v":2}"#, StatusCode::BAD_REQUEST, "unsupported"),
+        (
+            r#"{"v":1,"mode":"widget","load":"l","chal":"c","nonces":[1,2,3,4,5,6,7,8,9]}"#,
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+        ),
+        (
+            r#"{"v":1,"mode":"widget","load":"l","chal":"c","nonces":[9007199254740992]}"#,
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+        ),
+        (
+            r#"{"v":1,"mode":"widget","load":"l","chal":"c"}"#,
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+        ),
+    ] {
+        let r = env
+            .send(request(
+                "POST",
+                HEAVY_API,
+                BROWSER,
+                &[],
+                body.as_bytes().to_vec(),
+            ))
+            .await;
+        assert_eq!(error_of(&r), (status, json!(code)), "{body}");
+    }
+    assert_eq!(
+        env.get(HEAVY_API, BROWSER, &[]).await.status,
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+}
+
+#[tokio::test]
+async fn the_heavy_answer_is_recorded_with_what_the_server_injected() {
+    let toml = format!("{HEAVY}\n[record]\ndir = \"x\"\n");
+    let env = Env::new(&toml);
+    let (_, r) = probe_answered(&env, "widget").await;
+    let next = r.json();
+    let (p, nonces) = solve_heavy(&next);
+    let ms = at_probe_rate_ms(&p, &nonces);
+    env.advance(ms);
+    let r = env
+        .post(HEAVY_API, BROWSER, &heavy_body(&next, "widget", &nonces))
+        .await;
+    assert_eq!(r.json()["next"], "pass");
+    let dir = env.dir.path().join("record");
+    let file = std::fs::read_dir(&dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let text = std::fs::read_to_string(file).unwrap();
+    assert!(!text.contains(BROWSER));
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let stages: Vec<_> = lines.iter().map(|l| l["stage"].clone()).collect();
+    assert_eq!(stages, [json!("passive"), json!("probe"), json!("heavy")]);
+    let cli = &lines[2]["cli"];
+    // What the probe was scored on is scored again, with the heavy evidence added.
+    assert_eq!(cli["clock_tz_consistency"]["ts1"], 101);
+    assert_eq!(cli["hash_rate_vs_device"]["hps"], PROBE_HPS);
+    let rate = &cli["heavy_rate_vs_probe"];
+    assert_eq!(rate["probe_hps"], PROBE_HPS);
+    let hashes = detomate_pow::heavy_hashes(&p, &nonces).unwrap();
+    assert_eq!(rate["heavy_hps"], hashes / (ms as f64 / 1000.0));
+}
+
 // ---- no script ----
 
 #[tokio::test]
@@ -1152,7 +1653,7 @@ async fn continue_never_redirects_off_site() {
 
 #[tokio::test]
 async fn hidden_urls_record_what_the_request_looked_like() {
-    let env = Env::new(PROBE_PASS);
+    let env = Env::new(&heavy_off(PROBE_PASS));
     let load_of = |p: &Value| p["load"].as_str().unwrap().to_owned();
     // Script variant with correct header, wrong header, and the wrong destination.
     let a = env.check("/", &[]).await.challenge();

@@ -1,14 +1,27 @@
 //! Per-load observation store. Owned by ServiceEdge. Contract: docs/contracts/service-protocol.md section "Load store".
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use detomate_proto::{Fetch, FetchKind, Hidden};
+use detomate_proto::{Fetch, FetchKind, Hidden, Signals};
 use sha2::{Digest, Sha256};
 
+/// What the heavy answer needs from the probe answer that preceded it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeavyAttach {
+    /// The signals the probe was scored on (without the client address).
+    pub sig: Signals,
+    /// The merged module payload of the probe, server keys included.
+    pub payload: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+    /// Hash rate the probe answer measured.
+    pub probe_hps: f64,
+    /// When the heavy challenge was issued, unix ms.
+    pub issued_ms: u64,
+}
+
 /// What was observed for one load.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LoadObs {
     /// When the load was created (HTML served), unix ms.
     pub created_ms: u64,
@@ -17,6 +30,8 @@ pub struct LoadObs {
     pub hidden_script: Option<Hidden>,
     /// First hit on the image-variant hidden URL.
     pub hidden_image: Option<Hidden>,
+    /// Set once the probe was answered and a heavy challenge issued; see [`LoadStore::attach_heavy`].
+    pub heavy: Option<Arc<HeavyAttach>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,8 +142,10 @@ impl LoadStore {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// A load lives [`Self::TTL_MS`] from its creation, or from the heavy challenge's issue if later.
     fn live(obs: &LoadObs, now_ms: u64) -> bool {
-        now_ms.saturating_sub(obs.created_ms) < Self::TTL_MS
+        let since = obs.heavy.as_ref().map_or(obs.created_ms, |h| h.issued_ms);
+        now_ms.saturating_sub(since) < Self::TTL_MS
     }
 
     /// Create a load; returns its id (22 chars, base64url of 16 random bytes).
@@ -199,6 +216,18 @@ impl LoadStore {
             dt_ms: dt_ms(obs.created_ms, now_ms),
             script_hdrs,
         });
+        inner.touch(&key_of(load));
+        true
+    }
+
+    /// Keep a load alive for its heavy answer: the load is no longer removed by the probe answer
+    /// and expires [`Self::TTL_MS`] after `heavy.issued_ms`. `false` if unknown/expired.
+    pub fn attach_heavy(&self, load: &str, heavy: HeavyAttach, now_ms: u64) -> bool {
+        let mut inner = self.lock();
+        let Some(obs) = inner.live_mut(load, now_ms) else {
+            return false;
+        };
+        obs.heavy = Some(Arc::new(heavy));
         inner.touch(&key_of(load));
         true
     }
@@ -320,6 +349,55 @@ mod tests {
         assert!(!s.record_hidden(&id, HiddenVariant::Image, false, dead));
         assert_eq!(s.get(&id, dead), None);
         assert!(s.is_empty(), "expired entries are swept on access");
+    }
+
+    fn attach(issued_ms: u64) -> HeavyAttach {
+        HeavyAttach {
+            sig: Signals::default(),
+            payload: BTreeMap::new(),
+            probe_hps: 1.0e6,
+            issued_ms,
+        }
+    }
+
+    #[test]
+    fn a_heavy_load_lives_from_the_heavy_issue_and_keeps_what_it_was_given() {
+        let s = LoadStore::new(10);
+        let id = s.create(1_000);
+        let issued = 1_000 + LoadStore::TTL_MS - 1;
+        assert!(s.attach_heavy(&id, attach(issued), issued));
+        // Past the load's own TTL, within the heavy challenge's.
+        let later = issued + LoadStore::TTL_MS - 1;
+        let obs = s.get(&id, later).expect("alive for the heavy answer");
+        assert_eq!(obs.heavy.as_deref(), Some(&attach(issued)));
+        assert_eq!(obs.created_ms, 1_000);
+        assert!(s.record_fetch(&id, FetchKind::Css, later));
+        let dead = issued + LoadStore::TTL_MS;
+        assert_eq!(s.get(&id, dead), None);
+        assert!(s.is_empty(), "expired entries are swept on access");
+    }
+
+    #[test]
+    fn attaching_to_an_unknown_or_expired_load_is_refused() {
+        let s = LoadStore::new(10);
+        assert!(!s.attach_heavy("nope", attach(0), 0));
+        let id = s.create(0);
+        assert!(!s.attach_heavy(&id, attach(LoadStore::TTL_MS), LoadStore::TTL_MS));
+    }
+
+    #[test]
+    fn a_heavy_load_is_removed_only_on_request_and_outlasts_bare_loads_under_pressure() {
+        let s = LoadStore::new(2);
+        let a = s.create(0);
+        assert!(s.attach_heavy(&a, attach(1), 1));
+        let b = s.create(2);
+        let c = s.create(3);
+        assert_eq!(s.len(), 2);
+        assert_eq!(s.get(&b, 4), None, "the bare load went first");
+        assert!(s.get(&a, 4).is_some_and(|o| o.heavy.is_some()));
+        assert!(s.get(&c, 4).is_some());
+        s.remove(&a);
+        assert_eq!(s.get(&a, 5), None);
     }
 
     #[test]

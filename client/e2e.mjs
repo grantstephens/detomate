@@ -56,8 +56,15 @@ try {
   const answer = seen.find((s) => s.path.endsWith('/api/answer'));
   console.log('outcome', outcome, 'answer', answer?.status, answer?.body.slice(0, 120), 'cookie', answer?.cookie?.slice(0, 40));
   assert.equal(outcome, 'pass');
-  assert.match(answer.cookie, /^detomate_pass=/);
-  const cookie = answer.cookie.split(';')[0];
+  // When the service answers the probe with `heavy`, the loader must have solved it and posted to api/heavy.
+  const heavy = seen.find((s) => s.path.endsWith('/api/heavy'));
+  if (JSON.parse(answer.body).next === 'heavy') {
+    assert.ok(heavy, 'heavy answer must be followed by a POST to api/heavy');
+    console.log('heavy', heavy.status, heavy.body.slice(0, 120));
+  }
+  const grant = heavy?.cookie ? heavy : answer;
+  assert.match(grant.cookie, /^detomate_pass=/);
+  const cookie = grant.cookie.split(';')[0];
   const again = await fetch(`${base}/__detomate/check`, { headers: { 'user-agent': UA, cookie, 'x-forwarded-uri': '/page' } });
   assert.equal(again.status, 200);
   console.log('with cookie:', again.status, again.headers.get('x-detomate-band'));

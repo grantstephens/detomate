@@ -5,7 +5,8 @@
 import { request } from 'node:http';
 import { performance } from 'node:perf_hooks';
 import { isDemoSite, sleep } from '../common.mjs';
-import { b64uEncode, createPool, sha256, solve } from '../lib/pow.mjs';
+import { solveHeavy } from '../lib/heavy.mjs';
+import { b64uDecode, b64uEncode, createPool, sha256, solve } from '../lib/pow.mjs';
 
 const CHROME_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36';
 const LIB_UA = 'python-requests/2.31.0';
@@ -159,6 +160,17 @@ async function solveOnce(ctx, { assets = [], hidden = false, hold = 0, pause = 0
   try { next = JSON.parse(ans.body); } catch { return { reached: false, note: `answer ${describe(ans)}` }; }
   if (next.error) return { reached: false, note: `answer error ${next.error}` };
   if (next.next === 'refuse') return { reached: false, note: 'answer refused' };
+  if (next.next === 'heavy') {
+    const h0 = performance.now();
+    const hn = solveHeavy({ prefix: b64uDecode(next.prefix), bits: next.bits, count: next.count, mem: next.mem });
+    const hleft = hold - (performance.now() - h0);
+    if (hleft > 0) await sleep(hleft);
+    const hb = JSON.stringify({ v: 1, mode: 'interstitial', load: next.load, chal: next.chal, nonces: hn });
+    const hans = await c.send('POST', next.api, { 'Content-Type': 'application/json', Origin: ctx.base, Referer: `${ctx.base}/`, Accept: '*/*' }, hb);
+    try { next = JSON.parse(hans.body); } catch { return { reached: false, note: `heavy answer ${describe(hans)}` }; }
+    if (next.error) return { reached: false, note: `heavy error ${next.error}` };
+    if (next.next === 'refuse') return { reached: false, note: 'heavy refused' };
+  }
   if (next.next === 'gate') return { reached: false, note: 'answer gate' };
   return outcome(await c.doc('/'));
 }
