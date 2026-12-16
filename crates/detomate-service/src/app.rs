@@ -134,6 +134,8 @@ fn json_reply<T: Serialize>(status: StatusCode, body: &T) -> Response {
 }
 
 fn api_error(e: ApiError) -> Response {
+    // Only the code: it says which step refused (a heavy answer that never lands shows up here).
+    tracing::info!(code = e.code(), "api refused a request");
     let status = StatusCode::from_u16(e.status()).unwrap_or(StatusCode::BAD_REQUEST);
     json_reply(status, &serde_json::json!({"v": 1, "error": e.code()}))
 }
