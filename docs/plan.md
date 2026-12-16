@@ -48,13 +48,13 @@ docs/                design, plan, contracts, research
 - **Decided (open Q1):** proxy is gated context, `L_auto = L_bot + k*max(0,L_proxy)*sigma(L_bot - b0)`, k=0.5, b0=0.5. Full contract and invariants in `docs/contracts/scoring.md`; pinned by `conformance/score/`. Constants tuned in M5.
 - **Decision (open Q4):** Scorer is a trait from day one (cheap), default weighted-evidence; Storage trait with in-memory impl.
 
-### M2 – Core engine
+### M2 – Core engine (done: detomate-core, 13/13 fixtures)
 - Registry + modes (Off/Record/On), requirement gating (module self-disables with reason), bounded strength, log-odds sum + squash, silence handling, reasons list.
 - Funnel: thresholds + presets (relaxed/balanced/strict move only thresholds), entry rule (unknown -> middle start), no-backwards, no-script score cap, running stage-mix counters (atomic, no per-client state).
 - Gate trait (let-in / redirect / refuse, declared cost, optional non-visual flag) + startup report.
 - Verdict versioning stamped on every output.
 
-### M3 – Tokens and PoW
+### M3 – Tokens and PoW (done: detomate-pow, detomate-token; reviewed, lows fixed)
 - Challenge blob (signed, 5 min TTL, carries stage + difficulty + nonce), replay set of hashed challenges deleted at expiry, pass note (band, iat, exp, hardware-class hash; no visitor ID), per-deployment secret via Storage, rotation.
 - PoW: stage-2 small puzzle (SHA-256 leading-zeros baseline; measure hash rate), difficulty from score; verify cost O(1). Stage-3 memory-hard (argon2/scrypt-style) deferred.
 - Algorithms: research in `docs/research/`. Signing key comes from Storage and is shared, never per-process (Anubis pitfall). CDN mode strips/ignores client-supplied forwarding headers unless from the trusted-proxy list (Anubis GHSA-6wcg-mqvh-fcvg).

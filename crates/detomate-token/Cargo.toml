@@ -6,3 +6,13 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+base64 = "0.23.1"
+detomate-pow = { version = "0.0.0", path = "../detomate-pow" }
+detomate-proto = { version = "0.0.0", path = "../detomate-proto" }
+getrandom = "0.4.4"
+hmac = "0.13.0"
+serde.workspace = true
+sha2 = "0.11.0"
+subtle = "2.6.1"
+thiserror = "2.0.21"
+zeroize = "1.9.2"

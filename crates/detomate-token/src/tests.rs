@@ -1,0 +1,489 @@
+use std::sync::{Arc, Barrier};
+
+use super::*;
+
+const NOW: u64 = 1_700_000_000;
+const NOW_MS: u64 = NOW * 1000 + 250;
+const SIG: [u8; 32] = [3; 32];
+const HW: [u8; 16] = [9; 16];
+
+fn svc() -> (TokenService, Arc<MemoryStorage>) {
+    let st = Arc::new(MemoryStorage::new());
+    (TokenService::new(st.clone()), st)
+}
+
+fn issue(s: &TokenService) -> String {
+    s.issue_challenge(Stage::Probe, 8, 4, None, NOW_MS).unwrap()
+}
+
+fn solve(s: &TokenService, token: &str, sig: [u8; 32]) -> Vec<u64> {
+    detomate_pow::solve(&s.open_challenge(token, NOW_MS).unwrap().puzzle, sig)
+}
+
+fn parts(token: &str) -> (Vec<u8>, Vec<u8>) {
+    let (p, m) = token.split_once('.').unwrap();
+    (
+        URL_SAFE_NO_PAD.decode(p).unwrap(),
+        URL_SAFE_NO_PAD.decode(m).unwrap(),
+    )
+}
+
+fn join(payload: &[u8], mac: &[u8]) -> String {
+    format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(payload),
+        URL_SAFE_NO_PAD.encode(mac)
+    )
+}
+
+#[test]
+fn challenge_roundtrip_carries_every_field() {
+    let (s, _) = svc();
+    let t = s
+        .issue_challenge(Stage::Heavy, 10, 5, Some(&[1, 2, 3]), NOW_MS)
+        .unwrap();
+    let c = s.open_challenge(&t, NOW_MS + 10_000).unwrap();
+    assert_eq!(c.stage, Stage::Heavy);
+    assert_eq!((c.puzzle.bits(), c.puzzle.count()), (10, 5));
+    assert_eq!((c.iat_ms, c.exp), (NOW_MS, NOW + CHALLENGE_TTL_SECS));
+    assert_eq!(c.ctx.as_deref(), Some(&[1, 2, 3][..]));
+}
+
+#[test]
+fn challenges_get_distinct_prefixes() {
+    let (s, _) = svc();
+    let a = s.open_challenge(&issue(&s), NOW_MS).unwrap();
+    let b = s.open_challenge(&issue(&s), NOW_MS).unwrap();
+    assert_ne!(a.puzzle.prefix(), b.puzzle.prefix());
+}
+
+#[test]
+fn issue_rejects_bad_parameters() {
+    let (s, _) = svc();
+    assert_eq!(
+        s.issue_challenge(Stage::Probe, 8, 4, Some(&[0; 33]), NOW_MS),
+        Err(TokenError::Invalid("ctx"))
+    );
+    assert!(matches!(
+        s.issue_challenge(Stage::Probe, 29, 4, None, NOW_MS),
+        Err(TokenError::Pow(_))
+    ));
+    assert!(matches!(
+        s.issue_challenge(Stage::Probe, 8, 0, None, NOW_MS),
+        Err(TokenError::Pow(_))
+    ));
+    assert!(
+        s.issue_challenge(Stage::Probe, 8, 4, Some(&[0; 32]), NOW_MS)
+            .is_ok()
+    );
+}
+
+#[test]
+fn tampered_payload_rejected() {
+    let (s, _) = svc();
+    let t = issue(&s);
+    let (payload, mac) = parts(&t);
+    // Re-encode the payload with an easier puzzle but keep the old MAC.
+    let mut w: ChallengeWire = decode(&payload, 1024).unwrap();
+    w.bits = 1;
+    assert_eq!(
+        s.open_challenge(&join(&encode(&w).unwrap(), &mac), NOW_MS),
+        Err(TokenError::BadSignature)
+    );
+    // Flip one payload byte.
+    let mut p = payload.clone();
+    *p.last_mut().unwrap() ^= 1;
+    assert_eq!(
+        s.open_challenge(&join(&p, &mac), NOW_MS),
+        Err(TokenError::BadSignature)
+    );
+}
+
+#[test]
+fn tampered_mac_rejected() {
+    let (s, _) = svc();
+    let t = issue(&s);
+    let (payload, mut mac) = parts(&t);
+    mac[0] ^= 0x80;
+    assert_eq!(
+        s.open_challenge(&join(&payload, &mac), NOW_MS),
+        Err(TokenError::BadSignature)
+    );
+    // Wrong-length MACs.
+    let (payload, mac) = parts(&t);
+    assert!(
+        s.open_challenge(&join(&payload, &mac[..31]), NOW_MS)
+            .is_err()
+    );
+    assert!(s.open_challenge(&join(&payload, &[]), NOW_MS).is_err());
+    assert!(
+        s.open_challenge(&join(&payload, &[mac.as_slice(), &[0]].concat()), NOW_MS)
+            .is_err()
+    );
+}
+
+#[test]
+fn each_token_has_one_string_form() {
+    // The replay record is keyed on the token string, so a different spelling of the
+    // same token must not decode.
+    let (s, _) = svc();
+    let t = issue(&s);
+    let (head, last) = t.split_at(t.len() - 1);
+    let accepted = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        .chars()
+        .filter(|c| s.open_challenge(&format!("{head}{c}"), NOW_MS).is_ok())
+        .count();
+    assert_eq!(
+        accepted, 1,
+        "only the original spelling `{last}` may verify"
+    );
+}
+
+#[test]
+fn garbage_and_truncated_input_is_an_error_not_a_panic() {
+    let (s, _) = svc();
+    for bad in [
+        "", ".", "..", "a.b", "a.", ".b", "é.é", "a.b.c", "!!!.!!!", "\0.\0",
+    ] {
+        assert!(s.open_challenge(bad, NOW_MS).is_err(), "{bad:?}");
+        assert!(s.verify_pass(bad, NOW).is_err(), "{bad:?}");
+    }
+    let t = issue(&s);
+    for n in 0..t.len() {
+        if t.is_char_boundary(n) {
+            assert!(s.open_challenge(&t[..n], NOW_MS).is_err(), "prefix of {n}");
+        }
+    }
+    // Correctly signed, but the payload is not a challenge.
+    let key = s.key(DOMAIN_CHALLENGE).unwrap();
+    for junk in [
+        &[0xc1u8, 0xff][..],
+        &[],
+        &[0x91, 0x01],
+        &encode(&"x").unwrap(),
+    ] {
+        let t = join(junk, &hmac(&key, junk));
+        assert_eq!(s.open_challenge(&t, NOW_MS), Err(TokenError::Malformed));
+    }
+}
+
+#[test]
+fn oversize_input_rejected_before_parsing() {
+    let (s, _) = svc();
+    let big = "A".repeat(MAX_TOKEN_LEN + 1);
+    assert_eq!(s.open_challenge(&big, NOW_MS), Err(TokenError::TooLong));
+    assert_eq!(s.verify_pass(&big, NOW), Err(TokenError::TooLong));
+    assert_eq!(s.redeem(&big, SIG, &[], NOW_MS), Err(TokenError::TooLong));
+}
+
+#[test]
+fn challenge_and_pass_are_not_interchangeable() {
+    let (s, _) = svc();
+    let chal = issue(&s);
+    let pass = s.issue_pass(2, HW, 3600, NOW).unwrap();
+    assert!(s.open_challenge(&pass, NOW_MS).is_err());
+    assert!(s.verify_pass(&chal, NOW).is_err());
+    assert!(s.redeem(&pass, SIG, &[1, 2, 3, 4], NOW_MS).is_err());
+}
+
+#[test]
+fn typ_is_checked_even_with_a_valid_signature() {
+    let (s, _) = svc();
+    // Signed with the right key but carrying the other kind's `typ`.
+    let wire = PassWire {
+        typ: TYP_CHALLENGE.into(),
+        v: 1,
+        band: 0,
+        iat: NOW,
+        exp: NOW + 10,
+        hw: HW,
+    };
+    let t = seal(&s.key(DOMAIN_PASS).unwrap(), &wire).unwrap();
+    assert_eq!(s.verify_pass(&t, NOW), Err(TokenError::WrongType));
+    let wire = ChallengeWire {
+        typ: TYP_PASS.into(),
+        v: 1,
+        stage: Stage::Probe,
+        prefix: [0; 16],
+        bits: 8,
+        count: 4,
+        iat_ms: NOW_MS,
+        exp: NOW + 10,
+        ctx: None,
+    };
+    let t = seal(&s.key(DOMAIN_CHALLENGE).unwrap(), &wire).unwrap();
+    assert_eq!(s.open_challenge(&t, NOW_MS), Err(TokenError::WrongType));
+}
+
+#[test]
+fn old_payload_version_rejected_even_when_signed() {
+    let (s, _) = svc();
+    let wire = PassWire {
+        typ: TYP_PASS.into(),
+        v: 0,
+        band: 0,
+        iat: NOW,
+        exp: NOW + 10,
+        hw: HW,
+    };
+    let t = seal(&s.key(DOMAIN_PASS).unwrap(), &wire).unwrap();
+    assert_eq!(s.verify_pass(&t, NOW), Err(TokenError::UnsupportedVersion));
+    let wire = ChallengeWire {
+        typ: TYP_CHALLENGE.into(),
+        v: 0,
+        stage: Stage::Probe,
+        prefix: [0; 16],
+        bits: 8,
+        count: 4,
+        iat_ms: NOW_MS,
+        exp: NOW + 10,
+        ctx: None,
+    };
+    let t = seal(&s.key(DOMAIN_CHALLENGE).unwrap(), &wire).unwrap();
+    assert_eq!(
+        s.open_challenge(&t, NOW_MS),
+        Err(TokenError::UnsupportedVersion)
+    );
+}
+
+#[test]
+fn newer_payload_version_rejected() {
+    let (s, _) = svc();
+    let wire = PassWire {
+        typ: TYP_PASS.into(),
+        v: PROTO_VERSION + 1,
+        band: 0,
+        iat: NOW,
+        exp: NOW + 10,
+        hw: HW,
+    };
+    let t = seal(&s.key(DOMAIN_PASS).unwrap(), &wire).unwrap();
+    assert_eq!(s.verify_pass(&t, NOW), Err(TokenError::Malformed));
+}
+
+#[test]
+fn token_from_another_deployment_rejected() {
+    let (a, _) = svc();
+    let (b, _) = svc();
+    assert_eq!(
+        b.open_challenge(&issue(&a), NOW_MS),
+        Err(TokenError::BadSignature)
+    );
+    let p = a.issue_pass(1, HW, 60, NOW).unwrap();
+    assert_eq!(b.verify_pass(&p, NOW), Err(TokenError::BadSignature));
+}
+
+#[test]
+fn expiry_boundary() {
+    let (s, _) = svc();
+    let t = issue(&s);
+    // Expiry is measured in whole seconds: exp = floor(NOW_MS / 1000) + TTL.
+    let exp_ms = (NOW + CHALLENGE_TTL_SECS) * 1000;
+    assert!(s.open_challenge(&t, exp_ms - 1).is_ok());
+    assert_eq!(s.open_challenge(&t, exp_ms), Err(TokenError::Expired));
+    assert_eq!(
+        s.open_challenge(&t, exp_ms + 1_000_000),
+        Err(TokenError::Expired)
+    );
+    let n = solve(&s, &t, SIG);
+    assert_eq!(s.redeem(&t, SIG, &n, exp_ms), Err(TokenError::Expired));
+    assert!(s.redeem(&t, SIG, &n, exp_ms - 1).is_ok());
+
+    let p = s.issue_pass(1, HW, 100, NOW).unwrap();
+    assert!(s.verify_pass(&p, NOW + 99).is_ok());
+    assert_eq!(s.verify_pass(&p, NOW + 100), Err(TokenError::Expired));
+}
+
+#[test]
+fn redeem_reports_the_challenge_and_replay_is_refused() {
+    let (s, _) = svc();
+    let t = s
+        .issue_challenge(Stage::Probe, 8, 4, Some(b"ctx"), NOW_MS)
+        .unwrap();
+    let n = solve(&s, &t, SIG);
+    let r = s.redeem(&t, SIG, &n, NOW_MS + 2000).unwrap();
+    assert_eq!(
+        r,
+        Redeemed {
+            stage: Stage::Probe,
+            bits: 8,
+            count: 4,
+            iat_ms: NOW_MS,
+            exp: NOW + CHALLENGE_TTL_SECS,
+            ctx: Some(b"ctx".to_vec())
+        }
+    );
+    assert_eq!(r.elapsed_ms(NOW_MS + 2000), 2000);
+    assert_eq!(r.elapsed_ms(NOW_MS - 5), 0, "clock going back saturates");
+    assert_eq!(
+        s.redeem(&t, SIG, &n, NOW_MS + 3000),
+        Err(TokenError::Replayed)
+    );
+    // A different valid answer to the same challenge is still a replay.
+    let mut other = n.clone();
+    *other.last_mut().unwrap() = detomate_pow::solve(
+        &Puzzle::new(*s.open_challenge(&t, NOW_MS).unwrap().puzzle.prefix(), 8, 5).unwrap(),
+        SIG,
+    )[4];
+    assert!(other != n);
+    assert_eq!(
+        s.redeem(&t, SIG, &other, NOW_MS + 3000),
+        Err(TokenError::Replayed)
+    );
+}
+
+#[test]
+fn failed_pow_does_not_consume_the_challenge() {
+    let (s, st) = svc();
+    let t = issue(&s);
+    let n = solve(&s, &t, SIG);
+    let mut other_sig = SIG;
+    other_sig[0] ^= 1;
+    assert!(matches!(
+        s.redeem(&t, other_sig, &n, NOW_MS),
+        Err(TokenError::Pow(_))
+    ));
+    assert!(matches!(
+        s.redeem(&t, SIG, &n[..2], NOW_MS),
+        Err(TokenError::Pow(_))
+    ));
+    assert!(matches!(
+        s.redeem(&t, SIG, &[1, 1, 1, 1], NOW_MS),
+        Err(TokenError::Pow(_))
+    ));
+    assert_eq!(st.len(), 0, "failures must store nothing");
+    assert!(s.redeem(&t, SIG, &n, NOW_MS).is_ok());
+    assert_eq!(st.len(), 1);
+}
+
+#[test]
+fn concurrent_redeem_succeeds_exactly_once() {
+    let (s, _) = svc();
+    let s = Arc::new(s);
+    let t = issue(&s);
+    let n = solve(&s, &t, SIG);
+    let barrier = Arc::new(Barrier::new(16));
+    let handles: Vec<_> = (0..16)
+        .map(|_| {
+            let (s, t, n, b) = (s.clone(), t.clone(), n.clone(), barrier.clone());
+            std::thread::spawn(move || {
+                b.wait();
+                s.redeem(&t, SIG, &n, NOW_MS)
+            })
+        })
+        .collect();
+    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(
+        results
+            .iter()
+            .filter(|r| r.is_err())
+            .all(|r| *r == Err(TokenError::Replayed))
+    );
+}
+
+#[test]
+fn memory_storage_evicts_expired_keys() {
+    let st = MemoryStorage::new();
+    assert_eq!(st.insert_if_absent([1; 32], 100, 0), Ok(true));
+    assert_eq!(st.insert_if_absent([2; 32], 200, 0), Ok(true));
+    assert_eq!(st.insert_if_absent([1; 32], 100, 99), Ok(false));
+    assert_eq!(st.len(), 2);
+    // At its expiry the key is forgotten; the other is kept.
+    assert_eq!(st.insert_if_absent([3; 32], 300, 100), Ok(true));
+    assert_eq!(st.len(), 2);
+    assert_eq!(st.insert_if_absent([2; 32], 200, 100), Ok(false));
+    assert_eq!(st.insert_if_absent([1; 32], 400, 100), Ok(true));
+    assert_eq!(st.insert_if_absent([4; 32], 500, 1000), Ok(true));
+    assert_eq!(st.len(), 1);
+}
+
+#[test]
+fn memory_storage_secret_is_stable_until_rotated() {
+    let st = MemoryStorage::new();
+    let a = st.get_or_create_secret().unwrap();
+    assert_eq!(a.as_bytes(), st.get_or_create_secret().unwrap().as_bytes());
+    st.rotate_secret().unwrap();
+    assert_ne!(a.as_bytes(), st.get_or_create_secret().unwrap().as_bytes());
+    assert_eq!(format!("{a:?}"), "Secret(<redacted>)");
+}
+
+#[test]
+fn rotation_invalidates_challenges_and_pass_notes() {
+    let (s, _) = svc();
+    let t = issue(&s);
+    let n = solve(&s, &t, SIG);
+    let p = s.issue_pass(2, HW, 3600, NOW).unwrap();
+    s.rotate_secret().unwrap();
+    assert_eq!(s.open_challenge(&t, NOW_MS), Err(TokenError::BadSignature));
+    assert_eq!(s.redeem(&t, SIG, &n, NOW_MS), Err(TokenError::BadSignature));
+    assert_eq!(s.verify_pass(&p, NOW), Err(TokenError::BadSignature));
+}
+
+#[test]
+fn pass_roundtrip_and_limits() {
+    let (s, _) = svc();
+    let p = s.issue_pass(3, HW, 86_400, NOW).unwrap();
+    assert_eq!(
+        s.verify_pass(&p, NOW + 5),
+        Ok(Pass {
+            band: 3,
+            iat: NOW,
+            exp: NOW + 86_400,
+            hw: HW
+        })
+    );
+    assert_eq!(
+        s.issue_pass(4, HW, 60, NOW),
+        Err(TokenError::Invalid("band"))
+    );
+    assert_eq!(s.issue_pass(0, HW, 0, NOW), Err(TokenError::Invalid("ttl")));
+    assert_eq!(
+        s.issue_pass(0, HW, MAX_PASS_TTL_SECS + 1, NOW),
+        Err(TokenError::Invalid("ttl"))
+    );
+    assert!(s.issue_pass(0, HW, MAX_PASS_TTL_SECS, NOW).is_ok());
+    assert_eq!(
+        s.issue_pass(0, HW, 60, u64::MAX),
+        Err(TokenError::Invalid("time"))
+    );
+}
+
+#[test]
+fn pass_tampering_rejected() {
+    let (s, _) = svc();
+    let p = s.issue_pass(0, HW, 3600, NOW).unwrap();
+    let (payload, mac) = parts(&p);
+    let mut w: PassWire = decode(&payload, 1024).unwrap();
+    w.band = 3;
+    assert_eq!(
+        s.verify_pass(&join(&encode(&w).unwrap(), &mac), NOW),
+        Err(TokenError::BadSignature)
+    );
+}
+
+#[test]
+fn hw_class_hash_is_stable_per_deployment_only() {
+    let (a, _) = svc();
+    let (b, _) = svc();
+    let f = b"arm64|l2-big|shader-3";
+    assert_eq!(a.hw_class_hash(f).unwrap(), a.hw_class_hash(f).unwrap());
+    assert_ne!(a.hw_class_hash(f).unwrap(), b.hw_class_hash(f).unwrap());
+    assert_ne!(
+        a.hw_class_hash(f).unwrap(),
+        a.hw_class_hash(b"x86").unwrap()
+    );
+    let before = a.hw_class_hash(f).unwrap();
+    a.rotate_secret().unwrap();
+    assert_ne!(before, a.hw_class_hash(f).unwrap());
+}
+
+#[test]
+fn subkeys_are_domain_separated() {
+    let secret = Secret::from_bytes([5; 32]);
+    let c = subkey(&secret, DOMAIN_CHALLENGE);
+    let p = subkey(&secret, DOMAIN_PASS);
+    let h = subkey(&secret, DOMAIN_HW);
+    assert!(*c != *p && *c != *h && *p != *h);
+    assert_ne!(*c, *secret.as_bytes());
+}
