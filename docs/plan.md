@@ -175,3 +175,8 @@ Stage 3 heavy + throughput, hardware probes, UDP, FFI + Go wrapper, WASM custom 
 - Consequence for price: heavy difficulty is sized from the stage-2 rate, so these phones got the minimum 1 bit (about 8 evals, under a second) instead of the 3 s target. Fix to try: size from `max(stage-2 rate, a per-device-class floor)`, so a slow-reading phone is not under-priced and a fast reader still gets more.
 - One Chrome load (21:40, hps 4.4e4) recorded a probe line and no heavy line: the client either abandoned or failed at heavy. Not reproduced.
 - Open: `hash_rate_vs_device` (stage 2) has the same noise and should probably stop accusing "slower than claimed".
+
+### Device-floor sizing and the stage-2 "slower" check demoted
+- Heavy difficulty is sized from `max(stage-2 rate, floor)`; floors `[heavy] floor_hps_desktop = 1.0e6`, `floor_hps_mobile = 6.0e5` by the UA's device class (none for an unknown claim; 0 disables). A fast stage-2 reading still gets a harder puzzle. Real Chromium on this machine (heavy rate 2.6-3.0e6, demo `target_ms` 1500) took 0.75-1.0 s from probe to heavy answer.
+- `hash_rate_vs_device` no longer accuses below the band (neutral); only a rate above the band accuses. Heavy-rate `heavy_rate_vs_device` keeps its below-band 0.2 because the heavy rate is measured over seconds and is stable.
+- Not measured: how long heavy takes on the phones with the floor. Floors are below the slowest loads seen (desktop 1.8e6, phones 1.3e6), so a phone should take roughly `target_ms * (its rate / floor)^-1`, i.e. faster than target, not slower.

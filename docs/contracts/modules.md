@@ -65,7 +65,7 @@ This is the concrete rule for design open question 5. Fetches are those observed
 - `hps >= IMPOSSIBLE (5.0e8)` -> bot `str=1.0` "faster than any browser can hash" regardless of device.
 - Bands (hashes/second, wide on purpose; one write-up saw 10 ms vs 200-400 ms for the same puzzle, a 20-40x spread): `Desktop: 2.0e5..4.0e7`, `Phone|Tablet: 5.0e4..1.2e7` (desktop lower edge lowered from 1.0e6 after the M5 harness measured 0.7-1.4 MH/s on real hardware in the WASM solver). Device from `ua::parse(...).device`; `Unknown` -> `Neutral`.
 - `hps > upper`: bot `str = min(1.0, 0.4 + 0.6 * log10(hps / upper))` why "hashes faster than claimed device" (phone claim above band is the key tell).
-- `hps < lower`: bot `str = 0.3` why "hashes slower than claimed device" (slow real hardware exists; weak).
+- `hps < lower`: `Neutral`. Slow is no evidence: the stage-2 solve is short and includes worker start-up, so real phones read 4x-14x below their true rate (heavy-stage data); only a rate above the band accuses. (Before 2026-12 this was bot `str = 0.3`.)
 - inside band: human `str=0.15` why "hash rate fits claimed device".
 - `val`: `{ "hps": <f64>, "dev": "phone" }`.
 
