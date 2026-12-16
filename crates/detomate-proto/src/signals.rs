@@ -21,6 +21,8 @@ pub enum AsnClass {
     Business,
     Education,
     Hosting,
+    /// A VPN or relay provider's range: proxy evidence, but not bot evidence.
+    Vpn,
     Unknown,
 }
 
