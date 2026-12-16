@@ -131,3 +131,11 @@ Stage 3 heavy + throughput, hardware probes, UDP, FFI + Go wrapper, WASM custom 
 | client JS/WASM | task | owns `client/` + `detomate-client` |
 | conformance fixtures | sonic | generated from the proto types |
 | review | reviewer | per milestone, tokens/FFI |
+
+### Threshold analysis (25 human probe loads, 84 bot probe loads from a fresh 17-scenario x2 run; `node report.mjs --home-asn 64501,64500`)
+- Reframe: "no human gets under `low` at balanced/strict" is by design, not a calibration bug. Nobody skips the probe on weak evidence; the human cost is one light PoW.
+- UK home humans (the mobile operator, 9 loads) project at exactly 0.415. So do spoofed-UA Playwright, puppeteer-stealth, playwright-extra-stealth and the fast/hidden-header/throttled native solvers (they run real Chrome on real hardware, so hash rate, clocks and hidden request all read human). Moving `low` cannot separate them: at 0.42-0.45, 91% of home humans skip the probe and so do 43-48% of bots.
+- Scaling human evidence x2 or x3 does the same only worse: 90% of bots drop below 0.40. The human-direction items are cheap for a competent bot to produce, so they must stay small and must not alone clear a client past stage 1.
+- The only things moving a bot off 0.415 today are the headless UA (0.474), a missing hidden request (0.574) and a slow hash (0.600). The bot run was from loopback, so no ASN/hosting evidence; from a datacenter every bot picks up +0.8/+0.6 on the proxy feed. That comparison still needs a run through the tailnet path with `X-Demo-Ip` set to hosting addresses.
+- 13 of 22 phone loads and 1 of 3 desktop loads were off the home networks. 12 of those 14 reported `Africa/Johannesburg` as their timezone, matching the VPN exit's country, so the timezone check stays silent for them. Only the two loads on the Fastly exit with London time tripped it. A ZA "mobile" ASN (327991) gave human credit to a VPN exit.
+- Decision: keep presets as they are; do not raise human weights or `low`. The calibration work that matters is new bot-side signals (M4 modules against real TLS/JA4 on a real path), not the human thresholds.
