@@ -93,11 +93,11 @@ Per-load unguessable URL. Script variant: the loader `fetch()`es it. No-script v
 ## 7. `heavy_rate_vs_probe` (heavy; needs script; inputs: `cli["probe_hps"]` **(svc)** = the stage-2 hash rate the probe answer measured (the `hps` of section 4), `cli["heavy_hps"]` **(svc)** = SHA-256 compressions per second of the heavy solve, `Work::hashes(nonces) / compute_seconds`; both server-injected, never client-supplied). Rules: `docs/contracts/heavy-stage.md`.
 Let `r = heavy_hps / probe_hps`.
 - Either key absent entirely (or `cli` absent / not a map) -> `NoAnswer`. Both present but not finite, `<= 0`, or `r` not finite -> `Neutral`.
-- `0.3 <= r <= 5.0` -> human `str=0.8` why "heavy solve matches the probe rate".
-- `r > 5.0` -> bot `str = min(1.0, 0.5 + (r - 5.0) / 6.0)` (0.5 just over 5, 1.0 from 8) why "heavy solve much faster than the probe suggested".
+- `0.3 <= r <= 20.0` -> human `str=0.8` why "heavy solve matches the probe rate".
+- `r > 20.0` -> `Neutral`: the stage-2 rate is too noisy to accuse anyone with (a short solve that includes worker start-up read up to 14x below the heavy rate on real phones). This module gives human evidence only.
 - `r < 0.3` -> `Neutral`: a memory-starved phone is slower, and slow is not evidence of a bot.
 - `val`: `{ "r": <f64>, "probe_hps": <f64>, "heavy_hps": <f64> }`.
-- Known limit (in the module doc comment): a bot that solves both stages on the same fast machine passes with a consistent ratio.
+- Known limit (in the module doc comment): a bot that solves both stages on the same fast machine passes with a consistent ratio; accusations come from `heavy_rate_vs_device`.
 
 ## 8. `heavy_rate_vs_device` (heavy; needs script; inputs: `cli["heavy_hps"]` **(svc)** = the same server-computed heavy-solve rate as section 7, injected under this module's name, never client-supplied; `sig.ua`)
 Same shape as section 4 with the heavy rate and its own bands: desktop `[1.5e5, 1.0e7]`, phone/tablet `[3e4, 8e6]` (compressions per second; one desktop Chromium measured 1.8e6-3.1e6 over 40 loads, single-thread native about 2e7, no phone data yet).

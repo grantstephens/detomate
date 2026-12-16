@@ -59,12 +59,12 @@ pub fn issue_heavy_challenge(&self, bits: u8, count: u8, mem_log2: u8, ctx: Opti
 Everything else about challenges (TTL 300 s, replay record only after a correct answer, signature, ctx binding) is unchanged. Heavy `signals_hash` is `[0u8; 32]`; replay protection and binding come from the signed prefix and the load-bound `ctx`.
 
 ## Evidence module `heavy_rate_vs_probe` (detomate-modules)
-`ModuleDecl`: stage `Heavy`, needs `ClientScript`, one bot-feed evidence item at most, weight 0.6, cap 0.6, silence `Mild`. It reads only server-injected `cli` keys (the client never supplies them): `probe_hps` (hash rate measured at stage 2, f64) and `heavy_hps` (SHA-256 compressions per second of the heavy solve, f64). With `r = heavy_hps / probe_hps`:
+`ModuleDecl`: stage `Heavy`, needs `ClientScript`, one bot-feed evidence item at most (human direction only), weight 0.6, cap 0.6, silence `Mild`. It reads only server-injected `cli` keys (the client never supplies them): `probe_hps` (hash rate measured at stage 2, f64) and `heavy_hps` (SHA-256 compressions per second of the heavy solve, f64). With `r = heavy_hps / probe_hps`:
 | r | output |
 |---|---|
 | missing, non-finite or non-positive input | `no = NoAnswer` when either key is absent entirely, else `Neutral` |
-| `0.3 <= r <= 5.0` | human, `str = 0.8`, why "heavy solve matches the probe rate" |
-| `r > 5.0` | bot, `str = min(1, 0.5 + (r - 5.0) / 6.0)`, why "heavy solve much faster than the probe suggested" |
+| `0.3 <= r <= 20.0` | human, `str = 0.8`, why "heavy solve matches the probe rate" |
+| `r > 20.0` | `Neutral` (the stage-2 rate is too noisy to accuse anyone; human evidence only) |
 | `r < 0.3` | `Neutral` (a memory-starved phone is slower; slow is not evidence of a bot) |
 Reasons carry `val = {r, probe_hps, heavy_hps}` in record mode like the other modules do. Name registered in `detomate_modules` after the existing six.
 
