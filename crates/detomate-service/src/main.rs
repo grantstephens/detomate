@@ -2,7 +2,6 @@
 
 use std::process::ExitCode;
 
-use detomate_core::GateSet;
 use detomate_service::app::build;
 use detomate_service::config::Config;
 use detomate_service::flow::{PeerInfo, system_clock};
@@ -46,7 +45,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let listen = config.service.listen;
-    let built = build(config, system_clock(), GateSet::default())?;
+    let gates = detomate_service::gates::build_gates(&config.gates)?;
+    let built = build(config, system_clock(), gates)?;
     eprint!("{}", built.report);
     let listener = tokio::net::TcpListener::bind(listen).await?;
     tracing::info!("listening on {listen}");

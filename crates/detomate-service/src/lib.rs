@@ -4,6 +4,7 @@ pub mod app;
 pub mod asn;
 pub mod config;
 pub mod flow;
+pub mod gates;
 pub mod observe;
 pub mod record;
 pub mod signals;

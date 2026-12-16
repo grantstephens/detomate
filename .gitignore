@@ -7,3 +7,5 @@ pkg/
 .env
 /record-data/
 detomate.secret
+demo/record-data/
+demo/detomate.secret

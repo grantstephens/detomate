@@ -18,6 +18,8 @@ pub struct Config {
     pub stage2: Stage2Cfg,
     pub engine: detomate_core::Config,
     pub record: RecordCfg,
+    /// `[[gates]]`, in order. None configured means refuse.
+    pub gates: Vec<crate::gates::GateCfg>,
 }
 
 /// `[service]`

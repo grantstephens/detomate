@@ -1,0 +1,38 @@
+# Demo deployment in record mode. DEVELOPMENT ONLY: record mode writes what every client
+# measured (user agent, timings, network class; never the IP) to demo/record-data.
+[service]
+listen = "127.0.0.1:8787"
+assets_dir = "client/dist"
+secret_file = "demo/detomate.secret"
+cookie_secure = false
+admin_token = "demo-admin"
+
+[net]
+trusted_proxies = ["127.0.0.1/32", "::1/128"]
+
+[stage2]
+min_bits = 12
+max_bits = 16
+count = 8
+
+[record]
+dir = "demo/record-data"
+
+# Every module runs in record mode: measured and listed, weight zero.
+[engine.modules.asn_geo_rdns]
+mode = "record"
+[engine.modules.tls_ua_coherence]
+mode = "record"
+[engine.modules.resource_fetch_coherence]
+mode = "record"
+[engine.modules.hash_rate_vs_device]
+mode = "record"
+[engine.modules.clock_tz_consistency]
+mode = "record"
+[engine.modules.hidden_url_timing]
+mode = "record"
+
+# With every module at zero weight nobody scores low, so everybody reaches the gate. This
+# gate lets them in, so the site stays usable while the data is collected.
+[[gates]]
+kind = "allow"

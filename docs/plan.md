@@ -71,7 +71,7 @@ Native modules, each default `Record` until M5 data:
 6. `hidden_url_timing`
 Client: tiny loader (<5 KB) + WASM (pow + clock probes), widget + interstitial, signed pass note in hidden field / cookie, one-call verify.
 
-### M5 – Service, demo, record mode (service + client + record mode done, `client/e2e.mjs` smoke passes; demo site, bot-suite harness and weights still to do)
+### M5 – Service, demo, record mode (service + client + record mode done, `client/e2e.mjs` smoke passes; demo site in record mode done (`demo/run.sh`); bot-suite harness and weights still to do)
 - `detomate-service` forward-auth endpoint (allow / challenge / block) + CDN mode (trusted-proxy list + signed headers).
 - Demo site, record mode (dev-only dump of raw signals + label), bot suites harness (browsers benchmark, rebrowser detector, WSC stealth benchmark).
 - Output: default weights toward 1/100 humans to heavy, 1/10,000 to gate.
