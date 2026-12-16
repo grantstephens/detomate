@@ -38,6 +38,10 @@ pub struct ServiceCfg {
     /// Bearer token for `<prefix>/admin/mix`; the endpoint is off when unset.
     pub admin_token: Option<String>,
     pub max_loads: usize,
+    /// How long an answer may wait for the hidden-URL hit of its load to show up. The hit and the
+    /// answer travel on different connections and can arrive in either order; without a grace an
+    /// honest client that was overtaken would be marked as never having fetched it.
+    pub hidden_grace_ms: u64,
 }
 
 impl Default for ServiceCfg {
@@ -51,6 +55,7 @@ impl Default for ServiceCfg {
             cookie_secure: true,
             admin_token: None,
             max_loads: 100_000,
+            hidden_grace_ms: 1000,
         }
     }
 }
