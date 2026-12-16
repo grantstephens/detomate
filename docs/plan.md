@@ -1,0 +1,107 @@
+# Detomate implementation plan
+
+Source of truth for *what* and *why*: `docs/design.md`. This file is *how* and *in what order*.
+Scope of the first build (per design): Rust core, passive stage, small PoW, record mode, a handful of cheap native modules, widget + service form. Heavy stage, throughput, UDP, WASM custom modules, FFI wrappers come later.
+
+## Working rules (context/token aware)
+
+1. **Contracts first.** Every milestone starts with a written contract (types, wire format, fixtures) in `docs/contracts/` or as compiled `proto` crate types. Implementers get the contract, not the whole design.
+2. **Small slices, own files.** One subagent = one crate or one directory. No two agents edit the same file.
+3. **Agents get slices of the design, not all 35 KB.** Cite `docs/design.md` section names in the task; they read only those.
+4. **Research -> `docs/research/*.md`** (compact, ≤600 words each). Nobody re-researches; they read the file.
+5. **Cheap models for mechanical work** (scaffolding, fixtures, boilerplate wrappers, docs tables). Strongest model for: scorer maths, funnel state machine, token/pass-note crypto, security review.
+6. **Verify per slice** with `cargo check -p <crate>` / `cargo test -p <crate>`. Full workspace build/test only at milestone joins.
+7. **Reviewer pass** (reviewer agent) on anything touching crypto, token verification, or the C ABI before the milestone closes.
+8. Commit per milestone slice via the `commit` helper; never `git add -A`.
+
+## Workspace layout
+
+```
+crates/
+  detomate-proto     MessagePack types: ModuleDecl, ModuleInput, ModuleResult, Signals, Scores. Versioned. no_std-friendly.
+  detomate-core      Scorer, module registry, funnel/state machine, config, reasons, stage-mix counters
+  detomate-token     Challenge blob + pass note (HMAC/EdDSA, expiry, replay set), secret mgmt, Storage trait
+  detomate-pow       Puzzle gen/verify (shared with browser WASM)
+  detomate-modules   Native signal modules (feature-gated each)
+  detomate-client    Browser half compiled to WASM (pow solver + probes)
+  detomate-service   Standalone axum service: /check (forward-auth), /challenge, /verify, widget assets
+  detomate-ffi       C ABI cdylib (handle + msgpack in/out)          [later]
+  detomate-wasmhost  Custom WASM component host (wasmtime)            [later]
+client/              Tiny JS loader + widget (<script>+<div>), interstitial page
+conformance/         Fixed input -> expected output fixtures (msgpack + JSON mirror) + runner
+demo/                Demo site with record mode                        [M5]
+docs/                design, plan, contracts, research
+```
+
+## Milestones
+
+### M0 – Foundation (now)
+- Repo, workspace skeleton, CI-less `cargo check` clean, licence placeholder (AGPL + exception text marked TODO-lawyer), name availability check (`npm view`, `cargo search`, PyPI, GitHub, domain).
+- Research reports done: FCaptcha, Cap, ALTCHA, Anubis + papers (`docs/research/`). Remaining unread: Picasso.
+- **Finding (Q7):** none cover our network/timing/hardware/proxy signals or the module architecture. Overlap is only JA4, datacenter ranges, headless tells, signed token. Cap's automation tells and FCaptcha's noisy-OR + dispositive-floor scoring are worth borrowing. Proceed; no rebuild risk.
+
+### M1 – Contracts
+- `detomate-proto`: MessagePack schema (short fixed field names, `v` field), `ModuleDecl` (name, version, needs, feeds, silence, default strength, cap), `ModuleResult` (value, direction, feed, strength, reason | NoOpinion), `Signals` (each field present/absent), `Scores` (bot, proxy, automation + reasons + verdict-version).
+- Silence semantics encoded as enum: `Ignore | Mild | Strong`, plus distinct `CouldNotAsk`.
+- Conformance fixture format + runner skeleton.
+- **Decision to make here (open Q1):** proxy-adjusts-bot formula. Proposal to prototype in log-odds space: `L_auto = L_bot + g(L_proxy) * σ-gated(L_bot)` so proxy only matters when bot evidence is elevated or ASN says datacenter; datacenter ASN adds a direct term. Tune in M5 with data.
+- **Decision (open Q4):** Scorer is a trait from day one (cheap), default weighted-evidence; Storage trait with in-memory impl.
+
+### M2 – Core engine
+- Registry + modes (Off/Record/On), requirement gating (module self-disables with reason), bounded strength, log-odds sum + squash, silence handling, reasons list.
+- Funnel: thresholds + presets (relaxed/balanced/strict move only thresholds), entry rule (unknown -> middle start), no-backwards, no-script score cap, running stage-mix counters (atomic, no per-client state).
+- Gate trait (let-in / redirect / refuse, declared cost, optional non-visual flag) + startup report.
+- Verdict versioning stamped on every output.
+
+### M3 – Tokens and PoW
+- Challenge blob (signed, 5 min TTL, carries stage + difficulty + nonce), replay set of hashed challenges deleted at expiry, pass note (band, iat, exp, hardware-class hash; no visitor ID), per-deployment secret via Storage, rotation.
+- PoW: stage-2 small puzzle (SHA-256 leading-zeros baseline; measure hash rate), difficulty from score; verify cost O(1). Stage-3 memory-hard (argon2/scrypt-style) deferred.
+- Algorithms: research in `docs/research/`. Signing key comes from Storage and is shared, never per-process (Anubis pitfall). CDN mode strips/ignores client-supplied forwarding headers unless from the trusted-proxy list (Anubis GHSA-6wcg-mqvh-fcvg).
+- From research: replay set is an atomic insert-if-absent, recorded only after successful verify; every unsigned challenge field validated before use; bind answer to signals (`prefix:signalsHash:nonce`) so a solution can't be reused with other signals; price stage 2/3 in server-measured elapsed time (min-age floor) not just hash count; stage 3 candidate: HashWX-style per-block generated hash in WASM.
+- Licence guard: ship JA4 (BSD-3) only; JA4H/T/L/S/X are FoxIO non-commercial, do not bundle. No static JA4 bot list; populate from observed traffic only.
+
+### M4 – Cheap modules + client
+Native modules, each default `Record` until M5 data:
+1. `asn_geo_rdns` (passive; needs MaxMind/ip-to-asn db path config)
+2. `tls_ua_coherence` (JA4 header or direct; modest weight)
+3. `resource_fetch_coherence` (needs concrete rule: open Q5, propose window 0–10 s after HTML, expect CSS+JS+favicon pattern)
+4. `hash_rate_vs_device` (needs UA -> device-class table, wide bands)
+5. `clock_tz_consistency`
+6. `hidden_url_timing`
+Client: tiny loader (<5 KB) + WASM (pow + clock probes), widget + interstitial, signed pass note in hidden field / cookie, one-call verify.
+
+### M5 – Service, demo, record mode
+- `detomate-service` forward-auth endpoint (allow / challenge / block) + CDN mode (trusted-proxy list + signed headers).
+- Demo site, record mode (dev-only dump of raw signals + label), bot suites harness (browsers benchmark, rebrowser detector, WSC stealth benchmark).
+- Output: default weights toward 1/100 humans to heavy, 1/10,000 to gate.
+
+### M6+ (deferred)
+Stage 3 heavy + throughput, hardware probes, UDP, FFI + Go wrapper, WASM custom modules, pluggable storage (Redis), pass-note head start.
+
+## Open questions -> owner/phase
+
+| # | Question | Resolve in |
+|---|---|---|
+| 1 | proxy->bot formula | M1 prototype, M5 tune |
+| 2 | default weights | M5 |
+| 3 | shared client/core WASM code | M3 (pow crate shared) |
+| 4 | scorer plug / storage | M1 (decided: traits) |
+| 5 | resource-fetch rule | M4 |
+| 6 | GPU/Picasso papers | GPU paper read: pilot only, keep record-only. Picasso still unread, low priority |
+| 7 | FCaptcha / Cap overlap | done: no rebuild risk, see docs/research |
+| 8 | stage time budgets | M4 |
+| 9 | pass-note hash features | M6 |
+| 10 | stage-1 skip-to-gate default | M2 (default: require stage-2 evidence) |
+
+## Delegation map
+
+| Work | Agent | Notes |
+|---|---|---|
+| Prior-art research | scout (small model) | done in parallel, writes nothing; I save reports |
+| Workspace scaffold, Cargo.toml, boilerplate | sonic / small | mechanical |
+| proto + scorer + funnel | task (strong) | math-heavy; property tests |
+| tokens/pow | task (strong) + reviewer | crypto |
+| native modules | one task per module, small/medium | each owns one file |
+| client JS/WASM | task | owns `client/` + `detomate-client` |
+| conformance fixtures | sonic | generated from the proto types |
+| review | reviewer | per milestone, tokens/FFI |

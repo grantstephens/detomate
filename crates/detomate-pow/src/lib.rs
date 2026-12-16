@@ -1,0 +1,1 @@
+//! detomate-pow
