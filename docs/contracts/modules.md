@@ -1,0 +1,90 @@
+# M4 native module rules (v1)
+
+Normative for `crates/detomate-modules`. Each module is one file `src/<name>.rs` exporting `pub struct <CamelName>` with `pub fn new() -> Self`, implementing `detomate_core::Module`. Shared helpers: `src/util.rs` (evidence/decl builders, payload readers) and `src/ua.rs` (user-agent classification). Scoring semantics: `docs/contracts/scoring.md`.
+
+**All thresholds and bands below are first guesses, held as named `const`s at the top of each file with a `// UNVERIFIED: recalibrate from record-mode data (M5)` comment.** Every module ships in Record mode (the core's default for modules absent from config), so a wrong guess costs nothing until measured.
+
+## Conventions
+- A module returns at most one `Evidence` per feed (`validate_output` rejects more). Where several sub-checks fire for one feed, return the **strongest** (highest `str`) and name it in `why`; if none fire but at least one check applied and passed, return the module's human-direction item; if nothing applied, `Neutral`.
+- `NoOpinion::CouldNotAsk` = the input needed to even ask is absent. `NoAnswer` = we asked (script ran / hidden URL served) and got nothing. `Neutral` = asked, nothing notable.
+- `val` carries the raw measured number(s) as a MessagePack map with short keys (shown below as `val`). `why` is short plain text, no numbers needed.
+- Never panic on any input: wrong types, NaN, huge values, empty strings. Treat unparsable client payload fields as absent. Bound every loop and string scan by the input size (the core already caps input at 64 KiB).
+- `ModuleDecl.v = PROTO_VERSION`, name as below, `ver = "1"`, `feeds[0]` is the primary feed (where silence lands).
+- Client payload (`ModuleInput.cli`) is a MessagePack map. Keys marked **(svc)** are injected by the service from signed server-side state, not reported by the client.
+
+| name | stage | needs | feeds | silence | w | cap |
+|---|---|---|---|---|---|---|
+| `asn_geo_rdns` | passive | none | proxy, bot | ignore | 0.6 | 0.6 |
+| `tls_ua_coherence` | passive | none | bot | ignore | 0.4 | 0.5 |
+| `resource_fetch_coherence` | probe | none | bot | ignore | 0.4 | 0.5 |
+| `hash_rate_vs_device` | probe | client_script | bot | mild | 0.6 | 0.6 |
+| `clock_tz_consistency` | probe | client_script | bot, proxy | mild | 0.5 | 0.5 |
+| `hidden_url_timing` | probe | none | bot | mild | 0.6 | 0.6 |
+
+## `ua.rs` (provided)
+`ua::parse(&str) -> Ua { family, major, os, device, headless }`. Families: `Chrome, Edge, Firefox, Safari, Library(&'static str), Other`. Use it; do not re-parse UA strings.
+
+## 1. `asn_geo_rdns` (passive; inputs: `sig.asn_class`, `sig.asn`, `sig.ptr`)
+Resolution of IP to ASN/class/PTR is done upstream by the service; this module only reads the resolved fields.
+- Both `asn_class` and `asn` and `ptr` are `None` -> `NoOpinion::CouldNotAsk`.
+- `asn_class == Hosting` -> **proxy** item: `dir=bot`, `str=0.8`, why "hosting network"; **bot** item: `dir=bot`, `str=0.6`, why "datacenter address" (a datacenter ASN is direct bot evidence, see scoring contract).
+- `ptr` ends with (case-insensitive, after stripping a trailing `.`) one of `.compute.amazonaws.com`, `.compute-1.amazonaws.com`, `.googleusercontent.com`, `.cloudapp.azure.com`, `.cloudapp.net`, `.linodeusercontent.com`, `.vultrusercontent.com`, `.ovh.net`, `.your-server.de`, `.contaboserver.net`: treated as `Hosting` evidence at `str=0.7` on proxy and `0.5` on bot when `asn_class` was not already `Hosting` (take the max per feed, never add).
+- `asn_class` in `Residential`/`Mobile` and no hosting ptr -> **proxy** item `dir=human`, `str=0.2`, why "residential or mobile network". No bot item.
+- `Business`/`Education`/`Unknown` -> `Neutral` (corporate VPNs live here; do not punish).
+
+## 2. `tls_ua_coherence` (passive; inputs: `sig.ja4`, `sig.ua`)
+JA4 format `<proto><ver><sni><nciphers><next><alpn>_<hash>_<hash>`, e.g. `t13d1516h2_8daaf6152771_02713d6af862`: char 0 `t`/`q`/`d`; chars 1-2 TLS version (`13`,`12`..); char 3 `d` (SNI present) or `i`; chars 4-5 cipher count; chars 6-7 extension count; chars 8-9 ALPN first/last char pair (`h2`, `h3`, `h1`, `00`). Parse defensively (`None` if shorter than 10 chars or not ASCII). **No static list of fingerprints, ever** (FCaptcha lesson); this module checks only internal coherence between what the UA claims and the handshake shape. JA4 only; do not use JA4H/T/L/S/X.
+- `sig.ja4` is `None` -> `CouldNotAsk` (e.g. CDN without the header).
+- Parse UA. `claims_browser = family in {Chrome, Edge, Firefox, Safari}` and not `headless`-irrelevant (headless still claims a browser).
+- Candidate bot findings (take the strongest): 
+  - `Library(_)` UA -> `str=0.6` "self-declared HTTP library".
+  - `ua` absent while ja4 present -> `str=0.4` "no user agent".
+  - claims_browser and ALPN is `h1` or `00` -> `str=0.5` "browser user agent without h2/h3".
+  - claims_browser and SNI flag is `i` -> `str=0.4` "browser user agent without SNI".
+  - claims_browser, version `12` or lower, and (Chrome/Edge/Firefox major >= 100 or Safari major >= 15) -> `str=0.4` "modern browser on old TLS".
+- No finding and `claims_browser` and ALPN in (`h2`,`h3`) and version `13` -> human item `str=0.2` "handshake matches claimed browser". Anything else -> `Neutral`.
+- `val`: `{ "ja4_ver": "13", "alpn": "h2", "fam": "chrome" }` (short, no raw UA/JA4 stored).
+
+## 3. `resource_fetch_coherence` (probe; inputs: `sig.fetches`, `cli["html_age_ms"]` **(svc)** = ms since the HTML of this load was served)
+This is the concrete rule for design open question 5. Fetches are those observed for this load's per-load-signed sub-resource requests; the service collects them. Observation window: only fetches with `dt_ms <= 10_000` count.
+- `html_age_ms` absent -> `CouldNotAsk`. `html_age_ms < 3_000` -> `Neutral` (too early to judge).
+- Let `kinds` = distinct kinds among `Css, Script, Font, Image, Favicon` inside the window (`Other` ignored).
+- Candidate bot findings (strongest wins):
+  - `kinds` empty -> `str=0.4` "no sub-resources fetched" (deliberately mild: a returning visitor with warm cache fetches nothing; `hidden_url_timing`'s uncacheable beacon is the strong signal).
+  - `kinds` non-empty, contains neither `Css` nor `Script`, but contains `Image` or `Font` -> `str=0.3` "images or fonts without CSS or script".
+- No finding and (`Css` or `Script` present) and `kinds.len() >= 2` -> human `str=0.25` "browser-like fetch pattern". `Favicon` present adds nothing on its own. Otherwise `Neutral`.
+- `val`: `{ "n": <kinds.len()>, "age": html_age_ms }`.
+- Known limit (put it in the module doc comment): catches plain HTTP-library scrapers only; headless browsers fetch everything.
+
+## 4. `hash_rate_vs_device` (probe; needs script; inputs: `sig.ua`, `cli["hps"]` **(svc)** = measured SHA-256 hashes/second of the stage-2 puzzle, single-threaded, computed upstream via `detomate_pow::hash_rate`, absent if not computable)
+- `cli` absent or `hps` missing/not finite/<= 0 -> `NoAnswer`. `sig.ua` absent or `ua::parse` device `Unknown` and family not a browser -> `Neutral`.
+- `hps >= IMPOSSIBLE (5.0e8)` -> bot `str=1.0` "faster than any browser can hash" regardless of device.
+- Bands (hashes/second, wide on purpose; one write-up saw 10 ms vs 200-400 ms for the same puzzle, a 20-40x spread): `Desktop: 1.0e6..4.0e7`, `Phone|Tablet: 1.5e5..1.2e7`. Device from `ua::parse(...).device`; `Unknown` -> `Neutral`.
+- `hps > upper`: bot `str = min(1.0, 0.4 + 0.6 * log10(hps / upper))` why "hashes faster than claimed device" (phone claim above band is the key tell).
+- `hps < lower`: bot `str = 0.3` why "hashes slower than claimed device" (slow real hardware exists; weak).
+- inside band: human `str=0.15` why "hash rate fits claimed device".
+- `val`: `{ "hps": <f64>, "dev": "phone" }`.
+
+## 5. `clock_tz_consistency` (probe; needs script; inputs: `input.now_ms`, `sig.cc`, `cli` keys below)
+Client reports (all numbers JSON-style ints/floats, ms): `ts0` = `Date.now()` at script start, `ts1` = `Date.now()` at report, `p0`/`p1` = `performance.now()` at the same two moments, `res` = smallest nonzero `performance.now()` delta observed across a tight loop (ms), `tz` = IANA zone name string. **(svc)** `srv_dt_ms` = server-measured ms between challenge issue and this report. Never trust the absolute client clock, only consistency.
+- `cli` absent -> `NoAnswer`. Fields that are missing/wrong type are treated as absent; if *no* check below can run -> `NoAnswer`.
+- **Bot feed** candidate findings (strongest wins), each only if its inputs exist:
+  - Wall vs performance clock: interval `dp = p1 - p0 >= 200`; if `abs((ts1 - ts0) - dp) > 50` -> `str=0.6` "wall and performance clocks disagree".
+  - Client clock vs server: `dc = ts1 - ts0`; if `srv_dt_ms` present and `dc > srv_dt_ms + 250` -> `str=0.6` "client clock ran faster than server". (Client clock *slower* is not flagged: the script may start late.) Also `dc < 0` -> `str=0.6` "client clock went backwards".
+  - Timer granularity: `res` in `(0, 0.001)` ms, i.e. finer than any shipping browser coarsens to -> `str=0.5` "timer finer than browsers allow". `res == 0` is not evidence (fully frozen timers exist in hardened browsers).
+  - If at least one check ran and none fired -> human `str=0.15` "clocks consistent".
+- **Proxy feed** (also feeds bot per design: timezone mismatch feeds both): only if `tz` and `sig.cc` are both present and known. Compare continents: zone prefix (`Africa, America, Antarctica, Asia, Atlantic, Australia, Europe, Indian, Pacific`; unknown prefix e.g. `UTC`, `Etc/*` -> skip) against the country's continent set from an embedded ISO-3166 table (`cc` uppercase 2 letters; unknown -> skip). `Atlantic, Indian, Pacific, Antarctica` zones never mismatch. Transcontinental countries accept both of their continents (at least RU, TR, KZ, CY, GE, AM, AZ, EG, ID, PA, MX is America only). Mismatch -> proxy item `dir=bot`, `str=0.4` "timezone does not match IP country", **and** (this is the "feeds both") a bot-feed candidate `str=0.25` same why, competing with the findings above under the strongest-wins rule. Match -> proxy item `dir=human`, `str=0.2` "timezone matches IP country".
+- `val`: `{ "dw": <ts-diff ms>, "res": <f64>, "tz": <continent prefix only, never the full zone> }`. Do not retain the raw zone name or `ts` values.
+
+## 6. `hidden_url_timing` (probe; inputs: `sig.hidden`, `sig.caps.script`, `sig.tcp_rtt_us`)
+Per-load unguessable URL. Script variant: the loader `fetch()`es it. No-script variant: a hidden `<img>`/stylesheet pointing at it. `Hidden.script_hdrs` is true when the request looked script-initiated (e.g. `Sec-Fetch-Dest: empty`/`Sec-Fetch-Mode: cors`), false for subresource-style (`Sec-Fetch-Dest: image`).
+- `sig.hidden == None`: `NoAnswer` (the service only evaluates this module after the per-load window).
+- Round-trip floor: `rtt_ms = tcp_rtt_us / 1000.0` if present. Candidate bot findings (strongest wins):
+  - `dt_ms < 0.8 * rtt_ms` (rtt known) or `dt_ms < 5` (rtt unknown) -> `str=0.8` "hidden request faster than a round trip".
+  - `caps.script` and `!script_hdrs` -> `str=0.5` "hidden URL fetched without script headers" (an HTML scraper pulling the URL out of the page).
+  - `dt_ms > 30_000` -> `str=0.3` "hidden request very late".
+- No finding: `caps.script && script_hdrs` -> human `str=0.3` "script fired hidden request"; `!caps.script && !script_hdrs` -> human `str=0.2` "rendering browser fetched hidden image"; else `Neutral`.
+- `val`: `{ "dt": dt_ms, "scr": script_hdrs }`.
+
+## Tests every module must have (real failure modes only)
+A module-level table test per rule above (each finding fires at its stated strength; boundary values on both sides), `Neutral`/`CouldNotAsk`/`NoAnswer` cases, human-direction case, all output passes `validate_output` against its own `decl()` (and `validate_decl`), and a no-panic test over hostile input (NaN, inf, i64::MIN/MAX, empty and 64 KiB strings, wrong-typed `cli` fields, `cli` not a map).

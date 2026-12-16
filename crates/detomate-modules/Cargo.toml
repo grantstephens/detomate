@@ -6,3 +6,5 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+detomate-core = { path = "../detomate-core" }
+detomate-proto = { path = "../detomate-proto" }

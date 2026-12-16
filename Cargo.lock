@@ -92,6 +92,10 @@ dependencies = [
 [[package]]
 name = "detomate-modules"
 version = "0.0.0"
+dependencies = [
+ "detomate-core",
+ "detomate-proto",
+]
 
 [[package]]
 name = "detomate-pow"
