@@ -3,6 +3,7 @@
 //   node demo/proxy.mjs   (env: PORT=8080 SERVICE=http://127.0.0.1:8787)
 import { createServer, request as httpRequest } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { readFileSync, existsSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -30,6 +31,26 @@ const labelOf = (req) => {
   return m && m.until > Date.now() ? m.label : undefined;
 };
 const IP = /^[0-9a-fA-F:.]{3,45}$/;
+
+/** Request came over the tailnet (Tailscale adds identity headers there; public Funnel traffic has none). */
+const viaTailnet = (req) => 'tailscale-user-login' in req.headers;
+
+// IPv4 ranges from the same iptoasn table the service uses, for the whoami diagnostic only.
+const ASN_FILE = join(fileURLToPath(new URL('.', import.meta.url)), 'data', 'ip2asn-combined.tsv');
+const v4 = (s) => s.split('.').reduce((a, o) => a * 256 + Number(o), 0);
+const RANGES = existsSync(ASN_FILE)
+  ? readFileSync(ASN_FILE, 'utf8').split('\n').map((l) => l.split('\t')).filter((c) => c.length >= 5 && /^\d+\.\d+\.\d+\.\d+$/.test(c[0])).map((c) => [v4(c[0]), v4(c[1]), c[2], c[3], c[4]])
+  : [];
+function asnOf(ip) {
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(ip)) return null;
+  const x = v4(ip);
+  let lo = 0, hi = RANGES.length - 1;
+  while (lo <= hi) {
+    const m = (lo + hi) >> 1;
+    if (RANGES[m][1] < x) lo = m + 1; else if (RANGES[m][0] > x) hi = m - 1; else return { asn: RANGES[m][2], cc: RANGES[m][3], name: RANGES[m][4] };
+  }
+  return null;
+}
 /**
  * The client address. Behind a Cloudflare tunnel (TRUST_CF=1; the proxy only listens on loopback,
  * so only the tunnel client can reach it) that is CF-Connecting-IP. DEMO_ALLOW_FAKE_IP=1 additionally
@@ -50,8 +71,10 @@ function toService(req, path, { method = req.method, bodyless = false, extra = {
   // DEMO_ALLOW_LABEL_HEADER=1 (local harness use).
   if (!process.env.DEMO_ALLOW_LABEL_HEADER) delete headers['x-detomate-label'];
   delete headers['x-demo-ip'];
+  // Tailnet traffic reaches the demo through Tailscale, so its address and ASN say nothing about the
+  // device's real network; keep it apart in the records.
   const label = labelOf(req);
-  if (label) headers['x-detomate-label'] = label;
+  if (label) headers['x-detomate-label'] = viaTailnet(req) ? `${label}-tailnet`.slice(0, 64) : label;
   delete headers.connection;
   if (bodyless) for (const h of ['content-length', 'content-type', 'transfer-encoding']) delete headers[h];
   return { host: SERVICE.hostname, port: SERVICE.port, method, path, headers };
@@ -103,7 +126,7 @@ createServer(async (req, res) => {
     const { pathname, searchParams } = new URL(req.url, 'http://x');
     if (pathname === '/__demo/whoami') {
       // What this proxy believes about the caller (shown to the caller only), for checking tunnels.
-      return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ip: clientIp(req), xff: req.headers['x-forwarded-for'] || null, label: labelOf(req) || null }));
+      return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ip: clientIp(req), peer: req.socket.remoteAddress, label: labelOf(req) || null, path: viaTailnet(req) ? 'tailnet' : 'public', asn: asnOf(clientIp(req)), via: Object.fromEntries(Object.entries(req.headers).filter(([k]) => /^(x-forwarded|tailscale-|cf-|forwarded|x-real|via)/.test(k))) }));
     }
     if (pathname === '/__demo/human') {
       return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(HUMAN_PAGE);
