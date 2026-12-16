@@ -20,6 +20,7 @@ const MODULES = {
   heavy_rate_vs_device: { w: 0.6, cap: 0.6, feed: 'bot', silence: 0 },
 };
 const PASSIVE = ['asn_geo_rdns', 'tls_ua_coherence'];
+const HEAVY = ['heavy_rate_vs_probe', 'heavy_rate_vs_device']; // judged on heavy-stage lines
 const PRESETS = { relaxed: [0.45, 0.9], balanced: [0.4, 0.8], strict: [0.35, 0.7] };
 const MARGIN = 0.07; // Config::probe_margin: pass line from the probe stage on is low + MARGIN
 const K = 0.5, B0 = 0.5; // docs/contracts/scoring.md proxy context
@@ -119,11 +120,11 @@ export function buildReport(lines) {
 
   const mods = new Set(Object.keys(MODULES));
   for (const l of lines) for (const r of l.scores?.reasons ?? []) mods.add(r.m);
-  out.push('', '## 2. Module findings (share of lines: bot / human / nothing; top why). Passive modules use all lines, others probe lines.', '');
+  out.push('', '## 2. Module findings (share of lines: bot / human / nothing; top why). Passive modules use all lines, heavy modules heavy-stage lines, others probe lines.', '');
   const rows2 = [];
   for (const k of labels) {
     for (const m of mods) {
-      const sel = by.get(k).filter((l) => PASSIVE.includes(m) || l.stage === 'probe');
+      const sel = by.get(k).filter((l) => PASSIVE.includes(m) || l.stage === (HEAVY.includes(m) ? 'heavy' : 'probe'));
       if (!sel.length) continue;
       const c = { bot: 0, human: 0, none: 0 }, why = { bot: new Map(), human: new Map(), none: new Map() };
       for (const l of sel) {
@@ -152,16 +153,26 @@ export function buildReport(lines) {
     return v.length ? `${num(quantile(v, 0.5))} [${num(quantile(v, 0.1))} .. ${num(quantile(v, 0.9))}] (${v.length})` : '-';
   })])));
 
+  const H = [
+    ['heavy hps', (l) => (l.scores?.reasons ?? []).find((r) => r.m === 'heavy_rate_vs_device')?.val?.heavy_hps],
+    ['heavy / probe', (l) => (l.scores?.reasons ?? []).find((r) => r.m === 'heavy_rate_vs_probe')?.val?.r],
+  ];
+  const heavyRows = labels.filter((k) => by.get(k).some((l) => l.stage === 'heavy')).map((k) => [k, ...H.map(([, f]) => {
+    const v = by.get(k).filter((l) => l.stage === 'heavy').map(f).filter((x) => typeof x === 'number' && isFinite(x)).sort((a, b) => a - b);
+    return v.length ? `${num(quantile(v, 0.5))} [${num(quantile(v, 0.1))} .. ${num(quantile(v, 0.9))}] (${v.length})` : '-';
+  })]);
+  if (heavyRows.length) out.push('', 'Heavy-stage lines: median [p10 .. p90] (n)', '', table(['label', ...H.map((x) => x[0])], heavyRows));
+
   out.push('', '## 4. Projected funnel, all modules ON at default weights: share auto < pass line (low, +0.07 from the probe stage) / pass line..high / >= high', '',
     'Each line is projected independently (passive and probe lines of one load are not merged).', '');
   const rows4 = [];
   for (const k of labels) {
-    for (const stage of ['probe', 'passive']) {
+    for (const stage of ['heavy', 'probe', 'passive']) {
       const sel = by.get(k).filter((l) => l.stage === stage);
       if (!sel.length) continue;
       const autos = sel.map((l) => project(l.scores?.reasons));
       rows4.push([k, stage, sel.length, ...Object.values(PRESETS).map(([lo0, hi]) => {
-        const lo = lo0 + (stage === 'probe' ? MARGIN : 0);
+        const lo = lo0 + (stage !== 'passive' ? MARGIN : 0);
         const a = autos.filter((x) => x < lo).length, h = autos.filter((x) => x >= hi).length;
         return `${pct(a, sel.length)} / ${pct(sel.length - a - h, sel.length)} / ${pct(h, sel.length)}`;
       })]);
