@@ -15,6 +15,9 @@ use crate::util;
 
 // UNVERIFIED: recalibrate from record-mode data (M5)
 const STR_LIBRARY: f32 = 0.6;
+// UNVERIFIED: recalibrate from record-mode data (M5). Seen as 100% of stock automation
+// (playwright, puppeteer) that does not override the UA; stealth stacks and spoofed UAs hide it.
+const STR_HEADLESS: f32 = 0.6;
 // UNVERIFIED: recalibrate from record-mode data (M5)
 const STR_NO_UA: f32 = 0.4;
 // UNVERIFIED: recalibrate from record-mode data (M5)
@@ -141,13 +144,9 @@ impl Module for TlsUaCoherence {
     }
 
     fn run(&self, input: &ModuleInput) -> ModuleOutput {
-        let Some(ja4_raw) = input.sig.ja4.as_deref() else {
-            return ModuleOutput::no_opinion(NoOpinion::CouldNotAsk);
-        };
-        // A header we cannot read is as good as absent.
-        let Some(ja4) = parse_ja4(ja4_raw) else {
-            return ModuleOutput::no_opinion(NoOpinion::CouldNotAsk);
-        };
+        // A header we cannot read is as good as absent. The user agent alone can still be
+        // damning (self-declared library or headless browser), so JA4 is not required for those.
+        let ja4 = input.sig.ja4.as_deref().and_then(parse_ja4);
 
         let ua_str = input.sig.ua.as_deref().filter(|s| !s.trim().is_empty());
         let parsed = ua_str.map(ua::parse);
@@ -163,12 +162,19 @@ impl Module for TlsUaCoherence {
         };
 
         match parsed {
-            None => consider(STR_NO_UA, "no user agent"),
+            None => {
+                if ja4.is_some() {
+                    consider(STR_NO_UA, "no user agent");
+                }
+            }
             Some(u) => {
                 if matches!(u.family, Family::Library(_)) {
                     consider(STR_LIBRARY, "self-declared HTTP library");
                 }
-                if claims_browser {
+                if u.headless {
+                    consider(STR_HEADLESS, "headless browser user agent");
+                }
+                if let Some(ja4) = ja4.filter(|_| claims_browser) {
                     if ja4.alpn_legacy() {
                         consider(STR_NO_H2, "browser user agent without h2/h3");
                     }
@@ -187,15 +193,19 @@ impl Module for TlsUaCoherence {
             }
         }
 
+        // Nothing to go on: no usable handshake and no damning user agent.
+        if ja4.is_none() && best.is_none() {
+            return ModuleOutput::no_opinion(NoOpinion::CouldNotAsk);
+        }
         let val = util::map([
-            ("ja4_ver", Value::from(ja4.ver)),
-            ("alpn", Value::from(ja4.alpn)),
+            ("ja4_ver", Value::from(ja4.map_or("", |j| j.ver))),
+            ("alpn", Value::from(ja4.map_or("", |j| j.alpn))),
             ("fam", Value::from(fam)),
         ]);
 
         let item = if let Some((s, why)) = best {
             util::ev(val, Direction::Bot, Feed::Bot, s, why)
-        } else if claims_browser && ja4.alpn_modern() && ja4.is_tls13() {
+        } else if ja4.is_some_and(|j| claims_browser && j.alpn_modern() && j.is_tls13()) {
             util::ev(
                 val,
                 Direction::Human,
@@ -323,6 +333,22 @@ mod tests {
     }
 
     #[test]
+    fn library_and_headless_uas_fire_without_a_handshake() {
+        assert_bot(&run(None, Some("python-requests/2.31.0")), 0.6, "library");
+        let headless = CHROME.replace("Chrome/", "HeadlessChrome/");
+        assert_bot(&run(None, Some(&headless)), 0.6, "headless");
+        assert_bot(&run(Some(GOOD), Some(&headless)), 0.6, "headless");
+        // An unreadable JA4 does not hide a bad user agent either.
+        assert_bot(&run(Some("garbage"), Some("curl/8.5.0")), 0.6, "library");
+        // But a headless UA with a legacy handshake still reports its strongest finding only.
+        let out = run(
+            Some("t13d1516h1_8daaf6152771_02713d6af862"),
+            Some(&headless),
+        );
+        assert_eq!(out.ev.len(), 1);
+    }
+
+    #[test]
     fn missing_ua_fires() {
         assert_bot(&run(Some(GOOD), None), 0.4, "no user agent");
         assert_bot(&run(Some(GOOD), Some("  ")), 0.4, "no user agent");
@@ -405,7 +431,6 @@ mod tests {
             (GOOD, CHROME),
             ("t13d1516h2_a_b", SAFARI),
             ("q13d0310h3_a_b", FIREFOX),
-            (GOOD, &*CHROME.replace("Chrome/", "HeadlessChrome/")),
         ] {
             let out = run(Some(ja4), Some(ua));
             let e = only(&out);

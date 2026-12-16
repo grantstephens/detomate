@@ -17,9 +17,9 @@ use crate::util;
 /// At or above this rate (hashes/second) no browser can be the one hashing.
 const IMPOSSIBLE: f64 = 5.0e8;
 // UNVERIFIED: recalibrate from record-mode data (M5)
-const DESKTOP_BAND: (f64, f64) = (1.0e6, 4.0e7);
+const DESKTOP_BAND: (f64, f64) = (2.0e5, 4.0e7);
 // UNVERIFIED: recalibrate from record-mode data (M5)
-const MOBILE_BAND: (f64, f64) = (1.5e5, 1.2e7);
+const MOBILE_BAND: (f64, f64) = (5.0e4, 1.2e7);
 // UNVERIFIED: recalibrate from record-mode data (M5)
 const ABOVE_BASE: f32 = 0.4;
 // UNVERIFIED: recalibrate from record-mode data (M5)
@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn desktop_band_edges() {
         let (lo, hi) = DESKTOP_BAND;
-        assert_eq!((lo, hi), (1.0e6, 4.0e7));
+        assert_eq!((lo, hi), (2.0e5, 4.0e7));
         assert_eq!(bot_str(DESKTOP, lo * (1.0 - 1e-9)), BELOW_STR);
         assert_human(DESKTOP, lo);
         assert_human(DESKTOP, 1.0e7);
@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn mobile_band_edges() {
         let (lo, hi) = MOBILE_BAND;
-        assert_eq!((lo, hi), (1.5e5, 1.2e7));
+        assert_eq!((lo, hi), (5.0e4, 1.2e7));
         for ua in [PHONE, TABLET] {
             assert_eq!(bot_str(ua, lo * (1.0 - 1e-9)), BELOW_STR);
             assert_human(ua, lo);
@@ -305,11 +305,13 @@ mod tests {
     fn below_band_is_weak_and_fixed() {
         assert_eq!(bot_str(DESKTOP, 1.0), BELOW_STR);
         assert_eq!(bot_str(DESKTOP, f64::MIN_POSITIVE), BELOW_STR);
-        assert_eq!(bot_str(PHONE, 1.0e5), BELOW_STR);
+        assert_eq!(bot_str(PHONE, 1.0e4), BELOW_STR);
         // A desktop-class rate is inside a phone's band too (only the upper edge is a tell).
         assert_human(PHONE, 1.0e6);
         // A phone-slow rate is too slow for a desktop.
-        assert_eq!(bot_str(DESKTOP, 5.0e5), BELOW_STR);
+        assert_eq!(bot_str(DESKTOP, 1.0e5), BELOW_STR);
+        // Real desktop hardware measured 0.7-1.4 MH/s in the WASM solver (harness run, M5).
+        assert_human(DESKTOP, 7.0e5);
     }
 
     #[test]

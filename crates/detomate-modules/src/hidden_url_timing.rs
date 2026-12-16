@@ -20,7 +20,7 @@ use crate::util;
 const RTT_FLOOR_FRAC: f64 = 0.8;
 // UNVERIFIED: recalibrate from record-mode data (M5)
 /// Absolute floor (ms) when the round trip is unknown.
-const UNKNOWN_RTT_FLOOR_MS: f64 = 5.0;
+const UNKNOWN_RTT_FLOOR_MS: f64 = 2.0;
 // UNVERIFIED: recalibrate from record-mode data (M5)
 /// Hidden request later than this (ms) after the HTML is "very late".
 const LATE_MS: f64 = 30_000.0;
@@ -198,14 +198,14 @@ mod tests {
                 if script { 0.3 } else { 0.2 },
             );
         }
-        // A zero rtt is treated as unmeasured: the absolute 5 ms floor applies.
-        bot(&input(h(4, true), true, Some(0)), 0.8);
-        human(&input(h(5, true), true, Some(0)), 0.3);
+        // A zero rtt is treated as unmeasured: the absolute 2 ms floor applies.
+        bot(&input(h(1, true), true, Some(0)), 0.8);
+        human(&input(h(2, true), true, Some(0)), 0.3);
     }
 
     #[test]
     fn rtt_known_overrides_small_absolute_floor() {
-        // 10 ms is above the unknown-rtt 5 ms floor but below 0.8 * 100 ms.
+        // 10 ms is above the unknown-rtt 2 ms floor but below 0.8 * 100 ms.
         bot(&input(h(10, true), true, Some(100_000)), 0.8);
         bot(&input(h(10, false), false, Some(100_000)), 0.8);
         // ...and a tiny rtt moves the floor below 5 ms.
@@ -214,12 +214,17 @@ mod tests {
     }
 
     #[test]
-    fn rtt_unknown_floor_is_five_ms() {
+    fn rtt_unknown_floor_is_two_ms() {
         for script in [true, false] {
             bot(&input(h(0, script), script, None), 0.8);
-            bot(&input(h(4, script), script, None), 0.8);
+            bot(&input(h(1, script), script, None), 0.8);
+            // Loopback image fetches measured 4-5 ms in the harness run: not a tell.
             human(
-                &input(h(5, script), script, None),
+                &input(h(4, script), script, None),
+                if script { 0.3 } else { 0.2 },
+            );
+            human(
+                &input(h(2, script), script, None),
                 if script { 0.3 } else { 0.2 },
             );
         }

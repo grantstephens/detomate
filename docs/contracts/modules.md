@@ -34,11 +34,12 @@ Resolution of IP to ASN/class/PTR is done upstream by the service; this module o
 
 ## 2. `tls_ua_coherence` (passive; inputs: `sig.ja4`, `sig.ua`)
 JA4 format `<proto><ver><sni><nciphers><next><alpn>_<hash>_<hash>`, e.g. `t13d1516h2_8daaf6152771_02713d6af862`: char 0 `t`/`q`/`d`; chars 1-2 TLS version (`13`,`12`..); char 3 `d` (SNI present) or `i`; chars 4-5 cipher count; chars 6-7 extension count; chars 8-9 ALPN first/last char pair (`h2`, `h3`, `h1`, `00`). Parse defensively (`None` if shorter than 10 chars or not ASCII). **No static list of fingerprints, ever** (FCaptcha lesson); this module checks only internal coherence between what the UA claims and the handshake shape. JA4 only; do not use JA4H/T/L/S/X.
-- `sig.ja4` is `None` -> `CouldNotAsk` (e.g. CDN without the header).
+- The user agent alone can be damning, so JA4 is optional for the UA-only findings below (`Library`, `headless`). `sig.ja4` absent or unparsable and no UA-only finding -> `CouldNotAsk` (e.g. CDN without the header).
 - Parse UA. `claims_browser = family in {Chrome, Edge, Firefox, Safari}` and not `headless`-irrelevant (headless still claims a browser).
 - Candidate bot findings (take the strongest): 
-  - `Library(_)` UA -> `str=0.6` "self-declared HTTP library".
-  - `ua` absent while ja4 present -> `str=0.4` "no user agent".
+  - `Library(_)` UA -> `str=0.6` "self-declared HTTP library" (needs no JA4).
+  - `ua.headless` (`HeadlessChrome` in the UA) -> `str=0.6` "headless browser user agent" (needs no JA4). Measured in the M5 harness: every stock Playwright/Puppeteer run carries it; stealth stacks and a spoofed UA hide it.
+  - `ua` absent while a parsable ja4 is present -> `str=0.4` "no user agent".
   - claims_browser and ALPN is `h1` or `00` -> `str=0.5` "browser user agent without h2/h3".
   - claims_browser and SNI flag is `i` -> `str=0.4` "browser user agent without SNI".
   - claims_browser, version `12` or lower, and (Chrome/Edge/Firefox major >= 100 or Safari major >= 15) -> `str=0.4` "modern browser on old TLS".
@@ -59,7 +60,7 @@ This is the concrete rule for design open question 5. Fetches are those observed
 ## 4. `hash_rate_vs_device` (probe; needs script; inputs: `sig.ua`, `cli["hps"]` **(svc)** = measured SHA-256 hashes/second of the stage-2 puzzle, single-threaded, computed upstream via `detomate_pow::hash_rate`, absent if not computable)
 - `cli` absent or `hps` missing/not finite/<= 0 -> `NoAnswer`. `sig.ua` absent or `ua::parse` device `Unknown` and family not a browser -> `Neutral`.
 - `hps >= IMPOSSIBLE (5.0e8)` -> bot `str=1.0` "faster than any browser can hash" regardless of device.
-- Bands (hashes/second, wide on purpose; one write-up saw 10 ms vs 200-400 ms for the same puzzle, a 20-40x spread): `Desktop: 1.0e6..4.0e7`, `Phone|Tablet: 1.5e5..1.2e7`. Device from `ua::parse(...).device`; `Unknown` -> `Neutral`.
+- Bands (hashes/second, wide on purpose; one write-up saw 10 ms vs 200-400 ms for the same puzzle, a 20-40x spread): `Desktop: 2.0e5..4.0e7`, `Phone|Tablet: 5.0e4..1.2e7` (desktop lower edge lowered from 1.0e6 after the M5 harness measured 0.7-1.4 MH/s on real hardware in the WASM solver). Device from `ua::parse(...).device`; `Unknown` -> `Neutral`.
 - `hps > upper`: bot `str = min(1.0, 0.4 + 0.6 * log10(hps / upper))` why "hashes faster than claimed device" (phone claim above band is the key tell).
 - `hps < lower`: bot `str = 0.3` why "hashes slower than claimed device" (slow real hardware exists; weak).
 - inside band: human `str=0.15` why "hash rate fits claimed device".
@@ -80,7 +81,7 @@ Client reports (all numbers JSON-style ints/floats, ms): `ts0` = `Date.now()` at
 Per-load unguessable URL. Script variant: the loader `fetch()`es it. No-script variant: a hidden `<img>`/stylesheet pointing at it. `Hidden.script_hdrs` is true when the request looked script-initiated (e.g. `Sec-Fetch-Dest: empty`/`Sec-Fetch-Mode: cors`), false for subresource-style (`Sec-Fetch-Dest: image`).
 - `sig.hidden == None`: `NoAnswer` (the service only evaluates this module after the per-load window).
 - Round-trip floor: `rtt_ms = tcp_rtt_us / 1000.0` if present. Candidate bot findings (strongest wins):
-  - `dt_ms < 0.8 * rtt_ms` (rtt known) or `dt_ms < 5` (rtt unknown) -> `str=0.8` "hidden request faster than a round trip".
+  - `dt_ms < 0.8 * rtt_ms` (rtt known and > 0) or `dt_ms < 2` (rtt unknown or 0; lowered from 5 after loopback fetches measured 4-5 ms) -> `str=0.8` "hidden request faster than a round trip".
   - `caps.script` and `!script_hdrs` -> `str=0.5` "hidden URL fetched without script headers" (an HTML scraper pulling the URL out of the page).
   - `dt_ms > 30_000` -> `str=0.3` "hidden request very late".
 - No finding: `caps.script && script_hdrs` -> human `str=0.3` "script fired hidden request"; `!caps.script && !script_hdrs` -> human `str=0.2` "rendering browser fetched hidden image"; else `Neutral`.
