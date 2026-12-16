@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Summarise record-mode data (demo/record-data/*.jsonl) per ground-truth label, to calibrate default weights.
-//   node report.mjs [--dir ../record-data] [--since <iso>] [--label <prefix>] | --selftest
+//   node report.mjs [--dir ../record-data] [--since <iso>] [--label <prefix>] [--home-asn 51265,13037] | --selftest
+//   --home-asn splits every human-* label into <label>-home (ASN in the list, not hosting/vpn) and <label>-away.
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,7 +24,7 @@ const K = 0.5, B0 = 0.5; // docs/contracts/scoring.md proxy context
 const sigma = (x) => 1 / (1 + Math.exp(-x));
 
 /** Log-odds contributions of one line's reasons under the module defaults (everything ON). */
-export function project(reasons) {
+export function project(reasons, humanScale = 1) {
   let lBot = 0, lProxy = 0;
   for (const r of reasons ?? []) {
     const d = MODULES[r.m];
@@ -32,7 +33,7 @@ export function project(reasons) {
     if (r.why === 'no answer') c = d.silence * Math.min(d.w, d.cap);
     else {
       const str = Math.min(1, Math.max(0, r.str ?? 0));
-      c = (r.dir === 'bot' ? 1 : -1) * Math.min(str * d.w, d.cap);
+      c = r.dir === 'bot' ? Math.min(str * d.w, d.cap) : -Math.min(str * d.w * humanScale, d.cap * humanScale);
     }
     if ((r.feed ?? d.feed) === 'proxy') lProxy += c;
     else lBot += c;
@@ -68,6 +69,37 @@ function quantile(sorted, q) {
 const num = (v) => (Number.isInteger(v) ? String(v) : Math.abs(v) >= 100 ? v.toFixed(0) : v.toPrecision(3));
 const table = (head, rows) => [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map((r) => `| ${r.join(' | ')} |`)].join('\n');
 const top = (m) => [...m].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '-';
+
+const cls = (l) => (l.label ?? 'unlabelled').split('-')[0];
+const share = (xs, f) => (xs.length ? `${((100 * xs.filter(f).length) / xs.length).toFixed(0)}%` : '-');
+
+/** Threshold analysis: projected auto score per label, `low` sweep, and human-evidence scale; probe lines of human-* and bot-* only. */
+function thresholdAnalysis(lines, scales = [1, 2, 3]) {
+  const probe = lines.filter((l) => l.stage === 'probe' && ['human', 'bot'].includes(cls(l)));
+  if (!probe.length) return [];
+  const auto = (l, s = 1) => project(l.scores?.reasons, s);
+  const labels = [...new Set(probe.map((l) => l.label))].sort();
+  const out = ['## 5. Threshold analysis (probe lines, all modules ON, default weights)', '', 'Projected auto score per label (p10 / median / p90):', ''];
+  out.push(table(['label', 'n', 'p10', 'median', 'p90'], labels.map((k) => {
+    const v = probe.filter((l) => l.label === k).map((l) => auto(l)).sort((a, b) => a - b);
+    return [k, v.length, ...[0.1, 0.5, 0.9].map((q) => quantile(v, q).toFixed(3))];
+  })));
+  const groups = [...new Set(probe.map(cls))].sort().flatMap((c) => {
+    const ls = probe.filter((l) => cls(l) === c);
+    const subs = c === 'human' ? [...new Set(ls.map((l) => l.label.replace(/^human-[a-z]+-?/, '').replace(/^$/, 'all')))].filter((s) => ['home', 'away'].includes(s)) : [];
+    return [[c, ls], ...subs.map((s) => [`${c}/${s}`, ls.filter((l) => l.label.endsWith(`-${s}`))])];
+  });
+  out.push('', 'Share of loads below `low` (would skip the probe) as the threshold moves, at today\'s human evidence weights:', '');
+  out.push(table(['low', ...groups.map(([g, ls]) => `${g} (${ls.length})`)],
+    [0.35, 0.375, 0.4, 0.42, 0.45, 0.475, 0.5].map((lo) => [lo, ...groups.map(([, ls]) => share(ls, (l) => auto(l) < lo))])));
+  out.push('', 'Human evidence scaled (weights and caps on human-direction items multiplied; bot items untouched). Share below `low` 0.40, and share at or above `high` 0.80:', '');
+  out.push(table(['human scale', 'max-human-evidence floor', ...groups.map(([g]) => `${g} <0.40`), ...groups.map(([g]) => `${g} >=0.80`)],
+    scales.map((s) => {
+      const floor = project(['hash_rate_vs_device', 'clock_tz_consistency', 'hidden_url_timing'].map((m) => ({ m, dir: 'human', str: 1, why: 'x' })), s).toFixed(3);
+      return [`x${s}`, floor, ...groups.map(([, ls]) => share(ls, (l) => auto(l, s) < 0.4)), ...groups.map(([, ls]) => share(ls, (l) => auto(l, s) >= 0.8))];
+    })));
+  return out;
+}
 
 export function buildReport(lines) {
   const by = new Map();
@@ -132,6 +164,7 @@ export function buildReport(lines) {
     }
   }
   out.push(table(['label', 'stage', 'n', ...Object.entries(PRESETS).map(([n, [lo, hi]]) => `${n} ${lo}/${hi}`)], rows4));
+  out.push('', ...thresholdAnalysis(lines));
   out.push('', 'Targets: ~1% of real humans at or above `high` (heavy stage) and ~0.01% at the top gate; only labelled-human traffic can be judged against them.');
   return out.join('\n');
 }
@@ -141,6 +174,7 @@ if (args.includes('--selftest')) { selftest(); process.exit(0); }
 const dir = resolve(opt('--dir') ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'record-data'));
 const since = opt('--since') ? Date.parse(opt('--since')) : -Infinity;
 const prefix = opt('--label');
+const homeAsn = opt('--home-asn')?.split(',');
 if (Number.isNaN(since)) { console.error('bad --since'); process.exit(2); }
 const lines = [];
 for (const f of readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort()) {
@@ -149,6 +183,10 @@ for (const f of readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort()) {
     let l;
     try { l = JSON.parse(s); } catch { continue; }
     if (l.ts < since) continue;
+    if (homeAsn && cls(l) === 'human') {
+      const away = ['hosting', 'vpn'].includes(l.sig?.asn_class) || !homeAsn.includes(String(l.sig?.asn));
+      l.label = `${l.label}-${away ? 'away' : 'home'}`;
+    }
     if (prefix && !(l.label ?? '').startsWith(prefix)) continue;
     lines.push(l);
   }
