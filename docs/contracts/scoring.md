@@ -54,5 +54,8 @@ Defaults: `k = 0.5`, `b0 = 0.5`. Unknown bot evidence (`L_bot = 0`) gives `gate 
 ## Reasons
 Ordered by module declaration order, then evidence index. Each reason: module, feed, direction, raw `str`, `eff`, text, mode, optional raw value (record mode only; never persisted by the library).
 
+## Pass line after the probe
+Clean-looking evidence is small by design, so a client that paid the probe and looks entirely clean still projects at about 0.415 and could never get under `low` (0.35-0.45). From `Stage::Probe` on the funnel passes a client below `low + probe_margin` (`Config::probe_margin`, default 0.07: 0.42 strict, 0.47 balanced, 0.52 relaxed); the passive stage keeps `low`. Validation requires `probe_margin` finite, not negative, and `low + probe_margin < high`. Thresholds on the `Scores` themselves are unchanged. Clients that stay above the line go to the heavy stage, or to a gate where heavy is not built.
+
 ## Not decided here
 Funnel thresholds and presets (M2), default weights and caps per module (M5, from data).

@@ -10,7 +10,7 @@ pub mod module;
 pub mod report;
 pub mod scorer;
 
-pub use config::{Config, ConfigError, ModuleCfg, Preset, Threshold};
+pub use config::{Config, ConfigError, DEFAULT_PROBE_MARGIN, ModuleCfg, Preset, Threshold};
 pub use engine::{Engine, EngineError, Outcome};
 pub use funnel::{Decision, Funnel, Trust};
 pub use gate::{Gate, GateAction, GateCost, GateRequest, GateSet, RefuseGate};

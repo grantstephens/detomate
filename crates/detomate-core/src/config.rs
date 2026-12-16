@@ -76,6 +76,11 @@ impl Threshold {
     }
 }
 
+/// Default for [`Config::probe_margin`]. A clean client after the probe projects at about 0.415
+/// (home phone and desktop, 0.427 for the strictest desktop load) against a `low` of 0.35 to 0.45,
+/// so 0.07 puts the pass line at 0.42, 0.47 and 0.52 for strict, balanced and relaxed.
+pub const DEFAULT_PROBE_MARGIN: f32 = 0.07;
+
 /// Engine and funnel configuration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -86,6 +91,11 @@ pub struct Config {
     pub proxy: Params,
     /// Thresholds on the automation score.
     pub threshold: Threshold,
+    /// How far above `low` a client may score once it has paid the probe and still be let in.
+    /// Evidence that a client looks human is small by design, so a clean client cannot get
+    /// under `low` itself; this margin is the room between "clean after the probe" and `low`.
+    /// Applies from [`Stage::Probe`] on; the passive stage uses `low` as is.
+    pub probe_margin: f32,
     /// Optional block line above `high`. Blocks only with strong evidence on its own.
     pub block: Option<f32>,
     /// Earliest stage from which a client may skip straight to a cheap gate.
@@ -102,6 +112,7 @@ impl Default for Config {
             modules: BTreeMap::new(),
             proxy: Params::default(),
             threshold: Threshold::Preset(Preset::Balanced),
+            probe_margin: DEFAULT_PROBE_MARGIN,
             block: None,
             min_stage_to_skip_to_gate: Stage::Probe,
             caps: Caps::default(),
@@ -115,6 +126,10 @@ pub enum ConfigError {
         "thresholds must satisfy 0 < low < 0.5 and low < high < 1 (got low={low}, high={high})"
     )]
     Threshold { low: f32, high: f32 },
+    #[error(
+        "probe margin must be finite and not negative, and `low + margin` must stay below `high` (got margin={margin}, low={low}, high={high})"
+    )]
+    ProbeMargin { margin: f32, low: f32, high: f32 },
     #[error("block line must be finite, at least `high` and at most 1 (got {0})")]
     Block(f32),
     #[error("proxy constants k and b0 must be finite and k must not be negative")]
@@ -132,6 +147,11 @@ impl Config {
         self.threshold.high()
     }
 
+    /// The pass line from [`Stage::Probe`] on: `low + probe_margin`.
+    pub fn probe_low(&self) -> f32 {
+        self.low() + self.probe_margin
+    }
+
     /// Mode for a module; modules not in the config are record-only.
     pub fn mode_of(&self, name: &str) -> Mode {
         self.modules.get(name).map_or(Mode::Record, |m| m.mode)
@@ -142,6 +162,13 @@ impl Config {
         // `low < 0.5` is what makes an unknown client (score 0.5) leave stage 1 for a probe.
         if !(low > 0.0 && low < 0.5 && high > low && high < 1.0) {
             return Err(ConfigError::Threshold { low, high });
+        }
+        if !(self.probe_margin.is_finite() && self.probe_margin >= 0.0 && self.probe_low() < high) {
+            return Err(ConfigError::ProbeMargin {
+                margin: self.probe_margin,
+                low,
+                high,
+            });
         }
         if let Some(b) = self.block
             && !(b.is_finite() && b >= high && b <= 1.0)
