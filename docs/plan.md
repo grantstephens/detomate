@@ -71,10 +71,17 @@ Native modules, each default `Record` until M5 data:
 6. `hidden_url_timing`
 Client: tiny loader (<5 KB) + WASM (pow + clock probes), widget + interstitial, signed pass note in hidden field / cookie, one-call verify.
 
-### M5 – Service, demo, record mode (service + client + record mode done, `client/e2e.mjs` smoke passes; demo site in record mode done (`demo/run.sh`); bot-suite harness and weights still to do)
+### M5 – Service, demo, record mode (service + client + record mode done, `client/e2e.mjs` smoke passes; demo site in record mode done (`demo/run.sh`); bot-suite harness done (`demo/harness`: 8 browser stacks + 9 HTTP bots, `node run.mjs`, `node report.mjs`); first findings recorded below, human baseline and weights still to do)
 - `detomate-service` forward-auth endpoint (allow / challenge / block) + CDN mode (trusted-proxy list + signed headers).
 - Demo site, record mode (dev-only dump of raw signals + label), bot suites harness (browsers benchmark, rebrowser detector, WSC stealth benchmark).
 - Output: default weights toward 1/100 humans to heavy, 1/10,000 to gate.
+
+### M5 findings from the first harness run (282 record lines, 17 scenarios x 6, loopback only)
+- Stock and stealth automation (playwright, puppeteer, +stealth, rebrowser, patchright) is indistinguishable from the machine's own browser on every current module: clocks consistent, hidden request script-initiated, hash rate fits. No module reads the `HeadlessChrome` UA (`ua.headless` exists but is unused).
+- `hash_rate_vs_device` desktop band is wrong: real hardware measured 0.7-1.4 MH/s in the WASM solver against a guessed 1.0 MH/s lower edge, so it fires "slower than claimed" on genuine runs (17-67% per stack). Recalibrate to ~2e5 lower edge.
+- The 5 ms unknown-RTT floor in `hidden_url_timing` fires on loopback image fetches (4-5 ms); harmless over a real network but worth a floor tied to measured RTT.
+- With all modules ON at default weights nothing reaches `high` under any preset; every bot lands in the probe band. The cost layer (PoW) is what bites, as the design says. Native solvers that pay the puzzle pass.
+- Needs real human traffic before any weight is trusted; the harness gives only the bot side.
 
 ### M6+ (deferred)
 Stage 3 heavy + throughput, hardware probes, UDP, FFI + Go wrapper, WASM custom modules, pluggable storage (Redis), pass-note head start.

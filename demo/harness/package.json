@@ -1,0 +1,19 @@
+{
+  "name": "detomate-bot-harness",
+  "private": true,
+  "type": "module",
+  "description": "Drives public automation stacks through the demo site in record mode to produce labelled bot data.",
+  "scripts": {
+    "run": "node run.mjs",
+    "report": "node report.mjs"
+  },
+  "dependencies": {
+    "patchright-core": "^1.66.0",
+    "playwright-core": "^1.66.0",
+    "playwright-extra": "^4.3.6",
+    "puppeteer-core": "^26.2.0",
+    "puppeteer-extra": "^3.3.6",
+    "puppeteer-extra-plugin-stealth": "^2.11.2",
+    "rebrowser-playwright-core": "^1.64.102"
+  }
+}

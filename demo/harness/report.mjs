@@ -1,0 +1,156 @@
+#!/usr/bin/env node
+// Summarise record-mode data (demo/record-data/*.jsonl) per ground-truth label, to calibrate default weights.
+//   node report.mjs [--dir ../record-data] [--since <iso>] [--label <prefix>] | --selftest
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+
+// Per-module defaults (weight, cap, first feed, silence factor); see docs/contracts/modules.md.
+// silence factor: decl.silence ignore=0, mild=0.5, strong=1.0.
+const MODULES = {
+  asn_geo_rdns: { w: 0.6, cap: 0.6, feed: 'proxy', silence: 0 },
+  tls_ua_coherence: { w: 0.4, cap: 0.5, feed: 'bot', silence: 0 },
+  resource_fetch_coherence: { w: 0.4, cap: 0.5, feed: 'bot', silence: 0 },
+  hash_rate_vs_device: { w: 0.6, cap: 0.6, feed: 'bot', silence: 0.5 },
+  clock_tz_consistency: { w: 0.5, cap: 0.5, feed: 'bot', silence: 0.5 },
+  hidden_url_timing: { w: 0.6, cap: 0.6, feed: 'bot', silence: 0.5 },
+};
+const PASSIVE = ['asn_geo_rdns', 'tls_ua_coherence'];
+const PRESETS = { relaxed: [0.45, 0.9], balanced: [0.4, 0.8], strict: [0.35, 0.7] };
+const K = 0.5, B0 = 0.5; // docs/contracts/scoring.md proxy context
+
+const sigma = (x) => 1 / (1 + Math.exp(-x));
+
+/** Log-odds contributions of one line's reasons under the module defaults (everything ON). */
+export function project(reasons) {
+  let lBot = 0, lProxy = 0;
+  for (const r of reasons ?? []) {
+    const d = MODULES[r.m];
+    if (!d) continue;
+    let c;
+    if (r.why === 'no answer') c = d.silence * Math.min(d.w, d.cap);
+    else {
+      const str = Math.min(1, Math.max(0, r.str ?? 0));
+      c = (r.dir === 'bot' ? 1 : -1) * Math.min(str * d.w, d.cap);
+    }
+    if ((r.feed ?? d.feed) === 'proxy') lProxy += c;
+    else lBot += c;
+  }
+  return sigma(lBot + K * Math.max(0, lProxy) * sigma(lBot - B0));
+}
+
+function selftest() {
+  const R = (m, dir, str, why = 'x', feed = MODULES[m].feed) => ({ m, dir, str, why, feed });
+  // bot-heavy: hash bot 0.6 + clock bot 0.5 + hidden silent 0.5*0.6 = L_bot 1.4; proxy 0.6 -> gate sigma(0.9)
+  // auto = sigma(1.4 + 0.5*0.6*sigma(0.9)) = sigma(1.613285) = 0.83386
+  const bot = project([R('hash_rate_vs_device', 'bot', 1), R('clock_tz_consistency', 'bot', 1),
+    R('hidden_url_timing', 'bot', 0, 'no answer'), R('asn_geo_rdns', 'bot', 1, 'x', 'proxy')]);
+  assert.ok(Math.abs(bot - 0.83386) < 1e-4, `bot-heavy auto ${bot}`);
+  // human-heavy: hash -0.5*0.6 + clock -0.5 + hidden -0.5*0.6 + resource -0.4 = L_bot -1.5; proxy 0 -> sigma(-1.5) = 0.18243
+  const human = project([R('hash_rate_vs_device', 'human', 0.5), R('clock_tz_consistency', 'human', 1),
+    R('hidden_url_timing', 'human', 0.5), R('resource_fetch_coherence', 'human', 1)]);
+  assert.ok(Math.abs(human - 0.18243) < 1e-4, `human-heavy auto ${human}`);
+  // analysed through the whole pipeline on in-memory lines
+  const lines = [{ stage: 'probe', label: 'a', scores: { reasons: [R('hash_rate_vs_device', 'bot', 1)] }, cli: {} }];
+  assert.ok(buildReport(lines).includes('| a |'));
+  console.log('selftest ok');
+}
+
+const args = process.argv.slice(2);
+const opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
+
+const pct = (a, b) => (b ? `${((100 * a) / b).toFixed(0)}%` : '-');
+function quantile(sorted, q) {
+  const p = (sorted.length - 1) * q, lo = Math.floor(p), hi = Math.ceil(p);
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (p - lo);
+}
+const num = (v) => (Number.isInteger(v) ? String(v) : Math.abs(v) >= 100 ? v.toFixed(0) : v.toPrecision(3));
+const table = (head, rows) => [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map((r) => `| ${r.join(' | ')} |`)].join('\n');
+const top = (m) => [...m].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '-';
+
+export function buildReport(lines) {
+  const by = new Map();
+  for (const l of lines) {
+    const k = l.label ?? 'unlabelled';
+    if (!by.has(k)) by.set(k, []);
+    by.get(k).push(l);
+  }
+  const labels = [...by.keys()].sort();
+  const out = [];
+
+  out.push('## 1. Volume (probe line = a load that answered; passive-only = never answered)', '');
+  out.push(table(['label', 'probe', 'passive'], labels.map((k) => [k, by.get(k).filter((l) => l.stage === 'probe').length, by.get(k).filter((l) => l.stage === 'passive').length])));
+
+  const mods = new Set(Object.keys(MODULES));
+  for (const l of lines) for (const r of l.scores?.reasons ?? []) mods.add(r.m);
+  out.push('', '## 2. Module findings (share of lines: bot / human / nothing; top why). Passive modules use all lines, others probe lines.', '');
+  const rows2 = [];
+  for (const k of labels) {
+    for (const m of mods) {
+      const sel = by.get(k).filter((l) => PASSIVE.includes(m) || l.stage === 'probe');
+      if (!sel.length) continue;
+      const c = { bot: 0, human: 0, none: 0 }, why = { bot: new Map(), human: new Map(), none: new Map() };
+      for (const l of sel) {
+        const rs = (l.scores?.reasons ?? []).filter((r) => r.m === m);
+        const kind = rs.find((r) => r.why !== 'no answer' && r.dir === 'bot') ? 'bot' : rs.find((r) => r.why !== 'no answer' && r.dir === 'human') ? 'human' : 'none';
+        c[kind]++;
+        const w = kind === 'none' ? (rs[0]?.why ?? '(absent)') : rs.find((r) => r.dir === kind && r.why !== 'no answer').why;
+        why[kind].set(w, (why[kind].get(w) ?? 0) + 1);
+      }
+      const n = sel.length;
+      rows2.push([k, m, n, pct(c.bot, n), pct(c.human, n), pct(c.none, n), c.bot ? top(why.bot) : '-', c.human ? top(why.human) : '-', c.none ? top(why.none) : '-']);
+    }
+  }
+  out.push(table(['label', 'module', 'n', 'bot', 'human', 'nothing', 'top bot why', 'top human why', 'top nothing why'], rows2));
+
+  out.push('', '## 3. Raw measurements (probe lines): median [p10 .. p90] (n)', '');
+  const M = [
+    ['hps', (l) => l.cli?.hash_rate_vs_device?.hps],
+    ['clock res', (l) => l.cli?.clock_tz_consistency?.res],
+    ['srv_dt_ms', (l) => l.cli?.clock_tz_consistency?.srv_dt_ms],
+    ['hidden dt', (l) => (l.scores?.reasons ?? []).find((r) => r.m === 'hidden_url_timing')?.val?.dt],
+    ['html_age_ms', (l) => l.cli?.resource_fetch_coherence?.html_age_ms],
+  ];
+  out.push(table(['label', ...M.map((x) => x[0])], labels.map((k) => [k, ...M.map(([, f]) => {
+    const v = by.get(k).filter((l) => l.stage === 'probe').map(f).filter((x) => typeof x === 'number' && isFinite(x)).sort((a, b) => a - b);
+    return v.length ? `${num(quantile(v, 0.5))} [${num(quantile(v, 0.1))} .. ${num(quantile(v, 0.9))}] (${v.length})` : '-';
+  })])));
+
+  out.push('', '## 4. Projected funnel, all modules ON at default weights: share auto < low / low..high / >= high', '',
+    'Each line is projected independently (passive and probe lines of one load are not merged).', '');
+  const rows4 = [];
+  for (const k of labels) {
+    for (const stage of ['probe', 'passive']) {
+      const sel = by.get(k).filter((l) => l.stage === stage);
+      if (!sel.length) continue;
+      const autos = sel.map((l) => project(l.scores?.reasons));
+      rows4.push([k, stage, sel.length, ...Object.values(PRESETS).map(([lo, hi]) => {
+        const a = autos.filter((x) => x < lo).length, h = autos.filter((x) => x >= hi).length;
+        return `${pct(a, sel.length)} / ${pct(sel.length - a - h, sel.length)} / ${pct(h, sel.length)}`;
+      })]);
+    }
+  }
+  out.push(table(['label', 'stage', 'n', ...Object.entries(PRESETS).map(([n, [lo, hi]]) => `${n} ${lo}/${hi}`)], rows4));
+  out.push('', 'Targets: ~1% of real humans at or above `high` (heavy stage) and ~0.01% at the top gate; only labelled-human traffic can be judged against them.');
+  return out.join('\n');
+}
+
+if (args.includes('--selftest')) { selftest(); process.exit(0); }
+
+const dir = resolve(opt('--dir') ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'record-data'));
+const since = opt('--since') ? Date.parse(opt('--since')) : -Infinity;
+const prefix = opt('--label');
+if (Number.isNaN(since)) { console.error('bad --since'); process.exit(2); }
+const lines = [];
+for (const f of readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort()) {
+  for (const s of readFileSync(join(dir, f), 'utf8').split('\n')) {
+    if (!s.trim()) continue;
+    let l;
+    try { l = JSON.parse(s); } catch { continue; }
+    if (l.ts < since) continue;
+    if (prefix && !(l.label ?? '').startsWith(prefix)) continue;
+    lines.push(l);
+  }
+}
+console.log(buildReport(lines));
