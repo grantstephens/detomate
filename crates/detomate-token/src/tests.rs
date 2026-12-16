@@ -17,7 +17,17 @@ fn issue(s: &TokenService) -> String {
 }
 
 fn solve(s: &TokenService, token: &str, sig: [u8; 32]) -> Vec<u64> {
-    detomate_pow::solve(&s.open_challenge(token, NOW_MS).unwrap().puzzle, sig)
+    match s.open_challenge(token, NOW_MS).unwrap().work {
+        Work::Hashcash(p) => detomate_pow::solve(&p, sig),
+        Work::Heavy(p) => detomate_pow::solve_heavy(&p, sig),
+    }
+}
+
+const ZERO: [u8; 32] = [0; 32];
+
+fn issue_heavy(s: &TokenService, bits: u8, count: u8) -> String {
+    s.issue_heavy_challenge(bits, count, 10, Some(b"ctx"), NOW_MS)
+        .unwrap()
 }
 
 fn parts(token: &str) -> (Vec<u8>, Vec<u8>) {
@@ -40,11 +50,12 @@ fn join(payload: &[u8], mac: &[u8]) -> String {
 fn challenge_roundtrip_carries_every_field() {
     let (s, _) = svc();
     let t = s
-        .issue_challenge(Stage::Heavy, 10, 5, Some(&[1, 2, 3]), NOW_MS)
+        .issue_challenge(Stage::Probe, 10, 5, Some(&[1, 2, 3]), NOW_MS)
         .unwrap();
     let c = s.open_challenge(&t, NOW_MS + 10_000).unwrap();
-    assert_eq!(c.stage, Stage::Heavy);
-    assert_eq!((c.puzzle.bits(), c.puzzle.count()), (10, 5));
+    assert_eq!(c.stage, Stage::Probe);
+    assert!(matches!(c.work, Work::Hashcash(_)));
+    assert_eq!((c.work.bits(), c.work.count()), (10, 5));
     assert_eq!((c.iat_ms, c.exp), (NOW_MS, NOW + CHALLENGE_TTL_SECS));
     assert_eq!(c.ctx.as_deref(), Some(&[1, 2, 3][..]));
 }
@@ -54,7 +65,7 @@ fn challenges_get_distinct_prefixes() {
     let (s, _) = svc();
     let a = s.open_challenge(&issue(&s), NOW_MS).unwrap();
     let b = s.open_challenge(&issue(&s), NOW_MS).unwrap();
-    assert_ne!(a.puzzle.prefix(), b.puzzle.prefix());
+    assert_ne!(a.work.prefix(), b.work.prefix());
 }
 
 #[test]
@@ -210,6 +221,7 @@ fn typ_is_checked_even_with_a_valid_signature() {
         iat_ms: NOW_MS,
         exp: NOW + 10,
         ctx: None,
+        mem: None,
     };
     let t = seal(&s.key(DOMAIN_CHALLENGE).unwrap(), &wire).unwrap();
     assert_eq!(s.open_challenge(&t, NOW_MS), Err(TokenError::WrongType));
@@ -238,6 +250,7 @@ fn old_payload_version_rejected_even_when_signed() {
         iat_ms: NOW_MS,
         exp: NOW + 10,
         ctx: None,
+        mem: None,
     };
     let t = seal(&s.key(DOMAIN_CHALLENGE).unwrap(), &wire).unwrap();
     assert_eq!(
@@ -308,6 +321,7 @@ fn redeem_reports_the_challenge_and_replay_is_refused() {
             stage: Stage::Probe,
             bits: 8,
             count: 4,
+            work: Work::Hashcash(Puzzle::new(*r.work.prefix(), 8, 4).unwrap()),
             iat_ms: NOW_MS,
             exp: NOW + CHALLENGE_TTL_SECS,
             ctx: Some(b"ctx".to_vec())
@@ -322,7 +336,7 @@ fn redeem_reports_the_challenge_and_replay_is_refused() {
     // A different valid answer to the same challenge is still a replay.
     let mut other = n.clone();
     *other.last_mut().unwrap() = detomate_pow::solve(
-        &Puzzle::new(*s.open_challenge(&t, NOW_MS).unwrap().puzzle.prefix(), 8, 5).unwrap(),
+        &Puzzle::new(*s.open_challenge(&t, NOW_MS).unwrap().work.prefix(), 8, 5).unwrap(),
         SIG,
     )[4];
     assert!(other != n);
@@ -330,6 +344,270 @@ fn redeem_reports_the_challenge_and_replay_is_refused() {
         s.redeem(&t, SIG, &other, NOW_MS + 3000),
         Err(TokenError::Replayed)
     );
+}
+
+#[test]
+fn heavy_challenge_roundtrip_and_redeem() {
+    let (s, _) = svc();
+    let t = issue_heavy(&s, 2, 3);
+    let c = s.open_challenge(&t, NOW_MS + 1000).unwrap();
+    assert_eq!(c.stage, Stage::Heavy);
+    let Work::Heavy(p) = c.work else {
+        panic!("not heavy: {:?}", c.work)
+    };
+    assert_eq!((p.bits(), p.count(), p.mem_log2()), (2, 3, 10));
+    assert_eq!((c.iat_ms, c.exp), (NOW_MS, NOW + CHALLENGE_TTL_SECS));
+    assert_eq!(c.ctx.as_deref(), Some(&b"ctx"[..]));
+    let n = solve(&s, &t, ZERO);
+    let r = s.redeem(&t, ZERO, &n, NOW_MS + 4000).unwrap();
+    assert_eq!(r.stage, Stage::Heavy);
+    assert_eq!((r.bits, r.count, r.work), (2, 3, c.work));
+    assert_eq!(r.work.hashes(&n), detomate_pow::heavy_hashes(&p, &n));
+    assert_eq!(
+        s.redeem(&t, ZERO, &n, NOW_MS + 5000),
+        Err(TokenError::Replayed)
+    );
+}
+
+#[test]
+fn heavy_issue_enforces_pow_limits() {
+    let (s, _) = svc();
+    let issue = |bits, count, mem| s.issue_heavy_challenge(bits, count, mem, None, NOW_MS);
+    assert!(issue(12, 8, 20).is_ok());
+    assert_eq!(
+        issue(13, 4, 16),
+        Err(TokenError::Pow(PowError::HeavyBitsTooHigh(13)))
+    );
+    assert_eq!(
+        issue(2, 0, 16),
+        Err(TokenError::Pow(PowError::HeavyCountOutOfRange(0)))
+    );
+    assert_eq!(
+        issue(2, 4, 9),
+        Err(TokenError::Pow(PowError::MemOutOfRange(9)))
+    );
+    assert_eq!(
+        s.issue_heavy_challenge(2, 4, 16, Some(&[0; 33]), NOW_MS),
+        Err(TokenError::Invalid("ctx"))
+    );
+}
+
+#[test]
+fn stage_and_work_must_agree_on_issue_and_open() {
+    let (s, _) = svc();
+    // Issue: a hash-cash challenge cannot claim the heavy stage.
+    assert_eq!(
+        s.issue_challenge(Stage::Heavy, 8, 4, None, NOW_MS),
+        Err(TokenError::Invalid("stage"))
+    );
+    // Open: forge correctly signed tokens with the two mismatches.
+    let key = s.key(DOMAIN_CHALLENGE).unwrap();
+    let wire = |stage, mem| ChallengeWire {
+        typ: TYP_CHALLENGE.into(),
+        v: PROTO_VERSION,
+        stage,
+        prefix: [5; 16],
+        bits: 2,
+        count: 2,
+        iat_ms: NOW_MS,
+        exp: NOW + CHALLENGE_TTL_SECS,
+        ctx: None,
+        mem,
+    };
+    for (stage, mem) in [
+        (Stage::Heavy, None),
+        (Stage::Probe, Some(10)),
+        (Stage::Passive, Some(10)),
+    ] {
+        let t = seal(&key, &wire(stage, mem)).unwrap();
+        assert_eq!(
+            s.open_challenge(&t, NOW_MS),
+            Err(TokenError::Invalid("stage")),
+            "{stage:?} mem {mem:?}"
+        );
+        assert_eq!(
+            s.redeem(&t, ZERO, &[0, 1], NOW_MS),
+            Err(TokenError::Invalid("stage"))
+        );
+    }
+    // The matching combinations open.
+    for (stage, mem) in [(Stage::Probe, None), (Stage::Heavy, Some(10))] {
+        let t = seal(&key, &wire(stage, mem)).unwrap();
+        assert!(s.open_challenge(&t, NOW_MS).is_ok());
+    }
+    // A forged out-of-range mem is a pow error, not a panic or an allocation.
+    let t = seal(&key, &wire(Stage::Heavy, Some(30))).unwrap();
+    assert_eq!(
+        s.open_challenge(&t, NOW_MS),
+        Err(TokenError::Pow(PowError::MemOutOfRange(30)))
+    );
+}
+
+/// The payload of a stage-2 challenge as it was before heavy existed.
+#[derive(Serialize)]
+struct LegacyChallengeWire {
+    typ: String,
+    v: u8,
+    stage: Stage,
+    prefix: [u8; 16],
+    bits: u8,
+    count: u8,
+    iat_ms: u64,
+    exp: u64,
+    ctx: Option<Vec<u8>>,
+}
+
+#[test]
+fn stage2_wire_bytes_are_unchanged_and_old_tokens_open() {
+    let (s, _) = svc();
+    let key = s.key(DOMAIN_CHALLENGE).unwrap();
+    let legacy = LegacyChallengeWire {
+        typ: TYP_CHALLENGE.into(),
+        v: PROTO_VERSION,
+        stage: Stage::Probe,
+        prefix: [7; 16],
+        bits: 6,
+        count: 3,
+        iat_ms: NOW_MS,
+        exp: NOW + CHALLENGE_TTL_SECS,
+        ctx: Some(b"ctx".to_vec()),
+    };
+    // An old-format token (no `mem` key) opens as hash-cash and is redeemable.
+    let old = seal(&key, &legacy).unwrap();
+    let c = s.open_challenge(&old, NOW_MS).unwrap();
+    assert_eq!(c.stage, Stage::Probe);
+    assert_eq!(c.work, Work::Hashcash(Puzzle::new([7; 16], 6, 3).unwrap()));
+    let n = solve(&s, &old, SIG);
+    assert_eq!(s.redeem(&old, SIG, &n, NOW_MS).unwrap().work, c.work);
+    // The current encoder writes the very same bytes for a stage-2 challenge, with and
+    // without ctx, and the word `mem` appears nowhere.
+    for ctx in [Some(b"ctx".to_vec()), None] {
+        let current = ChallengeWire {
+            typ: TYP_CHALLENGE.into(),
+            v: PROTO_VERSION,
+            stage: Stage::Probe,
+            prefix: [7; 16],
+            bits: 6,
+            count: 3,
+            iat_ms: NOW_MS,
+            exp: NOW + CHALLENGE_TTL_SECS,
+            ctx: ctx.clone(),
+            mem: None,
+        };
+        let old = LegacyChallengeWire {
+            ctx,
+            ..LegacyChallengeWire {
+                typ: TYP_CHALLENGE.into(),
+                v: PROTO_VERSION,
+                stage: Stage::Probe,
+                prefix: [7; 16],
+                bits: 6,
+                count: 3,
+                iat_ms: NOW_MS,
+                exp: NOW + CHALLENGE_TTL_SECS,
+                ctx: None,
+            }
+        };
+        let bytes = encode(&current).unwrap();
+        assert_eq!(bytes, encode(&old).unwrap());
+        assert!(!bytes.windows(3).any(|w| w == b"mem"));
+    }
+    // And a freshly issued stage-2 token has no `mem` key; a heavy one does.
+    let (payload, _) = parts(&issue(&s));
+    assert!(!payload.windows(3).any(|w| w == b"mem"));
+    let (payload, _) = parts(&issue_heavy(&s, 1, 1));
+    assert!(payload.windows(3).any(|w| w == b"mem"));
+}
+
+#[test]
+fn heavy_and_stage2_tokens_do_not_redeem_as_each_other() {
+    let (s, st) = svc();
+    // Flipping `mem` in a signed payload breaks the signature, both ways.
+    let t = issue(&s);
+    let (payload, mac) = parts(&t);
+    let mut w: ChallengeWire = decode(&payload, 1024).unwrap();
+    w.mem = Some(10);
+    assert_eq!(
+        s.open_challenge(&join(&encode(&w).unwrap(), &mac), NOW_MS),
+        Err(TokenError::BadSignature)
+    );
+    let h = issue_heavy(&s, 1, 1);
+    let (payload, mac) = parts(&h);
+    let mut w: ChallengeWire = decode(&payload, 1024).unwrap();
+    w.mem = None;
+    assert_eq!(
+        s.open_challenge(&join(&encode(&w).unwrap(), &mac), NOW_MS),
+        Err(TokenError::BadSignature)
+    );
+
+    // Heavy token (12 bits) given a nonce that is a perfectly good 0-bit hash-cash answer.
+    let heavy = s.issue_heavy_challenge(12, 1, 10, None, NOW_MS).unwrap();
+    let Work::Heavy(hp) = s.open_challenge(&heavy, NOW_MS).unwrap().work else {
+        unreachable!()
+    };
+    let weak = (0..)
+        .find(|&k| detomate_pow::verify_heavy(&hp, ZERO, &[k]).is_err())
+        .unwrap();
+    let easy = s.issue_challenge(Stage::Probe, 0, 1, None, NOW_MS).unwrap();
+    assert!(matches!(
+        s.redeem(&heavy, ZERO, &[weak], NOW_MS),
+        Err(TokenError::Pow(PowError::TooFewBits(0)))
+    ));
+    assert_eq!(st.len(), 0);
+    assert!(s.redeem(&easy, ZERO, &[weak], NOW_MS).is_ok());
+
+    // And the other way: a stage-2 token (12 bits) given a nonce that is a good 0-bit
+    // heavy answer.
+    let hard = s
+        .issue_challenge(Stage::Probe, 12, 1, None, NOW_MS)
+        .unwrap();
+    let Work::Hashcash(cp) = s.open_challenge(&hard, NOW_MS).unwrap().work else {
+        unreachable!()
+    };
+    let weak = (0..)
+        .find(|&k| detomate_pow::verify(&cp, ZERO, &[k]).is_err())
+        .unwrap();
+    let easy = s.issue_heavy_challenge(0, 1, 10, None, NOW_MS).unwrap();
+    assert!(matches!(
+        s.redeem(&hard, ZERO, &[weak], NOW_MS),
+        Err(TokenError::Pow(PowError::TooFewBits(0)))
+    ));
+    assert!(s.redeem(&easy, ZERO, &[weak], NOW_MS).is_ok());
+}
+
+#[test]
+fn heavy_replay_is_refused_and_a_wrong_answer_burns_nothing() {
+    let (s, st) = svc();
+    let t = issue_heavy(&s, 3, 2);
+    let n = solve(&s, &t, ZERO);
+    // Wrong binding (heavy answers are bound to the zero signals hash), wrong count and
+    // a non-solution all leave the challenge redeemable and store nothing.
+    let mut other = ZERO;
+    other[0] = 1;
+    assert!(matches!(
+        s.redeem(&t, other, &n, NOW_MS),
+        Err(TokenError::Pow(_))
+    ));
+    assert!(matches!(
+        s.redeem(&t, ZERO, &n[..1], NOW_MS),
+        Err(TokenError::Pow(PowError::WrongCount { .. }))
+    ));
+    let Work::Heavy(hp) = s.open_challenge(&t, NOW_MS).unwrap().work else {
+        unreachable!()
+    };
+    let one = HeavyPuzzle::new(*hp.prefix(), 3, 1, 10).unwrap();
+    let weak = (n[0] + 1..)
+        .find(|&k| detomate_pow::verify_heavy(&one, ZERO, &[k]).is_err())
+        .unwrap();
+    assert_eq!(
+        s.redeem(&t, ZERO, &[n[0], weak], NOW_MS),
+        Err(TokenError::Pow(PowError::TooFewBits(1)))
+    );
+    assert_eq!(st.len(), 0, "failures must store nothing");
+    assert!(s.redeem(&t, ZERO, &n, NOW_MS).is_ok());
+    assert_eq!(st.len(), 1);
+    assert_eq!(s.redeem(&t, ZERO, &n, NOW_MS), Err(TokenError::Replayed));
+    assert_eq!(st.len(), 1);
 }
 
 #[test]

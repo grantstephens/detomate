@@ -14,7 +14,7 @@ use detomate_core::{
     StageMix, Trust, startup_report,
 };
 use detomate_modules::ua;
-use detomate_pow::DifficultyRange;
+use detomate_pow::{DifficultyRange, HeavyRange};
 use detomate_proto::{Scores, Signals, Stage, Value};
 use detomate_token::{CHALLENGE_TTL_SECS, MAX_TOKEN_LEN, TokenError, TokenService};
 use http::{HeaderMap, header};
@@ -26,7 +26,7 @@ use crate::asn::{AsnDb, IpToAsnTsv, LayeredDb, NullAsnDb};
 use crate::asn_types::AsnTypes;
 use crate::config::{Config, ConfigError};
 use crate::geo::GeoDb;
-use crate::observe::LoadStore;
+use crate::observe::{HeavyAttach, LoadStore};
 use crate::prefixes::PrefixSet;
 use crate::record::Recorder;
 use crate::signals::{self, EdgeConfig, RequestMeta};
@@ -49,9 +49,11 @@ pub const COOKIE_NAME: &str = "detomate_pass";
 /// Lifetime of the pass note handed to a gate.
 pub const GATE_TOKEN_TTL_SECS: u64 = 300;
 /// Keys only the server may put into a module payload.
-const RESERVED_KEYS: [&str; 3] = ["hps", "srv_dt_ms", "html_age_ms"];
+const RESERVED_KEYS: [&str; 5] = ["hps", "srv_dt_ms", "html_age_ms", "probe_hps", "heavy_hps"];
 /// Largest accepted `nonces` array (the puzzle never asks for more).
 const MAX_NONCES: usize = detomate_pow::MAX_COUNT as usize;
+/// The same for a heavy answer.
+const MAX_HEAVY_NONCES: usize = detomate_pow::HEAVY_MAX_COUNT as usize;
 /// Nonces are JSON integers a browser can count to.
 const MAX_NONCE: u64 = 1 << 53;
 const MAX_RETURN_LEN: usize = 2048;
@@ -157,6 +159,7 @@ pub enum NextKind {
         trust: &'static str,
     },
     Probe(ProbeInfo),
+    Heavy(HeavyInfo),
     Gate {
         url: String,
     },
@@ -180,6 +183,19 @@ pub struct ProbeInfo {
     pub ttl_s: u64,
     pub h: String,
     pub hi: String,
+    pub api: String,
+}
+
+/// A heavy challenge ready to hand to a client.
+#[derive(Debug, Serialize)]
+pub struct HeavyInfo {
+    pub load: String,
+    pub chal: String,
+    pub prefix: String,
+    pub bits: u8,
+    pub count: u8,
+    pub mem: u8,
+    pub ttl_s: u64,
     pub api: String,
 }
 
@@ -242,6 +258,14 @@ struct AnswerBody {
 enum AnswerMode {
     Widget,
     Interstitial,
+}
+
+#[derive(Deserialize)]
+struct HeavyBody {
+    mode: AnswerMode,
+    load: String,
+    chal: String,
+    nonces: Vec<u64>,
 }
 
 /// Everything a request needs, built once at startup.
@@ -457,7 +481,7 @@ impl Flow {
             let spent = self
                 .tokens
                 .open_challenge(&req.chal, now_ms)
-                .is_ok_and(|ch| bound_to(&ch.ctx, &req.load));
+                .is_ok_and(|ch| ch.stage == Stage::Probe && bound_to(&ch.ctx, &req.load));
             return Err(if spent {
                 ApiError::Replayed
             } else {
@@ -468,7 +492,7 @@ impl Flow {
             .tokens
             .open_challenge(&req.chal, now_ms)
             .map_err(token_err)?;
-        if !bound_to(&ch.ctx, &req.load) {
+        if ch.stage != Stage::Probe || !bound_to(&ch.ctx, &req.load) {
             return Err(ApiError::BadRequest);
         }
         let s0 = B64.decode(&req.s0).map_err(|_| ApiError::BadRequest)?;
@@ -497,7 +521,8 @@ impl Flow {
             // No hit, or it overtook the answer (arrived during the grace): fall back.
             None => (elapsed, f64::from(sig.tcp_rtt_us.unwrap_or(0)) / 1000.0),
         };
-        if let Some(hps) = detomate_pow::hash_rate(&ch.puzzle, solve_ms as f64, rtt_ms) {
+        let hps = detomate_pow::hash_rate(&ch.work, solve_ms as f64, rtt_ms);
+        if let Some(hps) = hps {
             payload
                 .entry("hash_rate_vs_device".into())
                 .or_default()
@@ -515,9 +540,94 @@ impl Flow {
                 json!(now_ms.saturating_sub(obs.created_ms)),
             );
 
+        // A client that has to pay more needs what the heavy answer will be scored on.
+        let kept = self.config.heavy.enabled.then(|| payload.clone());
         let cli = to_cli(payload);
         let (scores, decision) =
             self.evaluate(Stage::Probe, now_ms, &sig, &cli, true, self.label(headers));
+        if let (Decision::Heavy, Some(payload), Some(probe_hps)) = (decision, kept, hps) {
+            let info = self.issue_heavy(&req.load, sig, payload, probe_hps, now_ms)?;
+            return Ok(Answered {
+                next: Next::new(NextKind::Heavy(info)),
+                cookie_note: None,
+            });
+        }
+        self.loads.remove(&req.load);
+        let (kind, note) = match self.resolve(decision, &scores, &sig, true, now_ms)? {
+            Verdict::Pass(trust) => {
+                let (kind, note) = self.pass_kind(&scores, &sig, trust, now_ms)?;
+                (kind, Some(note))
+            }
+            Verdict::Redirect(url) => (NextKind::Gate { url }, None),
+            Verdict::Probe | Verdict::Refuse => (NextKind::Refuse, None),
+        };
+        Ok(Answered {
+            next: Next::new(kind),
+            cookie_note: note.filter(|_| req.mode == AnswerMode::Interstitial),
+        })
+    }
+
+    /// Redeem a solved heavy challenge, score the heavy-stage evidence and decide for good.
+    pub fn heavy(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        now_ms: u64,
+    ) -> Result<Answered, ApiError> {
+        let req: HeavyBody = parse_body(body)?;
+        if req.nonces.len() > MAX_HEAVY_NONCES
+            || req.nonces.iter().any(|&n| n >= MAX_NONCE)
+            || req.chal.len() > MAX_TOKEN_LEN
+        {
+            return Err(ApiError::BadRequest);
+        }
+        let attach = self
+            .loads
+            .get(&req.load, now_ms)
+            .and_then(|obs| obs.heavy)
+            .ok_or_else(|| {
+                // A gone load whose heavy challenge is still valid and bound to it was spent by an
+                // earlier answer.
+                let spent = self
+                    .tokens
+                    .open_challenge(&req.chal, now_ms)
+                    .is_ok_and(|ch| ch.stage == Stage::Heavy && bound_to(&ch.ctx, &req.load));
+                if spent {
+                    ApiError::Replayed
+                } else {
+                    ApiError::UnknownLoad
+                }
+            })?;
+        let ch = self
+            .tokens
+            .open_challenge(&req.chal, now_ms)
+            .map_err(token_err)?;
+        if ch.stage != Stage::Heavy || !bound_to(&ch.ctx, &req.load) {
+            return Err(ApiError::BadRequest);
+        }
+        let redeemed = self
+            .tokens
+            .redeem(&req.chal, [0; 32], &req.nonces, now_ms)
+            .map_err(token_err)?;
+
+        let sig = attach.sig.clone();
+        let mut payload = attach.payload.clone();
+        let rtt_ms = f64::from(sig.tcp_rtt_us.unwrap_or(0)) / 1000.0;
+        let compute_ms = redeemed.elapsed_ms(now_ms) as f64 - rtt_ms;
+        let heavy_hps = redeemed
+            .work
+            .hashes(&req.nonces)
+            .map(|h| h / (compute_ms / 1000.0))
+            .filter(|r| compute_ms > 0.0 && r.is_finite());
+        let slot = payload.entry("heavy_rate_vs_probe".into()).or_default();
+        slot.insert("probe_hps".into(), json!(attach.probe_hps));
+        if let Some(r) = heavy_hps {
+            slot.insert("heavy_hps".into(), json!(r));
+        }
+
+        let cli = to_cli(payload);
+        let (scores, decision) =
+            self.evaluate(Stage::Heavy, now_ms, &sig, &cli, true, self.label(headers));
         self.loads.remove(&req.load);
         let (kind, note) = match self.resolve(decision, &scores, &sig, true, now_ms)? {
             Verdict::Pass(trust) => {
@@ -647,7 +757,8 @@ impl Flow {
         (out.scores, decision)
     }
 
-    /// Turn a funnel decision into something to act on. Heavy is not built: it goes to the
+    /// Turn a funnel decision into something to act on. A `Heavy` decision that reaches this
+    /// point has no heavy stage to run (disabled, or no hash rate was measured): it goes to the
     /// cheapest gate.
     fn resolve(
         &self,
@@ -663,7 +774,7 @@ impl Flow {
             Decision::Block => return Ok(Verdict::Refuse),
             Decision::Gate(i) => i,
             Decision::Heavy => {
-                tracing::info!("heavy stage not built; using the cheapest gate");
+                tracing::info!("no heavy stage to run; using the cheapest gate");
                 self.mix.record(Exit::Gated);
                 (0..)
                     .map_while(|i| self.gates.get(i).map(|g| (g.cost(), i)))
@@ -711,7 +822,7 @@ impl Flow {
         };
         let p = self.prefix();
         Ok(ProbeInfo {
-            prefix: B64.encode(open.puzzle.prefix()),
+            prefix: B64.encode(open.work.prefix()),
             bits,
             count,
             ttl_s: CHALLENGE_TTL_SECS,
@@ -720,6 +831,61 @@ impl Flow {
             api: format!("{p}/api/answer"),
             load,
             chal,
+        })
+    }
+
+    /// A heavy challenge bound to `load`, which stays in the store with what its answer needs.
+    fn issue_heavy(
+        &self,
+        load: &str,
+        mut sig: Signals,
+        payload: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+        probe_hps: f64,
+        now_ms: u64,
+    ) -> Result<HeavyInfo, ApiError> {
+        let h = &self.config.heavy;
+        let bits = detomate_pow::heavy_difficulty(
+            probe_hps,
+            h.target_ms,
+            h.mem_log2,
+            h.count,
+            HeavyRange {
+                min_bits: h.min_bits,
+                max_bits: h.max_bits,
+            },
+        );
+        let ctx: [u8; 32] = Sha256::digest(load.as_bytes()).into();
+        let issued = self
+            .tokens
+            .issue_heavy_challenge(bits, h.count, h.mem_log2, Some(&ctx), now_ms)
+            .and_then(|chal| Ok((self.tokens.open_challenge(&chal, now_ms)?, chal)));
+        let (open, chal) = match issued {
+            Ok(x) => x,
+            Err(e) => {
+                self.loads.remove(load);
+                return Err(token_err(e));
+            }
+        };
+        // The address is not needed to score the heavy answer; do not keep it.
+        sig.ip = None;
+        let attach = HeavyAttach {
+            sig,
+            payload,
+            probe_hps,
+            issued_ms: now_ms,
+        };
+        if !self.loads.attach_heavy(load, attach, now_ms) {
+            return Err(ApiError::UnknownLoad);
+        }
+        Ok(HeavyInfo {
+            load: load.to_owned(),
+            chal,
+            prefix: B64.encode(open.work.prefix()),
+            bits,
+            count: h.count,
+            mem: h.mem_log2,
+            ttl_s: CHALLENGE_TTL_SECS,
+            api: format!("{}/api/heavy", self.prefix()),
         })
     }
 
@@ -1096,6 +1262,10 @@ mod tests {
             r#"{"m":{"x":[{"y":{"html_age_ms":1}}]}}"#
         )));
         assert!(has_reserved(&obj(r#"{"srv_dt_ms":1}"#)));
+        assert!(has_reserved(&obj(r#"{"m":{"probe_hps":1}}"#)));
+        assert!(has_reserved(&obj(
+            r#"{"heavy_rate_vs_probe":{"heavy_hps":1}}"#
+        )));
         assert!(!has_reserved(&obj(r#"{"m":{"ts1":1,"p1":2.5,"s":"hps"}}"#)));
     }
 

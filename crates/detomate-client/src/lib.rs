@@ -4,7 +4,7 @@
 //! [`sha256`] hashes the pre-solve signals (`s0`) that the puzzle is bound to. Both
 //! accept hostile input: invalid arguments give an empty result, never a panic.
 
-use detomate_pow::{Puzzle, solve as pow_solve};
+use detomate_pow::{HeavyPuzzle, Puzzle, solve as pow_solve, solve_heavy as pow_solve_heavy};
 use sha2::{Digest, Sha256};
 use wasm_bindgen::prelude::*;
 
@@ -23,6 +23,27 @@ pub fn solve(prefix: &[u8], bits: u8, count: u8, signals_hash: &[u8]) -> Vec<f64
     };
     match Puzzle::new(prefix, bits, count) {
         Ok(puzzle) => pow_solve(&puzzle, hash)
+            .into_iter()
+            .map(|n| n as f64)
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Solve the heavy (`sha256-romix`) puzzle `(prefix, bits, count, mem_log2)`; the
+/// signals hash is all zero at that stage.
+///
+/// Returns the nonces like [`solve`]. `prefix` must be 16 bytes and the rest within
+/// the limits of [`HeavyPuzzle::new`]; anything else returns an empty array. Needs
+/// `32 << mem_log2` bytes; if the allocation fails the wasm module traps and the
+/// worker reports the error to the loader.
+#[wasm_bindgen]
+pub fn solve_heavy(prefix: &[u8], bits: u8, count: u8, mem_log2: u8) -> Vec<f64> {
+    let Ok(prefix) = <[u8; 16]>::try_from(prefix) else {
+        return Vec::new();
+    };
+    match HeavyPuzzle::new(prefix, bits, count, mem_log2) {
+        Ok(puzzle) => pow_solve_heavy(&puzzle, [0; 32])
             .into_iter()
             .map(|n| n as f64)
             .collect(),
@@ -77,6 +98,24 @@ mod tests {
         assert!(solve(&PREFIX, 8, 0, &hash).is_empty());
         assert!(solve(&PREFIX, 8, 33, &hash).is_empty());
         assert!(solve(&[], 8, 4, &[]).is_empty());
+    }
+
+    #[test]
+    fn heavy_solution_verifies_against_pow() {
+        let out = solve_heavy(&PREFIX, 3, 4, 10);
+        assert_eq!(out.len(), 4);
+        let puzzle = HeavyPuzzle::new(PREFIX, 3, 4, 10).unwrap();
+        detomate_pow::verify_heavy(&puzzle, [0; 32], &nonces_as_u64(&out)).unwrap();
+    }
+
+    #[test]
+    fn heavy_invalid_arguments_give_empty_array() {
+        assert!(solve_heavy(&PREFIX[..15], 3, 4, 10).is_empty());
+        assert!(solve_heavy(&PREFIX, 13, 4, 10).is_empty());
+        assert!(solve_heavy(&PREFIX, 3, 0, 10).is_empty());
+        assert!(solve_heavy(&PREFIX, 3, 9, 10).is_empty());
+        assert!(solve_heavy(&PREFIX, 3, 4, 9).is_empty());
+        assert!(solve_heavy(&PREFIX, 3, 4, 21).is_empty());
     }
 
     #[test]

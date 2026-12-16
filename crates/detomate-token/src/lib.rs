@@ -22,7 +22,7 @@ mod tests;
 use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use detomate_pow::{PowError, Puzzle};
+use detomate_pow::{HeavyPuzzle, PowError, Puzzle, Work};
 use detomate_proto::{PROTO_VERSION, Stage, decode, encode};
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -102,6 +102,9 @@ struct ChallengeWire {
     exp: u64,
     #[serde(default)]
     ctx: Option<Vec<u8>>,
+    /// `mem_log2` of a heavy challenge; absent (not even encoded) for stage-2 hash-cash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mem: Option<u8>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -119,8 +122,8 @@ struct PassWire {
 pub struct Challenge {
     /// Funnel stage the challenge was issued for.
     pub stage: Stage,
-    /// The puzzle to solve.
-    pub puzzle: Puzzle,
+    /// The work to solve; [`Work::Heavy`] if and only if `stage` is [`Stage::Heavy`].
+    pub work: Work,
     /// Issue time, unix milliseconds.
     pub iat_ms: u64,
     /// Expiry, unix seconds.
@@ -138,6 +141,8 @@ pub struct Redeemed {
     pub bits: u8,
     /// Number of solutions that were required.
     pub count: u8,
+    /// The work that was solved.
+    pub work: Work,
     /// Issue time, unix milliseconds; see [`Redeemed::elapsed_ms`].
     pub iat_ms: u64,
     /// Expiry, unix seconds.
@@ -202,9 +207,36 @@ impl TokenService {
         if ctx.is_some_and(|c| c.len() > MAX_CTX_LEN) {
             return Err(TokenError::Invalid("ctx"));
         }
-        let mut prefix = [0u8; 16];
-        getrandom::fill(&mut prefix).map_err(|_| TokenError::Rng)?;
-        let puzzle = Puzzle::new(prefix, bits, count)?;
+        let work = Work::Hashcash(Puzzle::new(random_prefix()?, bits, count)?);
+        self.seal_challenge(stage, work, ctx, now_ms)
+    }
+
+    /// Issue a stage-3 challenge for the memory-hard puzzle; valid for
+    /// [`CHALLENGE_TTL_SECS`]. The stage is [`Stage::Heavy`]. Answer it with
+    /// `signals_hash` all zeros.
+    pub fn issue_heavy_challenge(
+        &self,
+        bits: u8,
+        count: u8,
+        mem_log2: u8,
+        ctx: Option<&[u8]>,
+        now_ms: u64,
+    ) -> Result<String, TokenError> {
+        if ctx.is_some_and(|c| c.len() > MAX_CTX_LEN) {
+            return Err(TokenError::Invalid("ctx"));
+        }
+        let work = Work::Heavy(HeavyPuzzle::new(random_prefix()?, bits, count, mem_log2)?);
+        self.seal_challenge(Stage::Heavy, work, ctx, now_ms)
+    }
+
+    fn seal_challenge(
+        &self,
+        stage: Stage,
+        work: Work,
+        ctx: Option<&[u8]>,
+        now_ms: u64,
+    ) -> Result<String, TokenError> {
+        check_stage(stage, &work)?;
         let exp = (now_ms / 1000)
             .checked_add(CHALLENGE_TTL_SECS)
             .ok_or(TokenError::Invalid("time"))?;
@@ -212,12 +244,16 @@ impl TokenService {
             typ: TYP_CHALLENGE.into(),
             v: PROTO_VERSION,
             stage,
-            prefix: *puzzle.prefix(),
-            bits: puzzle.bits(),
-            count: puzzle.count(),
+            prefix: *work.prefix(),
+            bits: work.bits(),
+            count: work.count(),
             iat_ms: now_ms,
             exp,
             ctx: ctx.map(<[u8]>::to_vec),
+            mem: match work {
+                Work::Hashcash(_) => None,
+                Work::Heavy(p) => Some(p.mem_log2()),
+            },
         };
         seal(&*self.key(DOMAIN_CHALLENGE)?, &wire)
     }
@@ -238,9 +274,14 @@ impl TokenService {
         if w.ctx.as_ref().is_some_and(|c| c.len() > MAX_CTX_LEN) {
             return Err(TokenError::Invalid("ctx"));
         }
+        let work = match w.mem {
+            None => Work::Hashcash(Puzzle::new(w.prefix, w.bits, w.count)?),
+            Some(m) => Work::Heavy(HeavyPuzzle::new(w.prefix, w.bits, w.count, m)?),
+        };
+        check_stage(w.stage, &work)?;
         Ok(Challenge {
             stage: w.stage,
-            puzzle: Puzzle::new(w.prefix, w.bits, w.count)?,
+            work,
             iat_ms: w.iat_ms,
             exp: w.exp,
             ctx: w.ctx,
@@ -259,15 +300,16 @@ impl TokenService {
         now_ms: u64,
     ) -> Result<Redeemed, TokenError> {
         let c = self.open_challenge(token, now_ms)?;
-        detomate_pow::verify(&c.puzzle, signals_hash, nonces)?;
+        c.work.verify(signals_hash, nonces)?;
         let key: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         if !self.storage.insert_if_absent(key, c.exp, now_ms / 1000)? {
             return Err(TokenError::Replayed);
         }
         Ok(Redeemed {
             stage: c.stage,
-            bits: c.puzzle.bits(),
-            count: c.puzzle.count(),
+            bits: c.work.bits(),
+            count: c.work.count(),
+            work: c.work,
             iat_ms: c.iat_ms,
             exp: c.exp,
             ctx: c.ctx,
@@ -333,6 +375,21 @@ impl TokenService {
         let mut out = [0u8; 16];
         out.copy_from_slice(&mac[..16]);
         Ok(out)
+    }
+}
+
+fn random_prefix() -> Result<[u8; 16], TokenError> {
+    let mut prefix = [0u8; 16];
+    getrandom::fill(&mut prefix).map_err(|_| TokenError::Rng)?;
+    Ok(prefix)
+}
+
+/// A challenge is a stage-3 challenge if and only if its work is the heavy puzzle.
+fn check_stage(stage: Stage, work: &Work) -> Result<(), TokenError> {
+    if (stage == Stage::Heavy) == matches!(work, Work::Heavy(_)) {
+        Ok(())
+    } else {
+        Err(TokenError::Invalid("stage"))
     }
 }
 

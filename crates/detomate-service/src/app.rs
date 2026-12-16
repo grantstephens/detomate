@@ -28,6 +28,7 @@ use crate::observe::HiddenVariant;
 use crate::signals;
 
 const MAX_ANSWER_BYTES: usize = 16 * 1024;
+const MAX_HEAVY_BYTES: usize = 4 * 1024;
 const MAX_SMALL_BYTES: usize = 1024;
 const MAX_REASONS: usize = 16;
 const MAX_LOAD_ID_LEN: usize = 64;
@@ -73,6 +74,7 @@ pub fn build(config: Config, clock: Clock, gates: GateSet) -> Result<Built, Buil
         .route("/check", any(check))
         .route("/api/start", post(start))
         .route("/api/answer", post(answer))
+        .route("/api/heavy", post(heavy))
         .route("/api/verify", post(verify))
         .route("/h/{load}", get(hidden_script))
         .route("/hi/{load}", get(hidden_image))
@@ -287,6 +289,24 @@ async fn answer(
         let arrival = f.now_ms();
         f.wait_for_hidden(&raw).await;
         f.answer(peer, &headers, &raw, f.now_ms(), arrival)
+    };
+    match run.await {
+        Ok(Answered { next, cookie_note }) => {
+            let mut r = json_reply(StatusCode::OK, &next);
+            if let Some(note) = cookie_note {
+                set(&mut r, header::SET_COOKIE, &session_cookie(&f, &note));
+            }
+            r
+        }
+        Err(e) => api_error(e),
+    }
+}
+
+async fn heavy(State(f): State<Arc<Flow>>, headers: HeaderMap, body: Body) -> Response {
+    let now = f.now_ms();
+    let run = async {
+        let raw = read_body(&headers, body, MAX_HEAVY_BYTES).await?;
+        f.heavy(&headers, &raw, now)
     };
     match run.await {
         Ok(Answered { next, cookie_note }) => {

@@ -6,6 +6,7 @@ pub mod util;
 pub mod asn_geo_rdns;
 pub mod clock_tz_consistency;
 pub mod hash_rate_vs_device;
+pub mod heavy_rate_vs_probe;
 pub mod hidden_url_timing;
 pub mod resource_fetch_coherence;
 pub mod tls_ua_coherence;
@@ -21,5 +22,6 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(hash_rate_vs_device::HashRateVsDevice::new()),
         Box::new(clock_tz_consistency::ClockTzConsistency::new()),
         Box::new(hidden_url_timing::HiddenUrlTiming::new()),
+        Box::new(heavy_rate_vs_probe::HeavyRateVsProbe::new()),
     ]
 }

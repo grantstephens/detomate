@@ -186,6 +186,8 @@ dependencies = [
 name = "detomate-pow"
 version = "0.0.0"
 dependencies = [
+ "hex",
+ "serde_json",
  "sha2",
  "thiserror",
 ]

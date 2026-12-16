@@ -2,6 +2,9 @@
 //!
 //! * `conformance/wire/*.json`  - message encode/decode and validation (every wrapper/module author).
 //! * `conformance/score/*.json` - scorer behaviour per `docs/contracts/scoring.md` (every scorer).
+//! * `conformance/pow/heavy.json` - the `sha256-romix` vector of `docs/contracts/heavy-stage.md`;
+//!   checked against an independent reference in `detomate-pow`'s tests (and by any other
+//!   implementation of the puzzle, e.g. the wasm build).
 //!
 //! Set `DETOMATE_BLESS=1` to (re)write the `hex` field of wire fixtures from their `json`.
 

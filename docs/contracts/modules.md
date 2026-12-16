@@ -20,6 +20,7 @@ Normative for `crates/detomate-modules`. Each module is one file `src/<name>.rs`
 | `hash_rate_vs_device` | probe | client_script | bot | mild | 0.6 | 0.6 |
 | `clock_tz_consistency` | probe | client_script | bot, proxy | mild | 0.5 | 0.5 |
 | `hidden_url_timing` | probe | none | bot | mild | 0.6 | 0.6 |
+| `heavy_rate_vs_probe` | heavy | client_script | bot | mild | 0.6 | 0.6 |
 
 ## `ua.rs` (provided)
 `ua::parse(&str) -> Ua { family, major, os, device, headless }`. Families: `Chrome, Edge, Firefox, Safari, Library(&'static str), Other`. Use it; do not re-parse UA strings.
@@ -87,6 +88,15 @@ Per-load unguessable URL. Script variant: the loader `fetch()`es it. No-script v
   - `dt_ms > 30_000` -> `str=0.3` "hidden request very late".
 - No finding: `caps.script && script_hdrs` -> human `str=0.3` "script fired hidden request"; `!caps.script && !script_hdrs` -> human `str=0.2` "rendering browser fetched hidden image"; else `Neutral`.
 - `val`: `{ "dt": dt_ms, "scr": script_hdrs }`.
+
+## 7. `heavy_rate_vs_probe` (heavy; needs script; inputs: `cli["probe_hps"]` **(svc)** = the stage-2 hash rate the probe answer measured (the `hps` of section 4), `cli["heavy_hps"]` **(svc)** = SHA-256 compressions per second of the heavy solve, `Work::hashes(nonces) / compute_seconds`; both server-injected, never client-supplied). Rules: `docs/contracts/heavy-stage.md`.
+Let `r = heavy_hps / probe_hps`.
+- Either key absent entirely (or `cli` absent / not a map) -> `NoAnswer`. Both present but not finite, `<= 0`, or `r` not finite -> `Neutral`.
+- `0.3 <= r <= 5.0` -> human `str=0.8` why "heavy solve matches the probe rate".
+- `r > 5.0` -> bot `str = min(1.0, 0.5 + (r - 5.0) / 6.0)` (0.5 just over 5, 1.0 from 8) why "heavy solve much faster than the probe suggested".
+- `r < 0.3` -> `Neutral`: a memory-starved phone is slower, and slow is not evidence of a bot.
+- `val`: `{ "r": <f64>, "probe_hps": <f64>, "heavy_hps": <f64> }`.
+- Known limit (in the module doc comment): a bot that solves both stages on the same fast machine passes with a consistent ratio.
 
 ## Tests every module must have (real failure modes only)
 A module-level table test per rule above (each finding fires at its stated strength; boundary values on both sides), `Neutral`/`CouldNotAsk`/`NoAnswer` cases, human-direction case, all output passes `validate_output` against its own `decl()` (and `validate_decl`), and a no-panic test over hostile input (NaN, inf, i64::MIN/MAX, empty and 64 KiB strings, wrong-typed `cli` fields, `cli` not a map).

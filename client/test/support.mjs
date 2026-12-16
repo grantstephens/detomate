@@ -186,11 +186,12 @@ export function probe(overrides = {}) {
 
 /**
  * Mock `fetch`. `start` is the body returned by /api/start; `answers` is a queue of
- * `[httpStatus, body]` for /api/answer (the last one repeats).
+ * `[httpStatus, body]` for /api/answer (the last one repeats); `heavies` likewise for /api/heavy.
  */
-export function mockFetch({ start = probe(), answers = [[200, passBody()]] } = {}) {
+export function mockFetch({ start = probe(), answers = [[200, passBody()]], heavies = [[200, passBody()]] } = {}) {
   const log = [];
   let i = 0;
+  let j = 0;
   const reply = (status, body) => ({
     ok: status >= 200 && status < 300,
     status,
@@ -208,10 +209,36 @@ export function mockFetch({ start = probe(), answers = [[200, passBody()]] } = {
       const [status, body] = answers[Math.min(i++, answers.length - 1)];
       return reply(status, body);
     }
+    if (u.pathname === `${P}/api/heavy`) {
+      const [status, body] = heavies[Math.min(j++, heavies.length - 1)];
+      return reply(status, body);
+    }
     if (u.pathname.startsWith(`${P}/h/`)) return reply(204);
     throw new Error(`unexpected fetch ${url}`);
   };
-  return { fetch, log, answers: () => log.filter((e) => e.path === `${P}/api/answer`) };
+  return {
+    fetch,
+    log,
+    answers: () => log.filter((e) => e.path === `${P}/api/answer`),
+    heavies: () => log.filter((e) => e.path === `${P}/api/heavy`),
+  };
+}
+
+/** The `Next` a probe answer returns when the heavy stage follows. */
+export function heavyBody(overrides = {}) {
+  return {
+    v: 1,
+    next: 'heavy',
+    load: 'LOAD'.repeat(5) + 'xy',
+    chal: 'heavy-challenge-token',
+    prefix: b64uEncode(Buffer.from('0123456789abcdef')),
+    bits: 3,
+    count: 4,
+    mem: 10,
+    ttl_s: 300,
+    api: `${P}/api/heavy`,
+    ...overrides,
+  };
 }
 
 export const passBody = () => ({ v: 1, next: 'pass', pass: 'NOTE.abc', exp: 1767225600, trust: 'full' });
