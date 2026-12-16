@@ -45,7 +45,7 @@ auto    = sigma(L_auto)
 Defaults: `k = 0.5`, `b0 = 0.5`. Unknown bot evidence (`L_bot = 0`) gives `gate = 0.38`; a human on a VPN (`L_bot = -1.2`) gives `gate = 0.15`, so a VPN costs about `0.5 * 1.0 * 0.15 = 0.08` nats; two corroborating bot items (`L_bot = 1.2`) give `gate = 0.67`. A datacenter ASN is expressed as direct bot-feed evidence by its module, not through `k`. Human-like proxy evidence never lowers the automation score.
 
 ## Invariants (core tests must enforce)
-1. **Bounded:** `|eff| <= cap` per item; `cap` is further clamped to a global `MAX_CAP` (default 1.5) so a custom module cannot declare itself unbounded.
+1. **Bounded:** `|eff| <= cap` per item, and a module returns at most one item per feed (validation rejects duplicates, `MAX_EVIDENCE = 2`), so `cap` bounds a module's total contribution to each score; `cap` is further clamped to a global `MAX_CAP` (default 1.5) so a custom module cannot declare itself unbounded.
 2. **No single-signal crossing:** every default cap `<= 0.6`, and `0.6 < logit(high)` for the *strict* preset's high threshold, so one module at its cap cannot reach the high threshold from the middle.
 3. Record mode changes no score.
 4. Scores are deterministic: same inputs, same bytes out, across platforms (compute in `f64`, round only at the API boundary).

@@ -1,0 +1,41 @@
+{
+  "name": "output_duplicate_feed",
+  "kind": "output",
+  "json": {
+    "ev": [
+      {
+        "dir": "bot",
+        "feed": "bot",
+        "str": 0.5,
+        "val": null,
+        "why": "x"
+      },
+      {
+        "dir": "bot",
+        "feed": "bot",
+        "str": 0.5,
+        "val": null,
+        "why": "y"
+      }
+    ],
+    "no": null,
+    "v": 1
+  },
+  "hex": "83a17601a265769285a376616cc0a3646972a3626f74a466656564a3626f74a3737472ca3f000000a3776879a17885a376616cc0a3646972a3626f74a466656564a3626f74a3737472ca3f000000a3776879a179a26e6fc0",
+  "decl": {
+    "cap": 0.5,
+    "feeds": [
+      "bot"
+    ],
+    "n": "clock",
+    "needs": [
+      "client_script"
+    ],
+    "silence": "mild",
+    "stage": "probe",
+    "v": 1,
+    "ver": "1",
+    "w": 0.5
+  },
+  "error": "DuplicateFeed"
+}

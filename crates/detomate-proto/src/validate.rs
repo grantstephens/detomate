@@ -23,6 +23,8 @@ pub enum ValidationError {
     Strength,
     #[error("evidence feeds a score the module did not declare")]
     UndeclaredFeed,
+    #[error("more than one evidence item for the same feed")]
+    DuplicateFeed,
     #[error("reason text empty or too long")]
     Reason,
 }
@@ -63,6 +65,9 @@ pub fn validate_output(d: &ModuleDecl, o: &ModuleOutput) -> Result<(), Validatio
         }
         if !d.feeds.contains(&e.feed) {
             return Err(ValidationError::UndeclaredFeed);
+        }
+        if o.ev.iter().filter(|x| x.feed == e.feed).count() > 1 {
+            return Err(ValidationError::DuplicateFeed);
         }
         let n = e.why.chars().count();
         if n == 0 || n > MAX_REASON_CHARS {
@@ -108,6 +113,12 @@ mod tests {
     fn rejects_undeclared_feed() {
         let o = ModuleOutput::evidence(vec![ev(0.5, Feed::Proxy)]);
         assert_eq!(validate_output(&decl(), &o), Err(ValidationError::UndeclaredFeed));
+    }
+
+    #[test]
+    fn rejects_two_items_for_one_feed() {
+        let o = ModuleOutput::evidence(vec![ev(0.5, Feed::Bot), ev(0.5, Feed::Bot)]);
+        assert_eq!(validate_output(&decl(), &o), Err(ValidationError::DuplicateFeed));
     }
 
     #[test]

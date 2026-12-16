@@ -6,3 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+detomate-proto = { version = "0.0.0", path = "../detomate-proto" }
+serde = { workspace = true, features = ["derive"] }
+thiserror = "2.0.21"
+
+[dev-dependencies]
+detomate-conformance = { path = "../detomate-conformance" }
+serde_json = "1.0.157"

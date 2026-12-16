@@ -30,8 +30,10 @@ pub const PROTO_VERSION: u8 = 1;
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 /// Largest accepted encoded module output.
 pub const MAX_OUTPUT_BYTES: usize = 8 * 1024;
-/// Most evidence items one module may return from one call.
-pub const MAX_EVIDENCE: usize = 4;
+/// Most evidence items one module may return from one call: one per feed.
+/// Together with the one-item-per-feed rule this makes `cap` a per-module,
+/// per-score bound, not just a per-item one.
+pub const MAX_EVIDENCE: usize = 2;
 /// Longest reason text, in characters.
 pub const MAX_REASON_CHARS: usize = 200;
 /// Hard ceiling on any module's per-item cap, in nats. Config cannot exceed it.
