@@ -1,5 +1,6 @@
 //! IP -> ASN lookup. Owned by ServiceEdge. Contract: docs/contracts/service-protocol.md section "Edge".
 
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::Path;
 
@@ -27,25 +28,320 @@ impl AsnDb for NullAsnDb {
     }
 }
 
+/// One AS record shared by a range; the country code is `[0, 0]` when unknown.
+#[derive(Clone, Copy, Debug)]
+struct Rec {
+    asn: u32,
+    class: AsnClass,
+    cc: [u8; 2],
+}
+
+/// Inclusive `(start, end, record)` ranges sorted by `start`.
+type Ranges<T> = Vec<(T, T, Rec)>;
+
 /// Range database loaded from an iptoasn.com-style TSV
 /// (`range_start  range_end  as_number  country_code  as_description`).
 pub struct IpToAsnTsv {
-    _private: (),
+    v4: Ranges<u32>,
+    v6: Ranges<u128>,
 }
 
 impl IpToAsnTsv {
-    pub fn load(_path: &Path) -> std::io::Result<Self> {
-        unimplemented!("ServiceEdge")
+    /// Read and parse `path`. Only I/O errors fail; malformed lines are skipped.
+    pub fn load(path: &Path) -> std::io::Result<Self> {
+        let bytes = std::fs::read(path)?;
+        Ok(Self::parse(&String::from_utf8_lossy(&bytes)))
     }
+
+    /// Parse TSV text. Comments, blank lines, malformed lines, AS0 and `Not routed` rows are skipped.
+    pub fn parse(tsv: &str) -> Self {
+        let mut v4: Ranges<u32> = Vec::new();
+        let mut v6: Ranges<u128> = Vec::new();
+        // Descriptions repeat for every range of one AS; classify once per AS.
+        let mut classes: HashMap<u32, AsnClass> = HashMap::new();
+        for line in tsv.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut cols = line.split('\t');
+            let (Some(start), Some(end), Some(asn), Some(cc)) =
+                (cols.next(), cols.next(), cols.next(), cols.next())
+            else {
+                continue;
+            };
+            let desc = cols.next().unwrap_or("");
+            let Ok(asn) = asn.trim().parse::<u32>() else {
+                continue;
+            };
+            if asn == 0 || desc.trim().eq_ignore_ascii_case("not routed") {
+                continue;
+            }
+            let (Ok(start), Ok(end)) =
+                (start.trim().parse::<IpAddr>(), end.trim().parse::<IpAddr>())
+            else {
+                continue;
+            };
+            let class = *classes.entry(asn).or_insert_with(|| classify(desc));
+            let rec = Rec {
+                asn,
+                class,
+                cc: parse_cc(cc),
+            };
+            match (start, end) {
+                (IpAddr::V4(s), IpAddr::V4(e)) if s <= e => v4.push((s.into(), e.into(), rec)),
+                (IpAddr::V6(s), IpAddr::V6(e)) if s <= e => v6.push((s.into(), e.into(), rec)),
+                _ => {}
+            }
+        }
+        v4.sort_unstable_by_key(|r| r.0);
+        v6.sort_unstable_by_key(|r| r.0);
+        Self { v4, v6 }
+    }
+}
+
+fn parse_cc(cc: &str) -> [u8; 2] {
+    match cc.trim().as_bytes() {
+        [a, b] if a.is_ascii_alphabetic() && b.is_ascii_alphabetic() => {
+            [a.to_ascii_uppercase(), b.to_ascii_uppercase()]
+        }
+        _ => [0, 0],
+    }
+}
+
+fn find<T: Ord + Copy>(ranges: &Ranges<T>, ip: T) -> Option<Rec> {
+    let idx = ranges.partition_point(|r| r.0 <= ip).checked_sub(1)?;
+    let (_, end, rec) = ranges[idx];
+    (ip <= end).then_some(rec)
 }
 
 impl AsnDb for IpToAsnTsv {
-    fn lookup(&self, _ip: IpAddr) -> Option<AsnInfo> {
-        unimplemented!("ServiceEdge")
+    fn lookup(&self, ip: IpAddr) -> Option<AsnInfo> {
+        let rec = match ip.to_canonical() {
+            IpAddr::V4(a) => find(&self.v4, u32::from(a)),
+            IpAddr::V6(a) => find(&self.v6, u128::from(a)),
+        }?;
+        let cc = (rec.cc != [0, 0]).then(|| rec.cc.iter().map(|&b| b as char).collect());
+        Some(AsnInfo {
+            asn: rec.asn,
+            class: rec.class,
+            cc,
+        })
     }
 }
 
-/// Heuristic class from an AS description.
-pub fn classify(_description: &str) -> AsnClass {
-    unimplemented!("ServiceEdge")
+// UNVERIFIED: heuristic keyword lists, tune against real data.
+const HOSTING: &[&str] = &[
+    "hosting",
+    "cloud",
+    "datacenter",
+    "data center",
+    "server",
+    "vps",
+    "colo",
+    "amazon",
+    "aws",
+    "google",
+    "microsoft",
+    "azure",
+    "digitalocean",
+    "linode",
+    "vultr",
+    "ovh",
+    "hetzner",
+    "contabo",
+    "scaleway",
+    "oracle",
+    "alibaba",
+    "tencent",
+];
+const MOBILE: &[&str] = &["mobile", "wireless", "cellular", "lte", "gsm"];
+const EDUCATION: &[&str] = &["university", "college", "school", "edu"];
+const RESIDENTIAL: &[&str] = &[
+    "broadband",
+    "cable",
+    "telecom",
+    "dsl",
+    "fiber",
+    "fibre",
+    "internet service",
+];
+const BUSINESS: &[&str] = &["corp", "inc", "ltd", "llc", "gmbh"];
+
+/// Heuristic class from an AS description: case-insensitive substring match,
+/// first hit in the order Hosting, Mobile, Education, Residential, Business wins.
+pub fn classify(description: &str) -> AsnClass {
+    let d = description.to_lowercase();
+    let hit = |words: &[&str]| words.iter().any(|w| d.contains(w));
+    if hit(HOSTING) {
+        AsnClass::Hosting
+    } else if hit(MOBILE) {
+        AsnClass::Mobile
+    } else if hit(EDUCATION) {
+        AsnClass::Education
+    } else if hit(RESIDENTIAL) {
+        AsnClass::Residential
+    } else if hit(BUSINESS) {
+        AsnClass::Business
+    } else {
+        AsnClass::Unknown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TSV: &str = "# comment line\n\
+\n\
+0.0.0.0\t0.255.255.255\t0\tNone\tNot routed\n\
+1.0.0.0\t1.0.0.255\t13335\tAU\tACMENET - Acme Networks, Inc.\n\
+1.0.1.0\t1.0.3.255\t0\tNone\tNot routed\n\
+1.0.4.0\t1.0.7.255\t56203\tau\tGTELECOM-AS-AP Gtelecom Pty Ltd\n\
+garbage line without tabs\n\
+1.2.3.4\tnot-an-ip\t5\tUS\tbroken end\n\
+9.9.9.9\t9.9.9.1\t5\tUS\treversed range\n\
+2.0.0.0\t2.0.0.255\tnotanumber\tUS\tbad asn\n\
+2.0.1.0\t2.0.1.255\t64500\tXXX\tBad Country Digital Inc\n\
+2.0.2.0\t2.0.2.255\t64501\tNone\tNo Country\n\
+2001:db8::\t2001:db8:ffff:ffff:ffff:ffff:ffff:ffff\t64496\tDE\tExample Mobile GmbH\n\
+2001:db9::\t2001:db9::ffff\t0\tNone\tNot routed\n\
+::1\t10.0.0.1\t7\tUS\tmixed families\n\
+3.0.0.0\t3.0.0.255\t7\n\
+\u{0}\u{1}\t\t\t\t\n";
+
+    fn db() -> IpToAsnTsv {
+        IpToAsnTsv::parse(TSV)
+    }
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn v4_lookup_and_boundaries() {
+        let db = db();
+        let first = db.lookup(ip("1.0.0.0")).unwrap();
+        assert_eq!(first.asn, 13335);
+        assert_eq!(first.class, AsnClass::Business);
+        assert_eq!(first.cc.as_deref(), Some("AU"));
+        assert_eq!(db.lookup(ip("1.0.0.255")).unwrap().asn, 13335);
+        assert_eq!(db.lookup(ip("0.255.255.255")), None);
+        assert_eq!(db.lookup(ip("1.0.1.0")), None);
+        let next = db.lookup(ip("1.0.4.0")).unwrap();
+        assert_eq!(
+            (next.asn, next.class, next.cc.as_deref()),
+            (56203, AsnClass::Residential, Some("AU"))
+        );
+        assert_eq!(db.lookup(ip("1.0.7.255")).unwrap().asn, 56203);
+        assert_eq!(db.lookup(ip("1.0.8.0")), None);
+        assert_eq!(db.lookup(ip("255.255.255.255")), None);
+    }
+
+    #[test]
+    fn v6_lookup_and_boundaries() {
+        let db = db();
+        let first = db.lookup(ip("2001:db8::")).unwrap();
+        assert_eq!(
+            (first.asn, first.class, first.cc.as_deref()),
+            (64496, AsnClass::Mobile, Some("DE"))
+        );
+        assert_eq!(
+            db.lookup(ip("2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"))
+                .unwrap()
+                .asn,
+            64496
+        );
+        assert_eq!(
+            db.lookup(ip("2001:db7:ffff:ffff:ffff:ffff:ffff:ffff")),
+            None
+        );
+        assert_eq!(db.lookup(ip("2001:db9::")), None);
+        assert_eq!(db.lookup(ip("::")), None);
+    }
+
+    #[test]
+    fn mapped_v4_hits_the_v4_table() {
+        assert_eq!(db().lookup(ip("::ffff:1.0.0.7")).unwrap().asn, 13335);
+    }
+
+    #[test]
+    fn bad_rows_are_skipped_and_missing_cc_is_none() {
+        let db = db();
+        assert_eq!(db.lookup(ip("1.2.3.4")), None);
+        assert_eq!(db.lookup(ip("9.9.9.5")), None);
+        assert_eq!(db.lookup(ip("2.0.0.1")), None);
+        assert_eq!(db.lookup(ip("3.0.0.1")), None);
+        assert_eq!(db.lookup(ip("10.0.0.0")), None);
+        assert_eq!(db.lookup(ip("2.0.1.1")).unwrap().cc, None);
+        assert_eq!(db.lookup(ip("2.0.1.1")).unwrap().class, AsnClass::Business);
+        assert_eq!(db.lookup(ip("2.0.2.1")).unwrap().cc, None);
+    }
+
+    #[test]
+    fn unsorted_input_is_sorted() {
+        let db = IpToAsnTsv::parse("5.0.0.0\t5.0.0.255\t2\tUS\tb\n4.0.0.0\t4.0.0.255\t1\tUS\ta\n");
+        assert_eq!(db.lookup(ip("4.0.0.9")).unwrap().asn, 1);
+        assert_eq!(db.lookup(ip("5.0.0.9")).unwrap().asn, 2);
+    }
+
+    #[test]
+    fn load_reads_file_and_reports_io_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ip2asn.tsv");
+        let mut bytes = TSV.as_bytes().to_vec();
+        bytes.extend_from_slice(b"\xff\xfe invalid utf-8\n");
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(
+            IpToAsnTsv::load(&path)
+                .unwrap()
+                .lookup(ip("1.0.0.1"))
+                .unwrap()
+                .asn,
+            13335
+        );
+        assert!(IpToAsnTsv::load(&dir.path().join("missing.tsv")).is_err());
+    }
+
+    #[test]
+    fn empty_database_finds_nothing() {
+        assert_eq!(IpToAsnTsv::parse("").lookup(ip("1.1.1.1")), None);
+        assert_eq!(NullAsnDb.lookup(ip("1.1.1.1")), None);
+    }
+
+    #[test]
+    fn classify_table() {
+        let cases = [
+            ("Acme Web Hosting", AsnClass::Hosting),
+            ("AMAZON-02", AsnClass::Hosting),
+            ("Hetzner Online GmbH", AsnClass::Hosting),
+            ("Some Data Center Ltd", AsnClass::Hosting),
+            ("Foo Mobile Network", AsnClass::Mobile),
+            ("Bar Wireless", AsnClass::Mobile),
+            ("Cellular One", AsnClass::Mobile),
+            ("Univ LTE Carrier", AsnClass::Mobile),
+            ("Oxford University", AsnClass::Education),
+            ("Springfield School District", AsnClass::Education),
+            ("Acme Broadband", AsnClass::Residential),
+            ("Regional Telecom", AsnClass::Residential),
+            ("Fibre Home", AsnClass::Residential),
+            ("Local Internet Service Provider", AsnClass::Residential),
+            ("Widgets Corp", AsnClass::Business),
+            ("Foo GmbH", AsnClass::Business),
+            ("Plain Name", AsnClass::Unknown),
+            ("", AsnClass::Unknown),
+        ];
+        for (desc, want) in cases {
+            assert_eq!(classify(desc), want, "{desc}");
+        }
+    }
+
+    #[test]
+    fn classify_precedence() {
+        assert_eq!(classify("Mobile Cloud Hosting"), AsnClass::Hosting);
+        assert_eq!(classify("University Mobile"), AsnClass::Mobile);
+        assert_eq!(classify("University Broadband"), AsnClass::Education);
+        assert_eq!(classify("Telecom Corp"), AsnClass::Residential);
+        assert_eq!(classify("Cloud Corp"), AsnClass::Hosting);
+    }
 }

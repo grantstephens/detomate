@@ -61,7 +61,7 @@ docs/                design, plan, contracts, research
 - From research: replay set is an atomic insert-if-absent, recorded only after successful verify; every unsigned challenge field validated before use; bind answer to signals (`prefix:signalsHash:nonce`) so a solution can't be reused with other signals; price stage 2/3 in server-measured elapsed time (min-age floor) not just hash count; stage 3 candidate: HashWX-style per-block generated hash in WASM.
 - Licence guard: ship JA4 (BSD-3) only; JA4H/T/L/S/X are FoxIO non-commercial, do not bundle. No static JA4 bot list; populate from observed traffic only.
 
-### M4 – Cheap modules + client (modules done: six native modules, rules in docs/contracts/modules.md; client script/widget still to do)
+### M4 – Cheap modules + client (modules done: six native modules, rules in docs/contracts/modules.md; client script and widget done)
 Native modules, each default `Record` until M5 data:
 1. `asn_geo_rdns` (passive; needs MaxMind/ip-to-asn db path config)
 2. `tls_ua_coherence` (JA4 header or direct; modest weight)
@@ -71,7 +71,7 @@ Native modules, each default `Record` until M5 data:
 6. `hidden_url_timing`
 Client: tiny loader (<5 KB) + WASM (pow + clock probes), widget + interstitial, signed pass note in hidden field / cookie, one-call verify.
 
-### M5 – Service, demo, record mode
+### M5 – Service, demo, record mode (service + client + record mode done, `client/e2e.mjs` smoke passes; demo site, bot-suite harness and weights still to do)
 - `detomate-service` forward-auth endpoint (allow / challenge / block) + CDN mode (trusted-proxy list + signed headers).
 - Demo site, record mode (dev-only dump of raw signals + label), bot suites harness (browsers benchmark, rebrowser detector, WSC stealth benchmark).
 - Output: default weights toward 1/100 humans to heavy, 1/10,000 to gate.

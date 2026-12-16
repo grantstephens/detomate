@@ -1,1 +1,256 @@
-//! PLACEHOLDER: owned by ServiceCore (docs/contracts/service-protocol.md).
+//! Service configuration (TOML). Unknown keys are rejected so a typo never silently
+//! weakens a deployment. `[engine]` is `detomate_core::Config` verbatim.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use ipnet::IpNet;
+use serde::{Deserialize, Serialize};
+
+use crate::signals::{EdgeConfig, NetModeCfg};
+
+/// Everything the service reads from its config file.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub service: ServiceCfg,
+    pub net: NetCfg,
+    pub stage2: Stage2Cfg,
+    pub engine: detomate_core::Config,
+    pub record: RecordCfg,
+}
+
+/// `[service]`
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ServiceCfg {
+    pub listen: SocketAddr,
+    /// URL prefix of every endpoint: `/`-separated segments of `[A-Za-z0-9_-]`, no trailing slash.
+    pub prefix: String,
+    /// Directory holding the built client files served under `<prefix>/a/`.
+    pub assets_dir: PathBuf,
+    /// Deployment secret; created on first start, mode 0600.
+    pub secret_file: PathBuf,
+    pub pass_ttl_secs: u64,
+    pub cookie_secure: bool,
+    /// Bearer token for `<prefix>/admin/mix`; the endpoint is off when unset.
+    pub admin_token: Option<String>,
+    pub max_loads: usize,
+}
+
+impl Default for ServiceCfg {
+    fn default() -> Self {
+        Self {
+            listen: SocketAddr::from(([127, 0, 0, 1], 8787)),
+            prefix: "/__detomate".into(),
+            assets_dir: "client/dist".into(),
+            secret_file: "detomate.secret".into(),
+            pass_ttl_secs: 3600,
+            cookie_secure: true,
+            admin_token: None,
+            max_loads: 100_000,
+        }
+    }
+}
+
+/// `[net]`
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NetCfg {
+    pub mode: NetModeCfg,
+    /// Peers whose forwarding and edge headers are believed.
+    pub trusted_proxies: Vec<IpNet>,
+    /// File holding the HMAC key of the signed edge header (CDN mode); surrounding whitespace is trimmed.
+    pub edge_key_file: Option<PathBuf>,
+    pub edge_max_skew_ms: u64,
+    /// iptoasn.com-style TSV; without it no ASN information is available.
+    pub asn_tsv: Option<PathBuf>,
+    /// Request headers copied into the signals (case-insensitive).
+    pub header_allowlist: Vec<String>,
+}
+
+impl Default for NetCfg {
+    fn default() -> Self {
+        Self {
+            mode: NetModeCfg::Direct,
+            trusted_proxies: Vec::new(),
+            edge_key_file: None,
+            edge_max_skew_ms: 30_000,
+            asn_tsv: None,
+            header_allowlist: Vec::new(),
+        }
+    }
+}
+
+/// `[stage2]`: difficulty range and solution count of the probe puzzle.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Stage2Cfg {
+    pub min_bits: u8,
+    pub max_bits: u8,
+    pub count: u8,
+}
+
+impl Default for Stage2Cfg {
+    fn default() -> Self {
+        Self {
+            min_bits: 12,
+            max_bits: 20,
+            count: 8,
+        }
+    }
+}
+
+/// `[record]`
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RecordCfg {
+    /// Development only: append every evaluated load, with its measurements, to a file here.
+    pub dir: Option<PathBuf>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("config syntax: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("config value: {0}")]
+    Invalid(String),
+    #[error("cannot print config: {0}")]
+    Print(#[from] toml::ser::Error),
+}
+
+impl Config {
+    pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
+        let c: Self = toml::from_str(text)?;
+        c.validate()?;
+        Ok(c)
+    }
+
+    /// The defaults, as a commented-free TOML document.
+    pub fn default_toml() -> Result<String, ConfigError> {
+        Ok(toml::to_string_pretty(&Self::default())?)
+    }
+
+    /// Checks everything the types do not. Engine thresholds are checked when the engine is built.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let bad = |m: &str| Err(ConfigError::Invalid(m.into()));
+        let p = &self.service.prefix;
+        if p.len() > 64
+            || !p.starts_with('/')
+            || p[1..].is_empty()
+            || !p[1..].split('/').all(|s| {
+                !s.is_empty()
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            })
+        {
+            return bad(
+                "service.prefix must look like /__detomate (segments of letters, digits, _ and -)",
+            );
+        }
+        let s2 = &self.stage2;
+        if s2.min_bits > s2.max_bits || s2.max_bits > detomate_pow::MAX_BITS {
+            return bad("stage2 needs min_bits <= max_bits <= 28");
+        }
+        if s2.count == 0 || s2.count > detomate_pow::MAX_COUNT {
+            return bad("stage2.count must be 1..=32");
+        }
+        if self.service.pass_ttl_secs == 0
+            || self.service.pass_ttl_secs > detomate_token::MAX_PASS_TTL_SECS
+        {
+            return bad("service.pass_ttl_secs must be 1..=31536000");
+        }
+        if self.service.max_loads == 0 {
+            return bad("service.max_loads must be positive");
+        }
+        if self
+            .service
+            .admin_token
+            .as_deref()
+            .is_some_and(str::is_empty)
+        {
+            return bad(
+                "service.admin_token must not be empty (leave it out to disable the endpoint)",
+            );
+        }
+        for h in &self.net.header_allowlist {
+            if http::HeaderName::from_bytes(h.as_bytes()).is_err() {
+                return Err(ConfigError::Invalid(format!(
+                    "net.header_allowlist: `{h}` is not a header name"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The edge settings, reading the key file if one is configured.
+    pub fn edge_config(&self) -> std::io::Result<EdgeConfig> {
+        let edge_key = match &self.net.edge_key_file {
+            None => None,
+            Some(path) => {
+                let raw = std::fs::read(path)?;
+                let key = raw.trim_ascii();
+                if key.is_empty() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "net.edge_key_file is empty",
+                    ));
+                }
+                Some(key.to_vec())
+            }
+        };
+        Ok(EdgeConfig {
+            mode: self.net.mode,
+            trusted_proxies: self.net.trusted_proxies.clone(),
+            edge_key,
+            edge_max_skew_ms: self.net.edge_max_skew_ms,
+            header_allowlist: self
+                .net
+                .header_allowlist
+                .iter()
+                .map(|h| h.to_ascii_lowercase())
+                .collect(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_round_trips() {
+        let text = Config::default_toml().unwrap();
+        let back = Config::from_toml(&text).unwrap();
+        assert_eq!(back.engine, detomate_core::Config::default());
+        assert_eq!(back.service.prefix, "/__detomate");
+    }
+
+    #[test]
+    fn unknown_keys_and_bad_values_are_rejected() {
+        assert!(Config::from_toml("[service]\nlisten_addr = \"1.2.3.4:1\"").is_err());
+        assert!(Config::from_toml("[bogus]\nx = 1").is_err());
+        for bad in [
+            "[service]\nprefix = \"/\"",
+            "[service]\nprefix = \"/a/\"",
+            "[service]\nprefix = \"/a b\"",
+            "[service]\nprefix = \"nope\"",
+            "[service]\npass_ttl_secs = 0",
+            "[stage2]\nmin_bits = 21",
+            "[stage2]\ncount = 0",
+            "[net]\nheader_allowlist = [\"bad header\"]",
+        ] {
+            assert!(Config::from_toml(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn engine_section_takes_core_config_verbatim() {
+        let c = Config::from_toml(
+            "[engine.modules.asn_geo_rdns]\nmode = \"on\"\n[engine]\nblock = 0.95\n[engine.threshold.explicit]\nlow = 0.3\nhigh = 0.6\n",
+        )
+        .unwrap();
+        assert_eq!(c.engine.low(), 0.3);
+        assert_eq!(c.engine.mode_of("asn_geo_rdns"), detomate_proto::Mode::On);
+    }
+}

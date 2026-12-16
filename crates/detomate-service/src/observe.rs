@@ -1,6 +1,11 @@
 //! Per-load observation store. Owned by ServiceEdge. Contract: docs/contracts/service-protocol.md section "Load store".
 
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, MutexGuard};
+
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use detomate_proto::{Fetch, FetchKind, Hidden};
+use sha2::{Digest, Sha256};
 
 /// What was observed for one load.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -20,48 +25,388 @@ pub enum HiddenVariant {
     Image,
 }
 
+type Key = [u8; 32];
+
+struct Entry {
+    /// Insertion sequence number; the key into `Inner::order`.
+    seq: u64,
+    obs: LoadObs,
+}
+
+#[derive(Default)]
+struct Inner {
+    entries: HashMap<Key, Entry>,
+    /// Insertion order, oldest first.
+    order: BTreeMap<u64, Key>,
+    next_seq: u64,
+}
+
+impl Inner {
+    fn remove(&mut self, key: &Key) {
+        if let Some(e) = self.entries.remove(key) {
+            self.order.remove(&e.seq);
+        }
+    }
+
+    /// Drop every expired entry (oldest first; stops at the first live one).
+    fn sweep(&mut self, now_ms: u64) {
+        while let Some((_, key)) = self.order.first_key_value() {
+            let key = *key;
+            if self
+                .entries
+                .get(&key)
+                .is_some_and(|e| !LoadStore::live(&e.obs, now_ms))
+            {
+                self.remove(&key);
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// The live observation for `load`, if any.
+    fn live_mut(&mut self, load: &str, now_ms: u64) -> Option<&mut LoadObs> {
+        self.sweep(now_ms);
+        let e = self.entries.get_mut(&key_of(load))?;
+        // The sweep only stops at the oldest live entry; a younger insertion can still be stale
+        // if the clock went backwards between calls.
+        LoadStore::live(&e.obs, now_ms).then_some(&mut e.obs)
+    }
+}
+
+fn key_of(load: &str) -> Key {
+    Sha256::digest(load.as_bytes()).into()
+}
+
+/// Thread-safe store of what each served page load later did. Keyed by `SHA256(load id)`;
+/// holds no visitor data.
 pub struct LoadStore {
-    _private: (),
+    max_entries: usize,
+    inner: Mutex<Inner>,
 }
 
 impl LoadStore {
     pub const TTL_MS: u64 = 300_000;
     pub const MAX_FETCHES: usize = 32;
 
-    pub fn new(_max_entries: usize) -> Self {
-        unimplemented!("ServiceEdge")
+    /// A store holding at most `max_entries` loads (at least one); the oldest is evicted when full.
+    pub fn new(max_entries: usize) -> Self {
+        Self {
+            max_entries: max_entries.max(1),
+            inner: Mutex::default(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        // No code path panics while holding the lock mid-update.
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn live(obs: &LoadObs, now_ms: u64) -> bool {
+        now_ms.saturating_sub(obs.created_ms) < Self::TTL_MS
     }
 
     /// Create a load; returns its id (22 chars, base64url of 16 random bytes).
-    pub fn create(&self, _now_ms: u64) -> String {
-        unimplemented!("ServiceEdge")
+    pub fn create(&self, now_ms: u64) -> String {
+        let mut inner = self.lock();
+        inner.sweep(now_ms);
+        let (id, key) = loop {
+            let mut raw = [0u8; 16];
+            getrandom::fill(&mut raw).expect("operating system RNG unavailable");
+            let id = URL_SAFE_NO_PAD.encode(raw);
+            let key = key_of(&id);
+            if !inner.entries.contains_key(&key) {
+                break (id, key);
+            }
+        };
+        while inner.entries.len() >= self.max_entries {
+            let Some((_, oldest)) = inner.order.pop_first() else {
+                break;
+            };
+            inner.entries.remove(&oldest);
+        }
+        let seq = inner.next_seq;
+        inner.next_seq += 1;
+        inner.order.insert(seq, key);
+        inner.entries.insert(
+            key,
+            Entry {
+                seq,
+                obs: LoadObs {
+                    created_ms: now_ms,
+                    ..LoadObs::default()
+                },
+            },
+        );
+        id
     }
 
     /// Record a sub-resource fetch. `false` if the load is unknown/expired.
-    pub fn record_fetch(&self, _load: &str, _kind: FetchKind, _now_ms: u64) -> bool {
-        unimplemented!("ServiceEdge")
+    /// Beyond [`Self::MAX_FETCHES`] per load further fetches are dropped (still `true`).
+    pub fn record_fetch(&self, load: &str, kind: FetchKind, now_ms: u64) -> bool {
+        let mut inner = self.lock();
+        let Some(obs) = inner.live_mut(load, now_ms) else {
+            return false;
+        };
+        if obs.fetches.len() < Self::MAX_FETCHES {
+            obs.fetches.push(Fetch {
+                k: kind,
+                dt_ms: dt_ms(obs.created_ms, now_ms),
+            });
+        }
+        true
     }
 
     /// Record a hidden-URL hit (first hit per variant wins). `false` if unknown/expired.
-    pub fn record_hidden(&self, _load: &str, _variant: HiddenVariant, _script_hdrs: bool, _now_ms: u64) -> bool {
-        unimplemented!("ServiceEdge")
+    pub fn record_hidden(
+        &self,
+        load: &str,
+        variant: HiddenVariant,
+        script_hdrs: bool,
+        now_ms: u64,
+    ) -> bool {
+        let mut inner = self.lock();
+        let Some(obs) = inner.live_mut(load, now_ms) else {
+            return false;
+        };
+        let slot = match variant {
+            HiddenVariant::Script => &mut obs.hidden_script,
+            HiddenVariant::Image => &mut obs.hidden_image,
+        };
+        slot.get_or_insert(Hidden {
+            dt_ms: dt_ms(obs.created_ms, now_ms),
+            script_hdrs,
+        });
+        true
     }
 
     /// Non-consuming read. `None` if unknown or expired.
-    pub fn get(&self, _load: &str, _now_ms: u64) -> Option<LoadObs> {
-        unimplemented!("ServiceEdge")
+    pub fn get(&self, load: &str, now_ms: u64) -> Option<LoadObs> {
+        self.lock().live_mut(load, now_ms).map(|o| o.clone())
     }
 
     /// Forget a load.
-    pub fn remove(&self, _load: &str) {
-        unimplemented!("ServiceEdge")
+    pub fn remove(&self, load: &str) {
+        self.lock().remove(&key_of(load));
     }
 
+    /// Number of stored loads, including any expired ones not yet swept.
     pub fn len(&self) -> usize {
-        unimplemented!("ServiceEdge")
+        self.lock().entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+fn dt_ms(created_ms: u64, now_ms: u64) -> u32 {
+    u32::try_from(now_ms.saturating_sub(created_ms)).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    use super::*;
+
+    #[test]
+    fn ids_are_22_chars_url_safe_and_unique() {
+        let s = LoadStore::new(10_000);
+        let ids: HashSet<String> = (0..2000).map(|_| s.create(0)).collect();
+        assert_eq!(ids.len(), 2000);
+        for id in &ids {
+            assert_eq!(id.len(), 22);
+            assert!(
+                id.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            );
+        }
+    }
+
+    #[test]
+    fn records_fetches_with_elapsed_time() {
+        let s = LoadStore::new(10);
+        let id = s.create(1_000);
+        assert!(s.record_fetch(&id, FetchKind::Css, 1_040));
+        assert!(s.record_fetch(&id, FetchKind::Image, 1_100));
+        let obs = s.get(&id, 1_200).unwrap();
+        assert_eq!(obs.created_ms, 1_000);
+        assert_eq!(
+            obs.fetches,
+            vec![
+                Fetch {
+                    k: FetchKind::Css,
+                    dt_ms: 40
+                },
+                Fetch {
+                    k: FetchKind::Image,
+                    dt_ms: 100
+                }
+            ]
+        );
+        assert_eq!(obs.hidden_script, None);
+        assert_eq!(obs.hidden_image, None);
+    }
+
+    #[test]
+    fn unknown_loads_are_refused() {
+        let s = LoadStore::new(10);
+        assert!(!s.record_fetch("nope", FetchKind::Css, 0));
+        assert!(!s.record_hidden("nope", HiddenVariant::Script, true, 0));
+        assert_eq!(s.get("nope", 0), None);
+        s.remove("nope");
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn first_hidden_hit_wins_per_variant() {
+        let s = LoadStore::new(10);
+        let id = s.create(0);
+        assert!(s.record_hidden(&id, HiddenVariant::Script, false, 50));
+        assert!(s.record_hidden(&id, HiddenVariant::Script, true, 90));
+        assert!(s.record_hidden(&id, HiddenVariant::Image, true, 70));
+        assert!(s.record_hidden(&id, HiddenVariant::Image, false, 80));
+        let obs = s.get(&id, 100).unwrap();
+        assert_eq!(
+            obs.hidden_script,
+            Some(Hidden {
+                dt_ms: 50,
+                script_hdrs: false
+            })
+        );
+        assert_eq!(
+            obs.hidden_image,
+            Some(Hidden {
+                dt_ms: 70,
+                script_hdrs: true
+            })
+        );
+    }
+
+    #[test]
+    fn ttl_expiry() {
+        let s = LoadStore::new(10);
+        let id = s.create(1_000);
+        let last_ok = 1_000 + LoadStore::TTL_MS - 1;
+        assert!(s.get(&id, last_ok).is_some());
+        assert!(s.record_fetch(&id, FetchKind::Script, last_ok));
+        let dead = 1_000 + LoadStore::TTL_MS;
+        assert!(!s.record_fetch(&id, FetchKind::Script, dead));
+        assert!(!s.record_hidden(&id, HiddenVariant::Image, false, dead));
+        assert_eq!(s.get(&id, dead), None);
+        assert!(s.is_empty(), "expired entries are swept on access");
+    }
+
+    #[test]
+    fn expired_loads_are_swept_on_create() {
+        let s = LoadStore::new(10);
+        for _ in 0..5 {
+            s.create(0);
+        }
+        let fresh = s.create(LoadStore::TTL_MS);
+        assert_eq!(s.len(), 1);
+        assert!(s.get(&fresh, LoadStore::TTL_MS).is_some());
+    }
+
+    #[test]
+    fn capacity_evicts_oldest_first() {
+        let s = LoadStore::new(3);
+        let ids: Vec<String> = (0..3).map(|i| s.create(i)).collect();
+        let d = s.create(3);
+        assert_eq!(s.len(), 3);
+        assert_eq!(s.get(&ids[0], 4), None);
+        assert!(s.get(&ids[1], 4).is_some());
+        let e = s.create(4);
+        assert_eq!(s.len(), 3);
+        assert_eq!(s.get(&ids[1], 5), None);
+        for live in [&ids[2], &d, &e] {
+            assert!(s.get(live, 5).is_some());
+        }
+    }
+
+    #[test]
+    fn removed_loads_do_not_count_toward_capacity() {
+        let s = LoadStore::new(2);
+        let a = s.create(0);
+        let b = s.create(1);
+        s.remove(&a);
+        let c = s.create(2);
+        assert_eq!(s.get(&a, 3), None);
+        assert!(s.get(&b, 3).is_some());
+        assert!(s.get(&c, 3).is_some());
+    }
+
+    #[test]
+    fn zero_capacity_still_holds_one() {
+        let s = LoadStore::new(0);
+        let a = s.create(0);
+        let b = s.create(1);
+        assert_eq!(s.get(&a, 2), None);
+        assert!(s.get(&b, 2).is_some());
+    }
+
+    #[test]
+    fn fetches_are_capped() {
+        let s = LoadStore::new(10);
+        let id = s.create(0);
+        for i in 0..(LoadStore::MAX_FETCHES as u64 + 10) {
+            assert!(s.record_fetch(&id, FetchKind::Image, i));
+        }
+        let fetches = s.get(&id, 100).unwrap().fetches;
+        assert_eq!(fetches.len(), LoadStore::MAX_FETCHES);
+        assert_eq!(
+            fetches.last().unwrap().dt_ms,
+            LoadStore::MAX_FETCHES as u32 - 1
+        );
+    }
+
+    #[test]
+    fn remove_forgets_the_load() {
+        let s = LoadStore::new(10);
+        let id = s.create(0);
+        s.remove(&id);
+        assert_eq!(s.get(&id, 1), None);
+        assert!(!s.record_fetch(&id, FetchKind::Css, 1));
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn concurrent_create_and_record() {
+        let s = Arc::new(LoadStore::new(100_000));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let s = Arc::clone(&s);
+                std::thread::spawn(move || {
+                    (0..200)
+                        .map(|i| {
+                            let id = s.create(i);
+                            assert!(s.record_fetch(&id, FetchKind::Css, i + 5));
+                            assert!(s.record_hidden(&id, HiddenVariant::Script, true, i + 6));
+                            id
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let ids: Vec<String> = handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect();
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 1600);
+        assert_eq!(s.len(), 1600);
+        for id in &ids {
+            let obs = s.get(id, 1_000).unwrap();
+            assert_eq!(obs.fetches.len(), 1);
+            assert_eq!(obs.fetches[0].dt_ms, 5);
+            assert_eq!(
+                obs.hidden_script,
+                Some(Hidden {
+                    dt_ms: 6,
+                    script_hdrs: true
+                })
+            );
+        }
     }
 }

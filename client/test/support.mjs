@@ -1,0 +1,315 @@
+// Test support: builds client/dist when stale, loads the real WASM, and fakes the DOM,
+// the service and workers. Not a test file itself.
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const dist = `${root}client/dist/`;
+const outputs = ['loader.js', 'widget.js', 'worker.js', 'client.js', 'client_bg.wasm'];
+
+function newest(dir, ext) {
+  let t = 0;
+  for (const f of readdirSync(dir)) if (f.endsWith(ext)) t = Math.max(t, statSync(dir + f).mtimeMs);
+  return t;
+}
+
+function ensureBuilt() {
+  const sources = Math.max(
+    newest(`${root}client/src/`, '.js'),
+    newest(`${root}crates/detomate-client/src/`, '.rs'),
+    newest(`${root}crates/detomate-pow/src/`, '.rs'),
+  );
+  const stale = outputs.some((f) => !existsSync(dist + f) || statSync(dist + f).mtimeMs < sources);
+  if (!stale) return;
+  const r = spawnSync('bash', [`${root}client/build.sh`], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`client/build.sh failed:\n${r.stdout}\n${r.stderr}`);
+}
+
+ensureBuilt();
+const glue = await import(pathToFileURL(`${dist}client.js`).href);
+glue.initSync({ module: readFileSync(`${dist}client_bg.wasm`) });
+
+export const loader = await import(pathToFileURL(`${dist}loader.js`).href);
+export const { solveJob } = await import(pathToFileURL(`${dist}worker.js`).href);
+
+export const b64uDecode = (s) => Buffer.from(s, 'base64url');
+export const b64uEncode = (b) => Buffer.from(b).toString('base64url');
+
+// ---- minimal DOM -----------------------------------------------------------------------
+
+function matcher(selector) {
+  const m = /^([a-z]*)((?:\[[a-z-]+="[^"]*"\])*)$/.exec(selector);
+  if (!m) throw new Error(`fake DOM: unsupported selector ${selector}`);
+  const attrs = [...m[2].matchAll(/\[([a-z-]+)="([^"]*)"\]/g)].map((a) => [a[1], a[2]]);
+  return (el) => (!m[1] || el.tag === m[1]) && attrs.every(([k, v]) => el.getAttribute(k) === v);
+}
+
+export class El {
+  constructor(tag) {
+    this.tag = tag;
+    this.attrs = new Map();
+    this.children = [];
+    this.parentNode = null;
+    this.text = '';
+    this.listeners = new Map();
+    this.events = [];
+    this.focused = false;
+  }
+  setAttribute(k, v) {
+    this.attrs.set(k, String(v));
+  }
+  getAttribute(k) {
+    return this.attrs.has(k) ? this.attrs.get(k) : null;
+  }
+  get textContent() {
+    return this.text;
+  }
+  set textContent(v) {
+    this.text = String(v);
+    this.children = [];
+  }
+  get nextSibling() {
+    const sibs = this.parentNode.children;
+    return sibs[sibs.indexOf(this) + 1] || null;
+  }
+  appendChild(c) {
+    c.remove();
+    c.parentNode = this;
+    this.children.push(c);
+    return c;
+  }
+  insertBefore(c, ref) {
+    c.remove();
+    c.parentNode = this;
+    this.children.splice(ref ? this.children.indexOf(ref) : this.children.length, 0, c);
+    return c;
+  }
+  remove() {
+    if (this.parentNode) this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1);
+    this.parentNode = null;
+  }
+  closest(tag) {
+    for (let e = this; e; e = e.parentNode) if (e.tag === tag) return e;
+    return null;
+  }
+  querySelectorAll(selector) {
+    const match = matcher(selector);
+    const out = [];
+    const walk = (e) => {
+      for (const c of e.children) {
+        if (match(c)) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] || null;
+  }
+  addEventListener(type, fn) {
+    this.listeners.set(type, fn);
+  }
+  click() {
+    return this.listeners.get('click')();
+  }
+  dispatchEvent(ev) {
+    this.events.push(ev);
+    return true;
+  }
+  focus() {
+    this.focused = true;
+  }
+}
+
+export class Doc {
+  constructor() {
+    this.body = new El('body');
+    this.baseURI = 'https://site.example/page';
+  }
+  createElement(tag) {
+    return new El(tag);
+  }
+  querySelector(s) {
+    return this.body.querySelector(s);
+  }
+  getElementById(id) {
+    return this.body.querySelector(`[id="${id}"]`);
+  }
+}
+
+/** Interstitial page: `<main>` holding the embedded challenge JSON. */
+export function interstitialDoc(challenge) {
+  const doc = new Doc();
+  const main = doc.body.appendChild(new El('main'));
+  const json = main.appendChild(new El('script'));
+  json.setAttribute('id', 'detomate-challenge');
+  json.textContent = JSON.stringify(challenge);
+  return doc;
+}
+
+/** Widget page: `<form><script data-field=...></form>`; returns the pieces. */
+export function widgetDoc(attrs = {}, withForm = true) {
+  const doc = new Doc();
+  const form = withForm ? doc.body.appendChild(new El('form')) : null;
+  const script = (form || doc.body).appendChild(new El('script'));
+  for (const [k, v] of Object.entries(attrs)) script.setAttribute(`data-${k}`, v);
+  return { doc, form, script };
+}
+
+export const statusOf = (doc) => doc.querySelector('[role="status"]');
+
+// ---- fake service, location, worker ---------------------------------------------------------
+
+const ORIGIN = 'https://svc.example';
+const P = '/__detomate';
+
+export function probe(overrides = {}) {
+  const load = 'LOAD'.repeat(5) + 'xy';
+  return {
+    v: 1,
+    next: 'probe',
+    load,
+    chal: 'signed-challenge-token',
+    prefix: b64uEncode(Buffer.from('0123456789abcdef')),
+    bits: 8,
+    count: 4,
+    ttl_s: 300,
+    h: `${P}/h/${load}`,
+    hi: `${P}/hi/${load}`,
+    api: `${P}/api/answer`,
+    ...overrides,
+  };
+}
+
+/**
+ * Mock `fetch`. `start` is the body returned by /api/start; `answers` is a queue of
+ * `[httpStatus, body]` for /api/answer (the last one repeats).
+ */
+export function mockFetch({ start = probe(), answers = [[200, passBody()]] } = {}) {
+  const log = [];
+  let i = 0;
+  const reply = (status, body) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => {
+      if (body === undefined) throw new SyntaxError('no body');
+      return body;
+    },
+  });
+  const fetch = async (url, init = {}) => {
+    const u = new URL(url);
+    const entry = { url, path: u.pathname, init, body: init.body ? JSON.parse(init.body) : undefined };
+    log.push(entry);
+    if (u.pathname === `${P}/api/start`) return reply(200, start);
+    if (u.pathname === `${P}/api/answer`) {
+      const [status, body] = answers[Math.min(i++, answers.length - 1)];
+      return reply(status, body);
+    }
+    if (u.pathname.startsWith(`${P}/h/`)) return reply(204);
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  return { fetch, log, answers: () => log.filter((e) => e.path === `${P}/api/answer`) };
+}
+
+export const passBody = () => ({ v: 1, next: 'pass', pass: 'NOTE.abc', exp: 1767225600, trust: 'full' });
+export const errorBody = (error) => [400, { v: 1, error }];
+
+export function fakeLocation() {
+  const calls = [];
+  return {
+    origin: ORIGIN,
+    calls,
+    replace: (u) => calls.push(['replace', u]),
+    assign: (u) => calls.push(['assign', u]),
+    reload: () => calls.push(['reload']),
+  };
+}
+
+/** Worker double running the real `worker.js` solver. */
+export class RealWorker {
+  constructor() {
+    this.terminated = false;
+  }
+  postMessage(job) {
+    solveJob(job).then(
+      (nonces) => this.onmessage?.({ data: { nonces } }),
+      () => this.onmessage?.({ data: { error: 'x' } }),
+    );
+  }
+  terminate() {
+    this.terminated = true;
+  }
+}
+
+/** Worker that never answers. */
+export class HungWorker extends RealWorker {
+  postMessage() {}
+}
+
+export function makeEnv(overrides = {}) {
+  const loc = fakeLocation();
+  const server = overrides.server || mockFetch();
+  const workers = [];
+  const env = {
+    fetch: server.fetch,
+    document: overrides.document,
+    location: loc,
+    dateNow: () => Date.now(),
+    perfNow: () => performance.now(),
+    timeZone: () => 'Europe/London',
+    setTimeout: (f, ms) => setTimeout(f, ms),
+    clearTimeout: (t) => clearTimeout(t),
+    createWorker: () => {
+      const w = new (overrides.Worker || RealWorker)();
+      workers.push(w);
+      return w;
+    },
+    CustomEvent,
+    ...overrides.env,
+  };
+  return { env, loc, server, workers };
+}
+
+export const interstitialCfg = (ret = '/page?a=1&b=%20x#frag') => ({
+  mode: 'interstitial',
+  ret,
+  api: `${ORIGIN}${P}`,
+  origin: ORIGIN,
+  field: 'detomate',
+  anchor: null,
+});
+
+export const widgetCfg = (script, field = 'detomate') => ({
+  mode: 'widget',
+  ret: null,
+  api: `${ORIGIN}${P}`,
+  origin: ORIGIN,
+  field,
+  anchor: script,
+});
+
+/** Check every nonce against the puzzle bound to the submitted `s0`, with node:crypto. */
+export function assertSolution(assert, answer, prefixB64, bits) {
+  const prefix = b64uDecode(prefixB64);
+  const signalsHash = createHash('sha256').update(b64uDecode(answer.s0)).digest();
+  let last = -1;
+  for (const n of answer.nonces) {
+    assert.ok(Number.isSafeInteger(n) && n > last, `nonce ${n} increasing integer`);
+    last = n;
+    const nonce = Buffer.alloc(8);
+    nonce.writeBigUInt64LE(BigInt(n));
+    const d = createHash('sha256').update(prefix).update(signalsHash).update(nonce).digest();
+    let zeros = 0;
+    for (const byte of d) {
+      if (byte === 0) zeros += 8;
+      else {
+        zeros += Math.clz32(byte) - 24;
+        break;
+      }
+    }
+    assert.ok(zeros >= bits, `nonce ${n} has ${zeros} < ${bits} zero bits`);
+  }
+}

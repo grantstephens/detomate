@@ -1,1 +1,1064 @@
-//! PLACEHOLDER: owned by ServiceCore (docs/contracts/service-protocol.md).
+//! The evaluation pipeline: forward-auth check, widget start, answer, no-script continue,
+//! pass notes and the interstitial page. Nothing here touches sockets; every function takes
+//! `now_ms` as a parameter.
+
+use std::collections::BTreeMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use detomate_core::{
+    Decision, Engine, EngineError, Exit, Funnel, GateAction, GateRequest, GateSet, Report,
+    StageMix, Trust, startup_report,
+};
+use detomate_modules::ua;
+use detomate_pow::DifficultyRange;
+use detomate_proto::{Scores, Signals, Stage, Value};
+use detomate_token::{CHALLENGE_TTL_SECS, MAX_TOKEN_LEN, TokenError, TokenService};
+use http::{HeaderMap, header};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use crate::asn::{AsnDb, IpToAsnTsv, NullAsnDb};
+use crate::config::{Config, ConfigError};
+use crate::observe::LoadStore;
+use crate::record::Recorder;
+use crate::signals::{self, EdgeConfig, RequestMeta};
+use crate::storage::FileSecretStorage;
+
+/// Wall clock in unix milliseconds.
+pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// The system clock.
+pub fn system_clock() -> Clock {
+    Arc::new(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    })
+}
+
+/// Name of the admission cookie.
+pub const COOKIE_NAME: &str = "detomate_pass";
+/// Lifetime of the pass note handed to a gate.
+pub const GATE_TOKEN_TTL_SECS: u64 = 300;
+/// Keys only the server may put into a module payload.
+const RESERVED_KEYS: [&str; 3] = ["hps", "srv_dt_ms", "html_age_ms"];
+/// Largest accepted `nonces` array (the puzzle never asks for more).
+const MAX_NONCES: usize = detomate_pow::MAX_COUNT as usize;
+/// Nonces are JSON integers a browser can count to.
+const MAX_NONCE: u64 = 1 << 53;
+const MAX_RETURN_LEN: usize = 2048;
+const MAX_LABEL_LEN: usize = 64;
+
+const INTERSTITIAL: &str = include_str!("../templates/interstitial.html");
+
+/// What the HTTP layer knows about the connection.
+#[derive(Clone, Copy, Debug)]
+pub struct PeerInfo {
+    pub addr: SocketAddr,
+    /// Smoothed TCP RTT of the accepted connection, if it could be read.
+    pub rtt_us: Option<u32>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum BuildError {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    Engine(#[from] EngineError),
+    #[error("{what}: {source}")]
+    Io {
+        what: &'static str,
+        source: std::io::Error,
+    },
+}
+
+impl BuildError {
+    fn io(what: &'static str) -> impl FnOnce(std::io::Error) -> Self {
+        move |source| Self::Io { what, source }
+    }
+}
+
+/// A request failure with its wire code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApiError {
+    BadRequest,
+    TooLarge,
+    Expired,
+    Replayed,
+    BadSolution,
+    UnknownLoad,
+    Unsupported,
+    /// Our own failure (storage, randomness). Not in the contract's list; always a 500.
+    Internal,
+}
+
+impl ApiError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::BadRequest => "bad_request",
+            Self::TooLarge => "too_large",
+            Self::Expired => "expired",
+            Self::Replayed => "replayed",
+            Self::BadSolution => "bad_solution",
+            Self::UnknownLoad => "unknown_load",
+            Self::Unsupported => "unsupported",
+            Self::Internal => "internal",
+        }
+    }
+
+    pub fn status(self) -> u16 {
+        match self {
+            Self::BadRequest | Self::Unsupported => 400,
+            Self::TooLarge => 413,
+            Self::Expired => 410,
+            Self::Replayed => 409,
+            Self::BadSolution => 422,
+            Self::UnknownLoad => 404,
+            Self::Internal => 500,
+        }
+    }
+}
+
+fn token_err(e: TokenError) -> ApiError {
+    match e {
+        TokenError::Expired => ApiError::Expired,
+        TokenError::Replayed => ApiError::Replayed,
+        TokenError::Pow(_) => ApiError::BadSolution,
+        TokenError::Storage(_) | TokenError::Rng => {
+            tracing::error!("token service failed: {e}");
+            ApiError::Internal
+        }
+        _ => ApiError::BadRequest,
+    }
+}
+
+/// The `Next` response object.
+#[derive(Debug, Serialize)]
+pub struct Next {
+    v: u8,
+    #[serde(flatten)]
+    pub kind: NextKind,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "next", rename_all = "lowercase")]
+pub enum NextKind {
+    Pass {
+        pass: String,
+        exp: u64,
+        trust: &'static str,
+    },
+    Probe(ProbeInfo),
+    Gate {
+        url: String,
+    },
+    Refuse,
+}
+
+impl Next {
+    fn new(kind: NextKind) -> Self {
+        Self { v: 1, kind }
+    }
+}
+
+/// A challenge ready to hand to a client.
+#[derive(Debug, Serialize)]
+pub struct ProbeInfo {
+    pub load: String,
+    pub chal: String,
+    pub prefix: String,
+    pub bits: u8,
+    pub count: u8,
+    pub ttl_s: u64,
+    pub h: String,
+    pub hi: String,
+    pub api: String,
+}
+
+/// What `P/check` tells the proxy.
+#[derive(Debug)]
+pub enum Checked {
+    /// A service path: always allowed.
+    Open,
+    /// A valid pass note.
+    Note {
+        band: u8,
+    },
+    /// Looks fine; let through with score headers.
+    Clean {
+        scores: Scores,
+        trust: Trust,
+    },
+    /// Needs a probe; the page to show.
+    Interstitial(String),
+    Redirect(String),
+    Refuse,
+}
+
+/// Result of `P/api/answer`.
+#[derive(Debug)]
+pub struct Answered {
+    pub next: Next,
+    /// The note to set as a cookie (interstitial mode, passed).
+    pub cookie_note: Option<String>,
+}
+
+/// Result of `P/continue`.
+#[derive(Debug)]
+pub enum Continued {
+    Expired,
+    Refuse,
+    Go { to: String, note: Option<String> },
+}
+
+enum Verdict {
+    Pass(Trust),
+    Probe,
+    Redirect(String),
+    Refuse,
+}
+
+#[derive(Deserialize)]
+struct AnswerBody {
+    mode: AnswerMode,
+    load: String,
+    chal: String,
+    nonces: Vec<u64>,
+    s0: String,
+    #[serde(default)]
+    s1: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum AnswerMode {
+    Widget,
+    Interstitial,
+}
+
+/// Everything a request needs, built once at startup.
+pub struct Flow {
+    pub config: Config,
+    pub engine: Engine,
+    pub funnel: Funnel,
+    pub gates: GateSet,
+    pub tokens: TokenService,
+    pub loads: LoadStore,
+    pub asn: Arc<dyn AsnDb>,
+    pub mix: StageMix,
+    pub edge: EdgeConfig,
+    range: DifficultyRange,
+    recorder: Option<Recorder>,
+    clock: Clock,
+}
+
+impl Flow {
+    /// Validate `config`, load the secret, key and ASN files and build the engine.
+    /// The returned report is what the owner should read before going live.
+    pub fn new(config: Config, clock: Clock, gates: GateSet) -> Result<(Self, Report), BuildError> {
+        config.validate()?;
+        let edge = config
+            .edge_config()
+            .map_err(BuildError::io("net.edge_key_file"))?;
+        // What this deployment provides follows from how it is set up, so the startup report
+        // is about the real thing: it always serves the client script.
+        let mut engine_cfg = config.engine.clone();
+        engine_cfg.caps.script = true;
+        engine_cfg.caps.edge =
+            config.net.mode == signals::NetModeCfg::Cdn && edge.edge_key.is_some();
+        engine_cfg.caps.direct = config.net.mode == signals::NetModeCfg::Direct;
+        let engine = Engine::new(engine_cfg, detomate_modules::all())?;
+        let asn: Arc<dyn AsnDb> = match &config.net.asn_tsv {
+            Some(p) => Arc::new(IpToAsnTsv::load(p).map_err(BuildError::io("net.asn_tsv"))?),
+            None => Arc::new(NullAsnDb),
+        };
+        let storage = FileSecretStorage::open(&config.service.secret_file)
+            .map_err(BuildError::io("service.secret_file"))?;
+        let recorder = config
+            .record
+            .dir
+            .as_ref()
+            .map(Recorder::new)
+            .transpose()
+            .map_err(BuildError::io("record.dir"))?;
+        let mut report = startup_report(&engine, &gates);
+        if config.net.mode == signals::NetModeCfg::Cdn {
+            if edge.edge_key.is_none() {
+                report.warnings.push("net.mode is cdn but net.edge_key_file is not set: every edge header will be ignored".into());
+            }
+            if edge.trusted_proxies.is_empty() {
+                report.warnings.push("net.mode is cdn but net.trusted_proxies is empty: every edge header will be ignored".into());
+            }
+        }
+        let flow = Self {
+            funnel: Funnel::new(engine.config()),
+            range: DifficultyRange {
+                min_bits: config.stage2.min_bits,
+                max_bits: config.stage2.max_bits,
+            },
+            tokens: TokenService::new(Arc::new(storage)),
+            loads: LoadStore::new(config.service.max_loads),
+            mix: StageMix::new(),
+            engine,
+            gates,
+            asn,
+            edge,
+            recorder,
+            clock,
+            config,
+        };
+        Ok((flow, report))
+    }
+
+    /// Read the clock. Handlers call this once per request.
+    pub fn now_ms(&self) -> u64 {
+        (self.clock)()
+    }
+
+    pub fn prefix(&self) -> &str {
+        &self.config.service.prefix
+    }
+
+    fn is_trusted(&self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        self.edge.trusted_proxies.iter().any(|n| n.contains(&ip))
+    }
+
+    /// Forward-auth: what to tell the proxy about the original request.
+    pub fn check(
+        &self,
+        peer: PeerInfo,
+        headers: &HeaderMap,
+        now_ms: u64,
+    ) -> Result<Checked, ApiError> {
+        let uri = self
+            .is_trusted(peer.addr.ip())
+            .then(|| header_str(headers, "x-forwarded-uri"))
+            .flatten()
+            .filter(|u| u.starts_with('/'));
+        if uri.is_some_and(|u| self.is_service_path(u)) {
+            return Ok(Checked::Open);
+        }
+        if let Some(note) = pass_cookie(headers)
+            && let Ok(p) = self.tokens.verify_pass(note, now_ms / 1000)
+        {
+            return Ok(Checked::Note { band: p.band });
+        }
+        let (scores, _, verdict) = self.passive(peer, headers, now_ms)?;
+        Ok(match verdict {
+            Verdict::Pass(trust) => Checked::Clean { scores, trust },
+            Verdict::Probe => {
+                let probe = self.issue_probe(now_ms, scores.auto)?;
+                let load = probe.load.clone();
+                let next = Next::new(NextKind::Probe(probe));
+                Checked::Interstitial(self.interstitial(
+                    &next,
+                    &load,
+                    uri.map_or("/", sanitize_return),
+                ))
+            }
+            Verdict::Redirect(url) => Checked::Redirect(url),
+            Verdict::Refuse => Checked::Refuse,
+        })
+    }
+
+    /// Widget entry: the passive stage, then a challenge.
+    pub fn start(
+        &self,
+        peer: PeerInfo,
+        headers: &HeaderMap,
+        now_ms: u64,
+    ) -> Result<Next, ApiError> {
+        let (scores, sig, verdict) = self.passive(peer, headers, now_ms)?;
+        Ok(Next::new(match verdict {
+            Verdict::Pass(trust) => self.pass_kind(&scores, &sig, trust, now_ms)?.0,
+            Verdict::Probe => NextKind::Probe(self.issue_probe(now_ms, scores.auto)?),
+            Verdict::Redirect(url) => NextKind::Gate { url },
+            Verdict::Refuse => NextKind::Refuse,
+        }))
+    }
+
+    /// Redeem a solved challenge and decide.
+    pub fn answer(
+        &self,
+        peer: PeerInfo,
+        headers: &HeaderMap,
+        body: &[u8],
+        now_ms: u64,
+    ) -> Result<Answered, ApiError> {
+        let req: AnswerBody = parse_body(body)?;
+        if req.nonces.len() > MAX_NONCES
+            || req.nonces.iter().any(|&n| n >= MAX_NONCE)
+            || req.chal.len() > MAX_TOKEN_LEN
+        {
+            return Err(ApiError::BadRequest);
+        }
+        let Some(obs) = self.loads.get(&req.load, now_ms) else {
+            // A load that is gone while its challenge is still valid and bound to it was spent
+            // by an earlier answer.
+            let spent = self
+                .tokens
+                .open_challenge(&req.chal, now_ms)
+                .is_ok_and(|ch| bound_to(&ch.ctx, &req.load));
+            return Err(if spent {
+                ApiError::Replayed
+            } else {
+                ApiError::UnknownLoad
+            });
+        };
+        let ch = self
+            .tokens
+            .open_challenge(&req.chal, now_ms)
+            .map_err(token_err)?;
+        if !bound_to(&ch.ctx, &req.load) {
+            return Err(ApiError::BadRequest);
+        }
+        let s0 = B64.decode(&req.s0).map_err(|_| ApiError::BadRequest)?;
+        let signals_hash: [u8; 32] = Sha256::digest(&s0).into();
+        // Payload problems are reported before the challenge is burnt.
+        let mut payload = self.merge_payload(&s0, req.s1.unwrap_or_default())?;
+        let redeemed = self
+            .tokens
+            .redeem(&req.chal, signals_hash, &req.nonces, now_ms)
+            .map_err(token_err)?;
+
+        let elapsed = redeemed.elapsed_ms(now_ms);
+        let mut sig = self.extract(peer, headers, now_ms);
+        sig.caps.script = true;
+        sig.fetches = obs.fetches;
+        sig.hidden = obs.hidden_script;
+        // Bracket the solve between the hidden hit (sent right before it starts) and the
+        // answer: both cross the network once, so the RTT cancels. Without a hit, fall back
+        // to the whole issue-to-answer time minus the RTT (includes page and script load).
+        let (solve_ms, rtt_ms) = match sig.hidden {
+            Some(h) => (
+                now_ms.saturating_sub(obs.created_ms.saturating_add(u64::from(h.dt_ms))),
+                0.0,
+            ),
+            None => (elapsed, f64::from(sig.tcp_rtt_us.unwrap_or(0)) / 1000.0),
+        };
+        if let Some(hps) = detomate_pow::hash_rate(&ch.puzzle, solve_ms as f64, rtt_ms) {
+            payload
+                .entry("hash_rate_vs_device".into())
+                .or_default()
+                .insert("hps".into(), json!(hps));
+        }
+        payload
+            .entry("clock_tz_consistency".into())
+            .or_default()
+            .insert("srv_dt_ms".into(), json!(elapsed));
+        payload
+            .entry("resource_fetch_coherence".into())
+            .or_default()
+            .insert(
+                "html_age_ms".into(),
+                json!(now_ms.saturating_sub(obs.created_ms)),
+            );
+
+        let cli = to_cli(payload);
+        let (scores, decision) =
+            self.evaluate(Stage::Probe, now_ms, &sig, &cli, true, self.label(headers));
+        self.loads.remove(&req.load);
+        let (kind, note) = match self.resolve(decision, &scores, &sig, true, now_ms)? {
+            Verdict::Pass(trust) => {
+                let (kind, note) = self.pass_kind(&scores, &sig, trust, now_ms)?;
+                (kind, Some(note))
+            }
+            Verdict::Redirect(url) => (NextKind::Gate { url }, None),
+            Verdict::Probe | Verdict::Refuse => (NextKind::Refuse, None),
+        };
+        Ok(Answered {
+            next: Next::new(kind),
+            cookie_note: note.filter(|_| req.mode == AnswerMode::Interstitial),
+        })
+    }
+
+    /// No-script continuation of an interstitial.
+    pub fn cont(
+        &self,
+        peer: PeerInfo,
+        headers: &HeaderMap,
+        load: &str,
+        ret: &str,
+        now_ms: u64,
+    ) -> Result<Continued, ApiError> {
+        let Some(obs) = self.loads.get(load, now_ms) else {
+            return Ok(Continued::Expired);
+        };
+        let mut sig = self.extract(peer, headers, now_ms);
+        sig.caps.script = false;
+        sig.fetches = obs.fetches;
+        sig.hidden = obs.hidden_image;
+        let cli = to_cli(BTreeMap::from([(
+            "resource_fetch_coherence".to_owned(),
+            serde_json::Map::from_iter([(
+                "html_age_ms".to_owned(),
+                json!(now_ms.saturating_sub(obs.created_ms)),
+            )]),
+        )]));
+        let (scores, decision) =
+            self.evaluate(Stage::Probe, now_ms, &sig, &cli, false, self.label(headers));
+        self.loads.remove(load);
+        Ok(
+            match self.resolve(decision, &scores, &sig, false, now_ms)? {
+                Verdict::Pass(_) => {
+                    let (note, _) =
+                        self.issue_note(&scores, &sig, self.config.service.pass_ttl_secs, now_ms)?;
+                    Continued::Go {
+                        to: sanitize_return(ret).to_owned(),
+                        note: Some(note),
+                    }
+                }
+                Verdict::Redirect(url) => Continued::Go {
+                    to: url,
+                    note: None,
+                },
+                Verdict::Probe | Verdict::Refuse => Continued::Refuse,
+            },
+        )
+    }
+
+    /// `P/api/verify` body for a request body.
+    pub fn verify(&self, body: &[u8], now_ms: u64) -> Result<serde_json::Value, ApiError> {
+        #[derive(Deserialize)]
+        struct Body {
+            pass: String,
+        }
+        let b: Body = parse_body(body)?;
+        Ok(match self.tokens.verify_pass(&b.pass, now_ms / 1000) {
+            Ok(p) => json!({"v": 1, "ok": true, "band": p.band, "exp": p.exp}),
+            Err(_) => json!({"v": 1, "ok": false}),
+        })
+    }
+
+    /// Stage 1 for a request: scores, signals and what to do.
+    fn passive(
+        &self,
+        peer: PeerInfo,
+        headers: &HeaderMap,
+        now_ms: u64,
+    ) -> Result<(Scores, Signals, Verdict), ApiError> {
+        let sig = self.extract(peer, headers, now_ms);
+        let (scores, decision) = self.evaluate(
+            Stage::Passive,
+            now_ms,
+            &sig,
+            &BTreeMap::new(),
+            true,
+            self.label(headers),
+        );
+        let verdict = self.resolve(decision, &scores, &sig, true, now_ms)?;
+        Ok((scores, sig, verdict))
+    }
+
+    fn extract(&self, peer: PeerInfo, headers: &HeaderMap, now_ms: u64) -> Signals {
+        let meta = RequestMeta {
+            peer: peer.addr,
+            headers,
+            tcp_rtt_us: peer.rtt_us,
+            now_ms,
+        };
+        let ex = signals::extract(&self.edge, &meta, &*self.asn);
+        for w in &ex.warnings {
+            tracing::warn!("{w}");
+        }
+        ex.signals
+    }
+
+    fn evaluate(
+        &self,
+        stage: Stage,
+        now_ms: u64,
+        sig: &Signals,
+        cli: &BTreeMap<String, Value>,
+        script_capable: bool,
+        label: Option<&str>,
+    ) -> (Scores, Decision) {
+        let out = self.engine.evaluate(stage, now_ms, sig, cli);
+        let decision =
+            self.funnel
+                .decide(stage, &out.scores, out.strong, script_capable, &self.gates);
+        if let Some(exit) = Exit::of(stage, &decision) {
+            self.mix.record(exit);
+        }
+        if let Some(r) = &self.recorder {
+            r.write(now_ms, stage, sig, cli, &out.scores, label);
+        }
+        (out.scores, decision)
+    }
+
+    /// Turn a funnel decision into something to act on. Heavy is not built: it goes to the
+    /// cheapest gate.
+    fn resolve(
+        &self,
+        decision: Decision,
+        scores: &Scores,
+        sig: &Signals,
+        script_capable: bool,
+        now_ms: u64,
+    ) -> Result<Verdict, ApiError> {
+        let index = match decision {
+            Decision::Pass { trust } => return Ok(Verdict::Pass(trust)),
+            Decision::Probe => return Ok(Verdict::Probe),
+            Decision::Block => return Ok(Verdict::Refuse),
+            Decision::Gate(i) => i,
+            Decision::Heavy => {
+                tracing::info!("heavy stage not built; using the cheapest gate");
+                self.mix.record(Exit::Gated);
+                (0..)
+                    .map_while(|i| self.gates.get(i).map(|g| (g.cost(), i)))
+                    .min()
+                    .map_or(0, |(_, i)| i)
+            }
+        };
+        let Some(gate) = self.gates.get(index) else {
+            return Ok(Verdict::Refuse);
+        };
+        let (token, _) = self.issue_note(scores, sig, GATE_TOKEN_TTL_SECS, now_ms)?;
+        let req = GateRequest {
+            scores: scores.clone(),
+            token,
+        };
+        Ok(match gate.handle(&req) {
+            GateAction::Allow => Verdict::Pass(if script_capable {
+                Trust::Full
+            } else {
+                Trust::Low
+            }),
+            GateAction::Redirect(url) => Verdict::Redirect(append_token(&url, &req.token)),
+            GateAction::Refuse => Verdict::Refuse,
+        })
+    }
+
+    /// A load and a challenge bound to it.
+    fn issue_probe(&self, now_ms: u64, auto: f32) -> Result<ProbeInfo, ApiError> {
+        let load = self.loads.create(now_ms);
+        let (bits, count) = (
+            detomate_pow::difficulty(f64::from(auto), self.range),
+            self.config.stage2.count,
+        );
+        let ctx: [u8; 32] = Sha256::digest(load.as_bytes()).into();
+        let issued = self
+            .tokens
+            .issue_challenge(Stage::Probe, bits, count, Some(&ctx), now_ms)
+            .and_then(|chal| Ok((self.tokens.open_challenge(&chal, now_ms)?, chal)));
+        let (open, chal) = match issued {
+            Ok(x) => x,
+            Err(e) => {
+                self.loads.remove(&load);
+                return Err(token_err(e));
+            }
+        };
+        let p = self.prefix();
+        Ok(ProbeInfo {
+            prefix: B64.encode(open.puzzle.prefix()),
+            bits,
+            count,
+            ttl_s: CHALLENGE_TTL_SECS,
+            h: format!("{p}/h/{load}"),
+            hi: format!("{p}/hi/{load}"),
+            api: format!("{p}/api/answer"),
+            load,
+            chal,
+        })
+    }
+
+    /// The `pass` response for a client that was let in, with its note.
+    fn pass_kind(
+        &self,
+        scores: &Scores,
+        sig: &Signals,
+        trust: Trust,
+        now_ms: u64,
+    ) -> Result<(NextKind, String), ApiError> {
+        let (note, exp) =
+            self.issue_note(scores, sig, self.config.service.pass_ttl_secs, now_ms)?;
+        let trust = match trust {
+            Trust::Full => "full",
+            Trust::Low => "low",
+        };
+        Ok((
+            NextKind::Pass {
+                pass: note.clone(),
+                exp,
+                trust,
+            },
+            note,
+        ))
+    }
+
+    /// A pass note and its expiry (unix seconds).
+    fn issue_note(
+        &self,
+        scores: &Scores,
+        sig: &Signals,
+        ttl_secs: u64,
+        now_ms: u64,
+    ) -> Result<(String, u64), ApiError> {
+        let cfg = self.engine.config();
+        let band = band(scores.auto, cfg.low(), cfg.high());
+        let ua = sig.ua.as_deref().map(ua::parse);
+        let features = match ua {
+            Some(u) => format!("v1|{:?}|{:?}", u.device, u.os).to_ascii_lowercase(),
+            None => "v1|unknown|other".to_owned(),
+        };
+        let now = now_ms / 1000;
+        let hw = self
+            .tokens
+            .hw_class_hash(features.as_bytes())
+            .map_err(token_err)?;
+        let note = self
+            .tokens
+            .issue_pass(band, hw, ttl_secs, now)
+            .map_err(token_err)?;
+        Ok((note, now + ttl_secs))
+    }
+
+    /// Validate `s0` and `s1` and merge them per module; only modules the engine has are kept.
+    fn merge_payload(
+        &self,
+        s0: &[u8],
+        s1: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<BTreeMap<String, serde_json::Map<String, serde_json::Value>>, ApiError> {
+        let Ok(serde_json::Value::Object(s0)) = serde_json::from_slice(s0) else {
+            return Err(ApiError::BadRequest);
+        };
+        if has_reserved(&s0) || has_reserved(&s1) {
+            return Err(ApiError::BadRequest);
+        }
+        let mut out: BTreeMap<String, serde_json::Map<String, serde_json::Value>> = BTreeMap::new();
+        for (name, v) in s0.into_iter().chain(s1) {
+            if !self.engine.decls().any(|d| d.n == name) {
+                continue;
+            }
+            let serde_json::Value::Object(m) = v else {
+                return Err(ApiError::BadRequest);
+            };
+            let slot = out.entry(name).or_default();
+            for (k, x) in m {
+                if slot.insert(k, x).is_some() {
+                    return Err(ApiError::BadRequest);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The development label header, only read in record mode.
+    fn label<'h>(&self, headers: &'h HeaderMap) -> Option<&'h str> {
+        self.recorder
+            .as_ref()
+            .and_then(|_| header_str(headers, "x-detomate-label"))
+            .filter(|l| l.len() <= MAX_LABEL_LEN)
+    }
+
+    /// Whether the original path lies inside the service prefix and cannot be a path trick.
+    fn is_service_path(&self, uri: &str) -> bool {
+        let path = uri.split(['?', '#']).next().unwrap_or("");
+        let Some(rest) = path.strip_prefix(self.prefix()) else {
+            return false;
+        };
+        (rest.is_empty() || rest.starts_with('/'))
+            && !rest.bytes().any(|b| matches!(b, b'%' | b'\\' | b';'))
+            && !rest.split('/').any(|s| s == "." || s == "..")
+    }
+
+    /// The interstitial page for a freshly issued probe.
+    fn interstitial(&self, probe: &Next, load: &str, return_path: &str) -> String {
+        let p = self.prefix();
+        let challenge = serde_json::to_string(probe)
+            .unwrap_or_default()
+            .replace('<', "\\u003c");
+        let continue_url = format!("{p}/continue?l={load}&r={}", percent_encode(return_path));
+        render(
+            INTERSTITIAL,
+            &[
+                ("title", "Checking your browser"),
+                ("prefix", p),
+                ("load", load),
+                ("continue_url", &continue_url),
+                ("challenge", &challenge),
+                ("return_path", return_path),
+            ],
+        )
+    }
+}
+
+/// Whether a challenge context is `SHA256(load)`.
+fn bound_to(ctx: &Option<Vec<u8>>, load: &str) -> bool {
+    ctx.as_deref() == Some(&Sha256::digest(load.as_bytes())[..])
+}
+
+/// Band `0..=3` of the final automation score against the funnel thresholds.
+pub fn band(auto: f32, low: f32, high: f32) -> u8 {
+    if auto < low {
+        0
+    } else if auto < low + (high - low) / 2.0 {
+        1
+    } else if auto < high {
+        2
+    } else {
+        3
+    }
+}
+
+/// `r` if it is a safe same-site path, else `/`: a single leading slash (so no `//host`),
+/// no backslash right after it, visible ASCII only, at most 2048 bytes.
+pub fn sanitize_return(r: &str) -> &str {
+    let b = r.as_bytes();
+    let ok = b.len() <= MAX_RETURN_LEN
+        && b.first() == Some(&b'/')
+        && !matches!(b.get(1), Some(b'/' | b'\\'))
+        && b.iter().all(|c| (0x21..=0x7e).contains(c));
+    if ok { r } else { "/" }
+}
+
+/// `url` with `detomate_token=<note>` added to its query (before any fragment).
+fn append_token(url: &str, note: &str) -> String {
+    let (base, frag) = match url.split_once('#') {
+        Some((b, f)) => (b, Some(f)),
+        None => (url, None),
+    };
+    let sep = if base.contains('?') { '&' } else { '?' };
+    let mut out = format!("{base}{sep}detomate_token={note}");
+    if let Some(f) = frag {
+        out.push('#');
+        out.push_str(f);
+    }
+    out
+}
+
+fn header_str<'h>(headers: &'h HeaderMap, name: &str) -> Option<&'h str> {
+    headers.get(name)?.to_str().ok()
+}
+
+/// The `detomate_pass` cookie value, if any `Cookie` header carries one.
+fn pass_cookie(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|kv| kv.trim().strip_prefix(COOKIE_NAME)?.strip_prefix('='))
+}
+
+/// Parse a JSON body: any `v` above 1 is `unsupported`, anything else wrong is `bad_request`.
+pub fn parse_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
+    let value: serde_json::Value =
+        serde_json::from_slice(body).map_err(|_| ApiError::BadRequest)?;
+    match value.get("v").and_then(serde_json::Value::as_u64) {
+        Some(1) => {}
+        Some(v) if v > 1 => return Err(ApiError::Unsupported),
+        _ => return Err(ApiError::BadRequest),
+    }
+    serde_json::from_value(value).map_err(|_| ApiError::BadRequest)
+}
+
+/// Whether any object key at any depth is server-only.
+fn has_reserved(m: &serde_json::Map<String, serde_json::Value>) -> bool {
+    fn any(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Object(m) => has_reserved(m),
+            serde_json::Value::Array(a) => a.iter().any(any),
+            _ => false,
+        }
+    }
+    m.iter()
+        .any(|(k, v)| RESERVED_KEYS.contains(&k.as_str()) || any(v))
+}
+
+fn to_cli(
+    payload: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+) -> BTreeMap<String, Value> {
+    payload
+        .into_iter()
+        .map(|(k, m)| (k, json_to_value(serde_json::Value::Object(m))))
+        .collect()
+}
+
+fn json_to_value(v: serde_json::Value) -> Value {
+    match v {
+        serde_json::Value::Null => Value::Nil,
+        serde_json::Value::Bool(b) => Value::Boolean(b),
+        serde_json::Value::Number(n) => match (n.as_i64(), n.as_u64()) {
+            (Some(i), _) => Value::from(i),
+            (None, Some(u)) => Value::from(u),
+            _ => Value::F64(n.as_f64().unwrap_or(f64::NAN)),
+        },
+        serde_json::Value::String(s) => Value::from(s),
+        serde_json::Value::Array(a) => Value::Array(a.into_iter().map(json_to_value).collect()),
+        serde_json::Value::Object(m) => Value::Map(
+            m.into_iter()
+                .map(|(k, v)| (Value::from(k), json_to_value(v)))
+                .collect(),
+        ),
+    }
+}
+
+/// Everything but RFC 3986 unreserved characters, percent-encoded.
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Fill `{{name}}` (HTML-escaped) and `{{{name}}}` (raw, caller has made it safe) in one
+/// pass over the template; replaced text is never scanned again. Unknown names are empty.
+fn render(template: &str, vars: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len() + 1024);
+    let mut rest = template;
+    while let Some(i) = rest.find("{{") {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let (raw, open, close) = if rest.starts_with("{{{") {
+            (true, 3, "}}}")
+        } else {
+            (false, 2, "}}")
+        };
+        let Some(len) = rest[open..].find(close) else {
+            break;
+        };
+        let name = rest[open..open + len].trim();
+        let value = vars.iter().find(|(k, _)| *k == name).map_or("", |(_, v)| v);
+        if raw {
+            out.push_str(value);
+        } else {
+            escape_html(&mut out, value);
+        }
+        rest = &rest[open + len + close.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn escape_html(out: &mut String, s: &str) {
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn band_edges() {
+        let (low, high) = (0.4, 0.8);
+        assert_eq!(band(0.39, low, high), 0);
+        assert_eq!(band(0.4, low, high), 1);
+        assert_eq!(band(0.59, low, high), 1);
+        assert_eq!(band(0.6, low, high), 2);
+        assert_eq!(band(0.79, low, high), 2);
+        assert_eq!(band(0.8, low, high), 3);
+        assert_eq!(band(1.0, low, high), 3);
+    }
+
+    #[test]
+    fn return_paths() {
+        for ok in ["/", "/a", "/a/b?c=d#e", "/a\\b"] {
+            assert_eq!(sanitize_return(ok), ok);
+        }
+        let long = format!("/{}", "a".repeat(2048));
+        for bad in [
+            "",
+            "a",
+            "//evil.com",
+            "/\\evil.com",
+            "https://evil.com",
+            "javascript:alert(1)",
+            "/a\r\nSet-Cookie: x=y",
+            "/a b",
+            "/\u{e9}",
+            "\\\\evil.com",
+            &long,
+        ] {
+            assert_eq!(sanitize_return(bad), "/", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn render_escapes_values_and_does_not_rescan() {
+        let out = render(
+            "<a href=\"{{u}}\">{{ t }}</a>{{{raw}}}{{missing}}{{",
+            &[
+                ("u", "x\" onclick=\"{{t}}"),
+                ("t", "<b>&'"),
+                ("raw", "{\"a\":1}"),
+            ],
+        );
+        assert_eq!(
+            out,
+            "<a href=\"x&quot; onclick=&quot;{{t}}\">&lt;b&gt;&amp;&#39;</a>{\"a\":1}{{"
+        );
+    }
+
+    #[test]
+    fn gate_token_goes_into_the_query_before_the_fragment() {
+        assert_eq!(
+            append_token("https://g.example/", "n"),
+            "https://g.example/?detomate_token=n"
+        );
+        assert_eq!(
+            append_token("https://g.example/?a=1#f", "n"),
+            "https://g.example/?a=1&detomate_token=n#f"
+        );
+    }
+
+    #[test]
+    fn reserved_keys_are_found_at_any_depth() {
+        let obj = |s: &str| match serde_json::from_str::<serde_json::Value>(s).unwrap() {
+            serde_json::Value::Object(m) => m,
+            _ => unreachable!(),
+        };
+        assert!(has_reserved(&obj(r#"{"m":{"hps":1}}"#)));
+        assert!(has_reserved(&obj(
+            r#"{"m":{"x":[{"y":{"html_age_ms":1}}]}}"#
+        )));
+        assert!(has_reserved(&obj(r#"{"srv_dt_ms":1}"#)));
+        assert!(!has_reserved(&obj(r#"{"m":{"ts1":1,"p1":2.5,"s":"hps"}}"#)));
+    }
+
+    #[test]
+    fn bodies_are_versioned() {
+        #[derive(Deserialize)]
+        struct B {
+            _x: u8,
+        }
+        assert_eq!(
+            parse_body::<B>(br#"{"v":2,"_x":1}"#).err(),
+            Some(ApiError::Unsupported)
+        );
+        assert_eq!(
+            parse_body::<B>(br#"{"v":99999999999,"x":"?"}"#).err(),
+            Some(ApiError::Unsupported)
+        );
+        assert_eq!(
+            parse_body::<B>(br#"{"_x":1}"#).err(),
+            Some(ApiError::BadRequest)
+        );
+        assert_eq!(
+            parse_body::<B>(br#"{"v":0,"_x":1}"#).err(),
+            Some(ApiError::BadRequest)
+        );
+        assert_eq!(parse_body::<B>(b"[1]").err(), Some(ApiError::BadRequest));
+        assert!(parse_body::<B>(br#"{"v":1,"_x":1}"#).is_ok());
+    }
+}

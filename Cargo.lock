@@ -149,6 +149,7 @@ name = "detomate-client"
 version = "0.0.0"
 dependencies = [
  "detomate-pow",
+ "sha2",
  "wasm-bindgen",
 ]
 

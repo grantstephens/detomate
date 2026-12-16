@@ -2,9 +2,14 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use detomate_proto::Signals;
-use http::HeaderMap;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use detomate_proto::{NetMode, Signals};
+use hmac::{Hmac, KeyInit, Mac};
+use http::{HeaderMap, HeaderValue};
 use ipnet::IpNet;
+use serde::Deserialize;
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
 
 use crate::asn::AsnDb;
 
@@ -47,12 +52,820 @@ pub struct Extracted {
     pub warnings: Vec<String>,
 }
 
-pub fn extract(_cfg: &EdgeConfig, _req: &RequestMeta<'_>, _asn: &dyn AsnDb) -> Extracted {
-    unimplemented!("ServiceEdge")
+const MAX_UA: usize = 512;
+const MAX_HDR_VALUE: usize = 256;
+const MAX_EDGE_HEADER: usize = 4096;
+const MAX_EDGE_TOKEN: usize = 128;
+const MAX_FORWARDED_HOPS: usize = 64;
+const EDGE_HEADER: &str = "x-detomate-edge";
+const EDGE_SIG_HEADER: &str = "x-detomate-edge-sig";
+
+fn is_trusted(cfg: &EdgeConfig, ip: IpAddr) -> bool {
+    cfg.trusted_proxies.iter().any(|net| net.contains(&ip))
+}
+
+/// Values the (verified) edge supplied, already range-checked.
+#[derive(Default)]
+struct EdgeFields {
+    ip: Option<IpAddr>,
+    rtt_us: Option<u32>,
+    ttl: Option<u8>,
+    ja4: Option<String>,
+    h2: Option<String>,
+    asn: Option<u32>,
+    cc: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct EdgeJson {
+    ts: u64,
+    ip: Option<String>,
+    rtt_us: Option<u64>,
+    ttl: Option<u64>,
+    ja4: Option<String>,
+    h2: Option<String>,
+    asn: Option<u64>,
+    cc: Option<String>,
+}
+
+/// Build `Signals` for one request. See the module contract for the trust rules.
+pub fn extract(cfg: &EdgeConfig, req: &RequestMeta<'_>, asn: &dyn AsnDb) -> Extracted {
+    let mut warnings = Vec::new();
+    let peer = req.peer.ip().to_canonical();
+    let peer_trusted = is_trusted(cfg, peer);
+    let mut signals = Signals::default();
+    let mut client_ip = if peer_trusted {
+        forwarded_client(cfg, req.headers, peer, &mut warnings)
+    } else {
+        peer
+    };
+
+    let mut edge = None;
+    match cfg.mode {
+        NetModeCfg::Direct => signals.net = NetMode::Direct,
+        NetModeCfg::Cdn if peer_trusted => {
+            signals.net = NetMode::Cdn;
+            match verify_edge(cfg, req.headers, req.now_ms) {
+                Ok(fields) => edge = Some(fields),
+                Err(why) => warnings.push(format!("edge header ignored: {why}")),
+            }
+        }
+        NetModeCfg::Cdn => {
+            signals.net = NetMode::Direct;
+            if req.headers.contains_key(EDGE_HEADER) || req.headers.contains_key(EDGE_SIG_HEADER) {
+                warnings.push("edge header ignored: peer not trusted".into());
+            }
+        }
+    }
+
+    // Only the client's own connection says anything about the client.
+    if !peer_trusted {
+        signals.tcp_rtt_us = req.tcp_rtt_us;
+        signals.caps.direct = signals.tcp_rtt_us.is_some();
+    }
+    if let Some(e) = edge {
+        signals.caps.edge = true;
+        if let Some(ip) = e.ip {
+            client_ip = ip;
+        }
+        signals.tcp_rtt_us = e.rtt_us;
+        signals.ttl = e.ttl;
+        signals.ja4 = e.ja4;
+        signals.h2 = e.h2;
+        signals.asn = e.asn;
+        signals.cc = e.cc;
+    }
+
+    signals.ip = Some(client_ip.to_string());
+    signals.ua = req
+        .headers
+        .get("user-agent")
+        .map(|v| truncated(v.as_bytes(), MAX_UA));
+    for name in &cfg.header_allowlist {
+        let name = name.to_ascii_lowercase();
+        if name.starts_with(EDGE_HEADER) || signals.hdr.contains_key(&name) {
+            continue;
+        }
+        let mut values = req.headers.get_all(name.as_str()).iter().peekable();
+        if values.peek().is_none() {
+            continue;
+        }
+        let joined = values
+            .map(|v| String::from_utf8_lossy(v.as_bytes()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        signals
+            .hdr
+            .insert(name, truncate_str(&joined, MAX_HDR_VALUE).to_owned());
+    }
+
+    if let Some(found) = asn.lookup(client_ip) {
+        // An edge-supplied ASN is not overridden; the database class is borrowed only when it agrees.
+        if signals.asn.is_none() || signals.asn == Some(found.asn) {
+            signals.asn = Some(found.asn);
+            signals.asn_class = Some(found.class);
+        }
+        if signals.cc.is_none() {
+            signals.cc = found.cc;
+        }
+    }
+
+    Extracted {
+        signals,
+        client_ip,
+        warnings,
+    }
+}
+
+/// Rightmost `X-Forwarded-For` entry outside `trusted_proxies`; the leftmost entry if all
+/// are trusted; the nearest valid hop if an entry does not parse. Call for a trusted peer only.
+fn forwarded_client(
+    cfg: &EdgeConfig,
+    headers: &HeaderMap,
+    peer: IpAddr,
+    warnings: &mut Vec<String>,
+) -> IpAddr {
+    let values: Vec<_> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .map(|v| String::from_utf8_lossy(v.as_bytes()))
+        .collect();
+    let mut client = peer;
+    for entry in values
+        .iter()
+        .flat_map(|v| v.split(','))
+        .rev()
+        .take(MAX_FORWARDED_HOPS)
+    {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some(ip) = parse_hop(entry) else {
+            warnings.push("x-forwarded-for: unparseable entry, using nearest valid hop".into());
+            break;
+        };
+        client = ip.to_canonical();
+        if !is_trusted(cfg, client) {
+            break;
+        }
+    }
+    client
+}
+
+fn parse_hop(entry: &str) -> Option<IpAddr> {
+    entry
+        .parse::<IpAddr>()
+        .ok()
+        .or_else(|| entry.parse::<SocketAddr>().ok().map(|a| a.ip()))
+}
+
+/// Check the signed edge headers and return their range-checked contents.
+fn verify_edge(
+    cfg: &EdgeConfig,
+    headers: &HeaderMap,
+    now_ms: u64,
+) -> Result<EdgeFields, &'static str> {
+    let (Some(payload), Some(sig)) = (
+        single(headers, EDGE_HEADER),
+        single(headers, EDGE_SIG_HEADER),
+    ) else {
+        return Err("missing or duplicated");
+    };
+    let key = cfg
+        .edge_key
+        .as_deref()
+        .filter(|k| !k.is_empty())
+        .ok_or("edge key not configured")?;
+    if payload.len() > MAX_EDGE_HEADER || sig.len() > MAX_EDGE_HEADER {
+        return Err("too large");
+    }
+    let json = URL_SAFE_NO_PAD
+        .decode(payload.as_bytes())
+        .map_err(|_| "malformed")?;
+    let sig = URL_SAFE_NO_PAD
+        .decode(sig.as_bytes())
+        .map_err(|_| "malformed")?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).map_err(|_| "edge key not configured")?;
+    mac.update(&json);
+    let expected = mac.finalize().into_bytes();
+    if !bool::from(expected.as_slice().ct_eq(&sig)) {
+        return Err("bad signature");
+    }
+    let e: EdgeJson = serde_json::from_slice(&json).map_err(|_| "malformed")?;
+    if now_ms.abs_diff(e.ts) > cfg.edge_max_skew_ms {
+        return Err("timestamp outside allowed skew");
+    }
+    Ok(EdgeFields {
+        ip: e
+            .ip
+            .as_deref()
+            .and_then(|s| s.trim().parse::<IpAddr>().ok())
+            .map(|ip| ip.to_canonical()),
+        rtt_us: e.rtt_us.and_then(|n| u32::try_from(n).ok()),
+        ttl: e.ttl.and_then(|n| u8::try_from(n).ok()),
+        ja4: e.ja4.filter(|s| is_token(s)),
+        h2: e.h2.filter(|s| is_token(s)),
+        asn: e
+            .asn
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n != 0),
+        cc: e
+            .cc
+            .filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic()))
+            .map(|s| s.to_ascii_uppercase()),
+    })
+}
+
+/// The value of `name` if the header occurs exactly once.
+fn single<'h>(headers: &'h HeaderMap, name: &str) -> Option<&'h HeaderValue> {
+    let mut all = headers.get_all(name).iter();
+    let first = all.next()?;
+    all.next().is_none().then_some(first)
+}
+
+/// A short printable-ASCII value (fingerprints), so nothing odd reaches logs or records.
+fn is_token(s: &str) -> bool {
+    !s.is_empty() && s.len() <= MAX_EDGE_TOKEN && s.bytes().all(|b| b.is_ascii_graphic())
+}
+
+fn truncated(bytes: &[u8], max: usize) -> String {
+    truncate_str(&String::from_utf8_lossy(bytes), max).to_owned()
+}
+
+/// `s` cut to at most `max` bytes on a char boundary.
+fn truncate_str(s: &str, max: usize) -> &str {
+    let mut end = max.min(s.len());
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
 }
 
 /// Read `TCP_INFO` smoothed RTT for an accepted socket (Linux only; `None` elsewhere or on error).
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+pub fn tcp_rtt_us(fd: std::os::fd::RawFd) -> Option<u32> {
+    use std::mem::{MaybeUninit, offset_of, size_of};
+
+    let mut info = MaybeUninit::<libc::tcp_info>::zeroed();
+    let mut len = size_of::<libc::tcp_info>() as libc::socklen_t;
+    // SAFETY: `info` and `len` are valid for writes of the sizes passed; the kernel writes at most
+    // `len` bytes and updates `len`. A bad `fd` is reported through the return value.
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::IPPROTO_TCP,
+            libc::TCP_INFO,
+            info.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    // Older kernels return a shorter struct; the field must lie within what was written.
+    if rc != 0 || (len as usize) < offset_of!(libc::tcp_info, tcpi_rtt) + size_of::<u32>() {
+        return None;
+    }
+    // SAFETY: zero-initialised, so every byte is initialised, and all-zero is valid for this plain C struct.
+    let rtt = unsafe { info.assume_init() }.tcpi_rtt;
+    (rtt != 0).then_some(rtt)
+}
+
+/// `None`: `TCP_INFO` is only read on Linux.
+#[cfg(all(unix, not(target_os = "linux")))]
 pub fn tcp_rtt_us(_fd: std::os::fd::RawFd) -> Option<u32> {
-    unimplemented!("ServiceEdge")
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asn::IpToAsnTsv;
+    use detomate_proto::AsnClass;
+    use http::header::HeaderName;
+
+    const KEY: &[u8] = b"edge-secret-key";
+    const NOW: u64 = 1_700_000_000_000;
+
+    fn cfg(mode: NetModeCfg) -> EdgeConfig {
+        EdgeConfig {
+            mode,
+            trusted_proxies: vec!["10.0.0.0/8".parse().unwrap(), "fd00::/8".parse().unwrap()],
+            edge_key: Some(KEY.to_vec()),
+            edge_max_skew_ms: 30_000,
+            header_allowlist: vec!["accept-language".into(), "Sec-Fetch-Dest".into()],
+        }
+    }
+
+    fn hm(pairs: &[(&str, &[u8])]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.append(
+                HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                HeaderValue::from_bytes(v).unwrap(),
+            );
+        }
+        h
+    }
+
+    fn meta<'a>(peer: &str, headers: &'a HeaderMap, rtt: Option<u32>) -> RequestMeta<'a> {
+        RequestMeta {
+            peer: SocketAddr::new(peer.parse().unwrap(), 4000),
+            headers,
+            tcp_rtt_us: rtt,
+            now_ms: NOW,
+        }
+    }
+
+    fn run(cfg: &EdgeConfig, peer: &str, headers: &HeaderMap, rtt: Option<u32>) -> Extracted {
+        extract(cfg, &meta(peer, headers, rtt), &crate::asn::NullAsnDb)
+    }
+
+    fn sign_with(key: &[u8], json: &str) -> (String, String) {
+        let mut mac = Hmac::<Sha256>::new_from_slice(key).unwrap();
+        mac.update(json.as_bytes());
+        (
+            URL_SAFE_NO_PAD.encode(json),
+            URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()),
+        )
+    }
+
+    fn edge_headers(json: &str) -> HeaderMap {
+        let (p, s) = sign_with(KEY, json);
+        hm(&[(EDGE_HEADER, p.as_bytes()), (EDGE_SIG_HEADER, s.as_bytes())])
+    }
+
+    fn full_json(ts: u64) -> String {
+        format!(
+            r#"{{"ts":{ts},"ip":"203.0.113.9","rtt_us":42000,"ttl":57,"ja4":"t13d1516h2_abc","h2":"1:65536;4:6291456","asn":64496,"cc":"gb"}}"#
+        )
+    }
+
+    #[test]
+    fn direct_untrusted_peer_ignores_forwarding_and_edge_headers() {
+        let mut h = edge_headers(&full_json(NOW));
+        h.append("x-forwarded-for", "6.6.6.6".parse().unwrap());
+        h.append("x-forwarded-host", "evil.example".parse().unwrap());
+        let e = run(&cfg(NetModeCfg::Direct), "198.51.100.7", &h, Some(15_000));
+        assert_eq!(e.client_ip, "198.51.100.7".parse::<IpAddr>().unwrap());
+        let s = e.signals;
+        assert_eq!(s.net, NetMode::Direct);
+        assert_eq!(s.ip.as_deref(), Some("198.51.100.7"));
+        assert_eq!(s.tcp_rtt_us, Some(15_000));
+        assert!(s.caps.direct && !s.caps.edge);
+        assert_eq!(
+            (s.ttl, s.ja4, s.h2, s.asn, s.cc),
+            (None, None, None, None, None)
+        );
+        assert!(e.warnings.is_empty());
+    }
+
+    #[test]
+    fn direct_without_rtt_is_not_direct_capable() {
+        let e = run(
+            &cfg(NetModeCfg::Direct),
+            "198.51.100.7",
+            &HeaderMap::new(),
+            None,
+        );
+        assert!(!e.signals.caps.direct);
+        assert_eq!(e.signals.tcp_rtt_us, None);
+    }
+
+    #[test]
+    fn direct_trusted_peer_uses_rightmost_untrusted_hop_and_drops_proxy_rtt() {
+        let h = hm(&[("x-forwarded-for", b"6.6.6.6, 198.51.100.7, 10.1.1.1")]);
+        let e = run(&cfg(NetModeCfg::Direct), "10.0.0.5", &h, Some(300));
+        assert_eq!(e.signals.ip.as_deref(), Some("198.51.100.7"));
+        assert_eq!(e.signals.tcp_rtt_us, None);
+        assert!(!e.signals.caps.direct);
+    }
+
+    #[test]
+    fn xff_spoofed_leftmost_and_multiple_header_lines() {
+        let c = cfg(NetModeCfg::Direct);
+        let h = hm(&[
+            ("x-forwarded-for", b"1.1.1.1, 2.2.2.2"),
+            ("x-forwarded-for", b"203.0.113.50, 10.9.9.9"),
+        ]);
+        assert_eq!(
+            run(&c, "10.0.0.5", &h, None).client_ip.to_string(),
+            "203.0.113.50"
+        );
+        let h = hm(&[("x-forwarded-for", b"1.1.1.1, 2.2.2.2, 10.2.2.2")]);
+        assert_eq!(
+            run(&c, "10.0.0.5", &h, None).client_ip.to_string(),
+            "2.2.2.2"
+        );
+    }
+
+    #[test]
+    fn xff_all_trusted_falls_back_to_leftmost_and_absent_to_peer() {
+        let c = cfg(NetModeCfg::Direct);
+        let h = hm(&[("x-forwarded-for", b"10.1.1.1, 10.2.2.2")]);
+        assert_eq!(
+            run(&c, "10.0.0.5", &h, None).client_ip.to_string(),
+            "10.1.1.1"
+        );
+        assert_eq!(
+            run(&c, "10.0.0.5", &HeaderMap::new(), None)
+                .client_ip
+                .to_string(),
+            "10.0.0.5"
+        );
+    }
+
+    #[test]
+    fn xff_garbage_stops_at_nearest_valid_hop() {
+        let c = cfg(NetModeCfg::Direct);
+        let h = hm(&[("x-forwarded-for", b"6.6.6.6, not-an-ip, 10.3.3.3")]);
+        let e = run(&c, "10.0.0.5", &h, None);
+        assert_eq!(e.client_ip.to_string(), "10.3.3.3");
+        assert_eq!(e.warnings.len(), 1);
+        let h = hm(&[("x-forwarded-for", b"\xff\xfe, 10.3.3.3")]);
+        assert_eq!(
+            run(&c, "10.0.0.5", &h, None).client_ip.to_string(),
+            "10.3.3.3"
+        );
+    }
+
+    #[test]
+    fn xff_handles_ports_ipv6_and_mapped_addresses() {
+        let c = cfg(NetModeCfg::Direct);
+        let h = hm(&[(
+            "x-forwarded-for",
+            b"2001:db8::1, 203.0.113.4:5555, ::ffff:10.1.1.1",
+        )]);
+        assert_eq!(
+            run(&c, "10.0.0.5", &h, None).client_ip.to_string(),
+            "203.0.113.4"
+        );
+        let h = hm(&[("x-forwarded-for", b"2001:db8::1")]);
+        assert_eq!(
+            run(&c, "fd00::2", &h, None).client_ip.to_string(),
+            "2001:db8::1"
+        );
+        assert_eq!(
+            run(&c, "::ffff:10.0.0.9", &HeaderMap::new(), None)
+                .client_ip
+                .to_string(),
+            "10.0.0.9"
+        );
+    }
+
+    #[test]
+    fn direct_mode_never_reads_edge_headers_even_from_trusted_peer() {
+        let h = edge_headers(&full_json(NOW));
+        let e = run(&cfg(NetModeCfg::Direct), "10.0.0.5", &h, None);
+        assert!(!e.signals.caps.edge);
+        assert_eq!(e.signals.asn, None);
+        assert_eq!(e.client_ip.to_string(), "10.0.0.5");
+    }
+
+    #[test]
+    fn cdn_valid_edge_fills_signals() {
+        let h = edge_headers(&full_json(NOW - 1000));
+        let e = run(&cfg(NetModeCfg::Cdn), "10.0.0.5", &h, Some(99));
+        assert!(e.warnings.is_empty(), "{:?}", e.warnings);
+        let s = e.signals;
+        assert_eq!(s.net, NetMode::Cdn);
+        assert!(s.caps.edge && !s.caps.direct);
+        assert_eq!(e.client_ip.to_string(), "203.0.113.9");
+        assert_eq!(s.ip.as_deref(), Some("203.0.113.9"));
+        assert_eq!(s.tcp_rtt_us, Some(42_000));
+        assert_eq!(s.ttl, Some(57));
+        assert_eq!(s.ja4.as_deref(), Some("t13d1516h2_abc"));
+        assert_eq!(s.h2.as_deref(), Some("1:65536;4:6291456"));
+        assert_eq!(s.asn, Some(64496));
+        assert_eq!(s.cc.as_deref(), Some("GB"));
+        assert_eq!(s.asn_class, None);
+    }
+
+    #[test]
+    fn cdn_absent_edge_fields_stay_none_and_origin_link_is_never_used() {
+        let h = edge_headers(&format!(r#"{{"ts":{NOW}}}"#));
+        let mut h2 = h.clone();
+        h2.append("x-forwarded-for", "198.51.100.1".parse().unwrap());
+        let e = run(&cfg(NetModeCfg::Cdn), "10.0.0.5", &h2, Some(500));
+        let s = e.signals;
+        assert!(s.caps.edge && !s.caps.direct);
+        assert_eq!(
+            (s.tcp_rtt_us, s.ttl, s.ja4, s.h2, s.asn, s.cc),
+            (None, None, None, None, None, None)
+        );
+        assert_eq!(
+            s.ip.as_deref(),
+            Some("198.51.100.1"),
+            "XFF still names the client when the edge has no ip"
+        );
+    }
+
+    #[test]
+    fn cdn_rejects_bad_edge_headers() {
+        let c = cfg(NetModeCfg::Cdn);
+        let json = full_json(NOW);
+        let (p, sig) = sign_with(KEY, &json);
+        let (tampered, _) = sign_with(KEY, &json.replace("64496", "13335"));
+        let (_, wrong_key_sig) = sign_with(b"other-key", &json);
+        let mut flipped = sig.clone().into_bytes();
+        flipped[0] = if flipped[0] == b'A' { b'B' } else { b'A' };
+        let cases: Vec<(&str, HeaderMap)> = vec![
+            (
+                "tampered payload",
+                hm(&[
+                    (EDGE_HEADER, tampered.as_bytes()),
+                    (EDGE_SIG_HEADER, sig.as_bytes()),
+                ]),
+            ),
+            (
+                "wrong key",
+                hm(&[
+                    (EDGE_HEADER, p.as_bytes()),
+                    (EDGE_SIG_HEADER, wrong_key_sig.as_bytes()),
+                ]),
+            ),
+            (
+                "flipped sig",
+                hm(&[(EDGE_HEADER, p.as_bytes()), (EDGE_SIG_HEADER, &flipped)]),
+            ),
+            (
+                "short sig",
+                hm(&[(EDGE_HEADER, p.as_bytes()), (EDGE_SIG_HEADER, b"AAAA")]),
+            ),
+            (
+                "non-base64 sig",
+                hm(&[(EDGE_HEADER, p.as_bytes()), (EDGE_SIG_HEADER, b"!!!")]),
+            ),
+            ("missing sig", hm(&[(EDGE_HEADER, p.as_bytes())])),
+            ("missing payload", hm(&[(EDGE_SIG_HEADER, sig.as_bytes())])),
+            (
+                "duplicated",
+                hm(&[
+                    (EDGE_HEADER, p.as_bytes()),
+                    (EDGE_HEADER, p.as_bytes()),
+                    (EDGE_SIG_HEADER, sig.as_bytes()),
+                ]),
+            ),
+            ("skewed past", edge_headers(&full_json(NOW - 30_001))),
+            ("skewed future", edge_headers(&full_json(NOW + 30_001))),
+            ("not json", edge_headers("not json")),
+            ("no ts", edge_headers(r#"{"ip":"1.2.3.4"}"#)),
+            (
+                "wrong type",
+                edge_headers(&format!(r#"{{"ts":{NOW},"asn":"x"}}"#)),
+            ),
+        ];
+        for (name, h) in cases {
+            let e = run(&c, "10.0.0.5", &h, Some(77));
+            assert!(!e.signals.caps.edge, "{name}");
+            assert_eq!(e.signals.net, NetMode::Cdn, "{name}");
+            assert_eq!(
+                (e.signals.asn, e.signals.ja4, e.signals.tcp_rtt_us),
+                (None, None, None),
+                "{name}"
+            );
+            assert_eq!(e.client_ip.to_string(), "10.0.0.5", "{name}");
+            assert_eq!(e.warnings.len(), 1, "{name}");
+            assert!(e.warnings[0].starts_with("edge header ignored"), "{name}");
+        }
+    }
+
+    #[test]
+    fn cdn_skew_boundary_is_inclusive() {
+        let c = cfg(NetModeCfg::Cdn);
+        assert!(
+            run(
+                &c,
+                "10.0.0.5",
+                &edge_headers(&full_json(NOW - 30_000)),
+                None
+            )
+            .signals
+            .caps
+            .edge
+        );
+        assert!(
+            run(
+                &c,
+                "10.0.0.5",
+                &edge_headers(&full_json(NOW + 30_000)),
+                None
+            )
+            .signals
+            .caps
+            .edge
+        );
+    }
+
+    #[test]
+    fn cdn_without_edge_key_ignores_even_correctly_signed_headers() {
+        for key in [None, Some(Vec::new())] {
+            let mut c = cfg(NetModeCfg::Cdn);
+            c.edge_key = key;
+            let e = run(&c, "10.0.0.5", &edge_headers(&full_json(NOW)), None);
+            assert!(!e.signals.caps.edge);
+            assert_eq!(
+                e.warnings,
+                vec!["edge header ignored: edge key not configured".to_string()]
+            );
+        }
+    }
+
+    #[test]
+    fn cdn_missing_headers_from_trusted_peer_warn() {
+        let e = run(&cfg(NetModeCfg::Cdn), "10.0.0.5", &HeaderMap::new(), None);
+        assert!(!e.signals.caps.edge);
+        assert_eq!(e.warnings.len(), 1);
+    }
+
+    #[test]
+    fn cdn_untrusted_peer_is_treated_as_direct_and_headers_ignored() {
+        let mut h = edge_headers(&full_json(NOW));
+        h.append("x-forwarded-for", "6.6.6.6".parse().unwrap());
+        let e = run(&cfg(NetModeCfg::Cdn), "198.51.100.7", &h, Some(8000));
+        let s = e.signals;
+        assert_eq!(s.net, NetMode::Direct);
+        assert!(!s.caps.edge && s.caps.direct);
+        assert_eq!(s.tcp_rtt_us, Some(8000));
+        assert_eq!(s.ip.as_deref(), Some("198.51.100.7"));
+        assert_eq!((s.asn, s.ja4, s.cc), (None, None, None));
+        assert_eq!(
+            e.warnings,
+            vec!["edge header ignored: peer not trusted".to_string()]
+        );
+    }
+
+    #[test]
+    fn cdn_sanitises_out_of_range_edge_values() {
+        let json = format!(
+            r#"{{"ts":{NOW},"ip":"nope","rtt_us":99999999999,"ttl":300,"ja4":"bad value\n","h2":"{}","asn":0,"cc":"G1"}}"#,
+            "x".repeat(300)
+        );
+        let e = run(
+            &cfg(NetModeCfg::Cdn),
+            "10.0.0.5",
+            &edge_headers(&json),
+            None,
+        );
+        let s = e.signals;
+        assert!(s.caps.edge);
+        assert_eq!(
+            (s.tcp_rtt_us, s.ttl, s.ja4, s.h2, s.asn, s.cc),
+            (None, None, None, None, None, None)
+        );
+        assert_eq!(s.ip.as_deref(), Some("10.0.0.5"));
+    }
+
+    #[test]
+    fn ua_is_truncated_on_a_char_boundary() {
+        let ua = format!("a{}", "é".repeat(400));
+        let h = hm(&[("user-agent", ua.as_bytes())]);
+        let got = run(&cfg(NetModeCfg::Direct), "198.51.100.7", &h, None)
+            .signals
+            .ua
+            .unwrap();
+        assert_eq!(got.len(), 511);
+        assert!(ua.starts_with(&got));
+        let short = hm(&[("user-agent", b"Mozilla/5.0")]);
+        assert_eq!(
+            run(&cfg(NetModeCfg::Direct), "198.51.100.7", &short, None)
+                .signals
+                .ua
+                .as_deref(),
+            Some("Mozilla/5.0")
+        );
+        let none = run(
+            &cfg(NetModeCfg::Direct),
+            "198.51.100.7",
+            &HeaderMap::new(),
+            None,
+        )
+        .signals
+        .ua;
+        assert_eq!(none, None);
+    }
+
+    #[test]
+    fn ua_with_invalid_utf8_is_lossy_not_a_panic() {
+        let h = hm(&[("user-agent", b"bad\xff\xfeua")]);
+        let ua = run(&cfg(NetModeCfg::Direct), "198.51.100.7", &h, None)
+            .signals
+            .ua
+            .unwrap();
+        assert!(ua.starts_with("bad") && ua.ends_with("ua"));
+    }
+
+    #[test]
+    fn only_allowlisted_headers_are_copied_and_capped() {
+        let long = "é".repeat(200);
+        let h = hm(&[
+            ("accept-language", b"en-GB"),
+            ("accept-language", b"fr"),
+            ("sec-fetch-dest", long.as_bytes()),
+            ("cookie", b"session=secret"),
+            ("authorization", b"Bearer x"),
+        ]);
+        let mut c = cfg(NetModeCfg::Direct);
+        c.header_allowlist.push("X-Detomate-Edge-Sig".into());
+        c.header_allowlist.push("x-absent".into());
+        let hdr = run(&c, "198.51.100.7", &h, None).signals.hdr;
+        assert_eq!(
+            hdr.keys().map(String::as_str).collect::<Vec<_>>(),
+            vec!["accept-language", "sec-fetch-dest"]
+        );
+        assert_eq!(hdr["accept-language"], "en-GB, fr");
+        assert_eq!(hdr["sec-fetch-dest"].len(), 256);
+        let sig = hm(&[(EDGE_SIG_HEADER, b"abc")]);
+        assert!(run(&c, "198.51.100.7", &sig, None).signals.hdr.is_empty());
+    }
+
+    fn asn_db() -> IpToAsnTsv {
+        IpToAsnTsv::parse(
+            "198.51.100.0\t198.51.100.255\t64500\tUS\tExample Hosting LLC\n\
+203.0.113.0\t203.0.113.255\t64496\tDE\tExample Mobile GmbH\n\
+203.0.114.0\t203.0.114.255\t64497\tFR\tExample Cable\n",
+        )
+    }
+
+    #[test]
+    fn asn_is_filled_from_the_database() {
+        let e = extract(
+            &cfg(NetModeCfg::Direct),
+            &meta("198.51.100.7", &HeaderMap::new(), None),
+            &asn_db(),
+        );
+        let s = e.signals;
+        assert_eq!(
+            (s.asn, s.asn_class, s.cc.as_deref()),
+            (Some(64500), Some(AsnClass::Hosting), Some("US"))
+        );
+        let h = hm(&[("x-forwarded-for", b"203.0.113.40")]);
+        let s = extract(
+            &cfg(NetModeCfg::Direct),
+            &meta("10.0.0.5", &h, None),
+            &asn_db(),
+        )
+        .signals;
+        assert_eq!((s.asn, s.asn_class), (Some(64496), Some(AsnClass::Mobile)));
+    }
+
+    #[test]
+    fn edge_supplied_asn_and_cc_win_over_the_database() {
+        // Edge says the client is 203.0.113.9 (db: AS64496 DE, mobile) but claims AS13335, GB.
+        let json = format!(r#"{{"ts":{NOW},"ip":"203.0.113.9","asn":13335,"cc":"GB"}}"#);
+        let s = extract(
+            &cfg(NetModeCfg::Cdn),
+            &meta("10.0.0.5", &edge_headers(&json), None),
+            &asn_db(),
+        )
+        .signals;
+        assert_eq!(
+            (s.asn, s.asn_class, s.cc.as_deref()),
+            (Some(13335), None, Some("GB"))
+        );
+        // Same ASN as the database: the class is borrowed, edge cc still wins.
+        let json = format!(r#"{{"ts":{NOW},"ip":"203.0.113.9","asn":64496,"cc":"GB"}}"#);
+        let s = extract(
+            &cfg(NetModeCfg::Cdn),
+            &meta("10.0.0.5", &edge_headers(&json), None),
+            &asn_db(),
+        )
+        .signals;
+        assert_eq!(
+            (s.asn, s.asn_class, s.cc.as_deref()),
+            (Some(64496), Some(AsnClass::Mobile), Some("GB"))
+        );
+        // Edge without asn/cc: filled from the database by the edge-reported ip.
+        let json = format!(r#"{{"ts":{NOW},"ip":"203.0.114.5"}}"#);
+        let s = extract(
+            &cfg(NetModeCfg::Cdn),
+            &meta("10.0.0.5", &edge_headers(&json), None),
+            &asn_db(),
+        )
+        .signals;
+        assert_eq!(
+            (s.asn, s.asn_class, s.cc.as_deref()),
+            (Some(64497), Some(AsnClass::Residential), Some("FR"))
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tcp_rtt_reads_a_real_socket_and_rejects_bad_fds() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::os::fd::AsRawFd;
+
+        assert_eq!(tcp_rtt_us(-1), None);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        // The server's RTT estimate needs one acknowledged segment.
+        server.write_all(&[0u8; 64]).unwrap();
+        client.read_exact(&mut [0u8; 64]).unwrap();
+        client.write_all(b"x").unwrap();
+        server.read_exact(&mut [0u8; 1]).unwrap();
+        let rtt = tcp_rtt_us(server.as_raw_fd());
+        assert!(rtt.is_some_and(|r| r < 5_000_000), "{rtt:?}");
+        let file = std::fs::File::open("/dev/null").unwrap();
+        assert_eq!(tcp_rtt_us(file.as_raw_fd()), None, "not a socket");
+    }
 }

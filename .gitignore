@@ -6,3 +6,4 @@ pkg/
 *.sync-conflict-*
 .env
 /record-data/
+detomate.secret

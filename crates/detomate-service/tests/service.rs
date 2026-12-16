@@ -1,0 +1,1335 @@
+//! End-to-end tests of the real router, driven in-process with a fake clock.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use detomate_core::{Gate, GateAction, GateCost, GateRequest, GateSet};
+use detomate_pow::Puzzle;
+use detomate_service::app::build;
+use detomate_service::config::Config;
+use detomate_service::flow::PeerInfo;
+use hmac::{Hmac, KeyInit, Mac};
+use http::{HeaderMap, Request, StatusCode};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tower::ServiceExt;
+
+/// Ends in .500 so a challenge (whole seconds) expires half a second before its load (300 s).
+const T0: u64 = 1_700_000_000_500;
+const EDGE_KEY: &[u8] = b"test-edge-key";
+const PROXY: &str = "10.0.0.1";
+const BROWSER: &str = "192.0.2.10";
+const HOSTING_IP: &str = "198.51.100.7";
+const HOME_IP: &str = "203.0.113.9";
+const CHROME: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+const TSV: &str = "198.51.100.0\t198.51.100.255\t64500\tUS\tEXAMPLE-HOSTING Cloud Hosting\n\
+                   203.0.113.0\t203.0.113.255\t64501\tGB\tEXAMPLE-ISP Broadband\n";
+
+/// Hosting networks count; everything else only records.
+const HOSTING: &str = r#"
+[net]
+trusted_proxies = ["10.0.0.0/8"]
+[engine.modules.asn_geo_rdns]
+mode = "on"
+"#;
+
+/// Unknown clients go to the probe; the hidden URL is the one thing that can clear them.
+const PROBE_PASS: &str = r#"
+[net]
+trusted_proxies = ["10.0.0.0/8"]
+[service]
+admin_token = "sekrit"
+[stage2]
+min_bits = 4
+max_bits = 6
+[engine.modules.hidden_url_timing]
+mode = "on"
+[engine.threshold.explicit]
+low = 0.49
+high = 0.9
+"#;
+
+/// Without script, only fetching the page resources clears a client.
+const NO_SCRIPT: &str = r#"
+[net]
+trusted_proxies = ["10.0.0.0/8"]
+[engine.modules.resource_fetch_coherence]
+mode = "on"
+[engine.threshold.explicit]
+low = 0.49
+high = 0.9
+"#;
+
+/// Hosting networks go straight to the (refusing) gate.
+const SKIP_TO_GATE: &str = r#"
+[net]
+trusted_proxies = ["10.0.0.0/8"]
+[engine]
+min_stage_to_skip_to_gate = "passive"
+[engine.modules.asn_geo_rdns]
+mode = "on"
+[engine.threshold.explicit]
+low = 0.3
+high = 0.6
+"#;
+
+const CDN_CLEAN: &str = r#"
+[net]
+mode = "cdn"
+trusted_proxies = ["10.0.0.0/8"]
+[engine.modules.tls_ua_coherence]
+mode = "on"
+[engine.threshold.explicit]
+low = 0.49
+high = 0.9
+"#;
+
+struct Env {
+    dir: tempfile::TempDir,
+    clock: Arc<AtomicU64>,
+    router: Router,
+}
+
+impl Env {
+    fn new(toml: &str) -> Self {
+        Self::with_gates(toml, GateSet::default())
+    }
+
+    fn with_gates(toml: &str, gates: GateSet) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(AtomicU64::new(T0));
+        let router = router_in(dir.path(), toml, &clock, gates);
+        Self { dir, clock, router }
+    }
+
+    /// The same deployment after a process restart: same files, fresh memory.
+    fn restarted(&self, toml: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::copy(self.dir.path().join("secret"), dir.path().join("secret")).unwrap();
+        let clock = self.clock.clone();
+        let router = router_in(dir.path(), toml, &clock, GateSet::default());
+        Self { dir, clock, router }
+    }
+
+    fn advance(&self, ms: u64) {
+        self.clock.fetch_add(ms, Ordering::SeqCst);
+    }
+
+    fn now(&self) -> u64 {
+        self.clock.load(Ordering::SeqCst)
+    }
+
+    async fn send(&self, req: Request<Body>) -> Resp {
+        let res = self.router.clone().oneshot(req).await.unwrap();
+        let (parts, body) = res.into_parts();
+        let body = axum::body::to_bytes(body, usize::MAX)
+            .await
+            .unwrap()
+            .to_vec();
+        Resp {
+            status: parts.status,
+            headers: parts.headers,
+            body,
+        }
+    }
+
+    async fn get(&self, uri: &str, peer: &str, headers: &[(&str, &str)]) -> Resp {
+        self.send(request("GET", uri, peer, headers, Vec::new()))
+            .await
+    }
+
+    async fn post(&self, uri: &str, peer: &str, body: &Value) -> Resp {
+        self.send(request(
+            "POST",
+            uri,
+            peer,
+            &[],
+            serde_json::to_vec(body).unwrap(),
+        ))
+        .await
+    }
+
+    /// Forward-auth check as a proxy would send it for a visitor.
+    async fn check(&self, uri: &str, extra: &[(&str, &str)]) -> Resp {
+        let mut h = vec![
+            ("x-forwarded-for", BROWSER),
+            ("x-forwarded-uri", uri),
+            ("user-agent", CHROME),
+        ];
+        h.extend_from_slice(extra);
+        self.get("/__detomate/check", PROXY, &h).await
+    }
+}
+
+fn router_in(dir: &Path, toml: &str, clock: &Arc<AtomicU64>, gates: GateSet) -> Router {
+    std::fs::write(dir.join("ip2asn.tsv"), TSV).unwrap();
+    std::fs::write(dir.join("edge.key"), EDGE_KEY).unwrap();
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    let mut c = Config::from_toml(toml).unwrap();
+    c.service.secret_file = dir.join("secret");
+    c.service.assets_dir = dir.join("assets");
+    c.net.asn_tsv = Some(dir.join("ip2asn.tsv"));
+    c.net.edge_key_file = Some(dir.join("edge.key"));
+    if c.record.dir.is_some() {
+        c.record.dir = Some(dir.join("record"));
+    }
+    let clock = clock.clone();
+    build(c, Arc::new(move || clock.load(Ordering::SeqCst)), gates)
+        .unwrap()
+        .router
+}
+
+fn request(
+    method: &str,
+    uri: &str,
+    peer: &str,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> Request<Body> {
+    let mut req = Request::builder().method(method).uri(uri);
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    if !body.is_empty() {
+        req = req.header("content-length", body.len());
+    }
+    let mut req = req.body(Body::from(body)).unwrap();
+    let addr = (peer.parse::<std::net::IpAddr>().unwrap(), 40_000).into();
+    req.extensions_mut()
+        .insert(ConnectInfo(PeerInfo { addr, rtt_us: None }));
+    req
+}
+
+struct Resp {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Resp {
+    fn text(&self) -> &str {
+        std::str::from_utf8(&self.body).unwrap()
+    }
+
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).map(|v| v.to_str().unwrap())
+    }
+
+    /// The probe object embedded in an interstitial page.
+    fn challenge(&self) -> Value {
+        assert_eq!(self.status, StatusCode::UNAUTHORIZED, "{}", self.text());
+        let marker = "<script type=\"application/json\" id=\"detomate-challenge\">";
+        let html = self.text();
+        let start = html.find(marker).expect("challenge element") + marker.len();
+        let end = start + html[start..].find("</script>").unwrap();
+        serde_json::from_str(&html[start..end]).unwrap()
+    }
+}
+
+fn edge_headers(ts: u64, extra: Value) -> Vec<(String, String)> {
+    let mut obj = json!({"ts": ts});
+    obj.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    let bytes = serde_json::to_vec(&obj).unwrap();
+    let mut mac = Hmac::<Sha256>::new_from_slice(EDGE_KEY).unwrap();
+    mac.update(&bytes);
+    vec![
+        ("x-detomate-edge".into(), B64.encode(&bytes)),
+        (
+            "x-detomate-edge-sig".into(),
+            B64.encode(mac.finalize().into_bytes()),
+        ),
+    ]
+}
+
+fn s0() -> Value {
+    json!({"clock_tz_consistency": {"ts0": 1, "p0": 2.0, "res": 0.1}})
+}
+
+/// What a browser would send: solve the challenge bound to `s0`.
+fn answer_body(probe: &Value, mode: &str, s0: &Value, s1: Value) -> Value {
+    let s0_bytes = serde_json::to_vec(s0).unwrap();
+    let hash: [u8; 32] = Sha256::digest(&s0_bytes).into();
+    let prefix: [u8; 16] = B64
+        .decode(probe["prefix"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let puzzle = Puzzle::new(
+        prefix,
+        probe["bits"].as_u64().unwrap() as u8,
+        probe["count"].as_u64().unwrap() as u8,
+    )
+    .unwrap();
+    json!({
+        "v": 1, "mode": mode, "load": probe["load"], "chal": probe["chal"],
+        "nonces": detomate_pow::solve(&puzzle, hash),
+        "s0": B64.encode(s0_bytes), "s1": s1,
+    })
+}
+
+fn s1() -> Value {
+    json!({"clock_tz_consistency": {"ts1": 101, "p1": 102.0}})
+}
+
+/// Fetch the hidden URL the way the loader does.
+async fn hit_hidden(env: &Env, probe: &Value) -> Resp {
+    let load = probe["load"].as_str().unwrap();
+    env.get(
+        probe["h"].as_str().unwrap(),
+        BROWSER,
+        &[("x-detomate", load), ("sec-fetch-dest", "empty")],
+    )
+    .await
+}
+
+fn cookie_pair(r: &Resp) -> String {
+    r.header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+struct RedirectGate;
+
+impl Gate for RedirectGate {
+    fn name(&self) -> &str {
+        "redirect"
+    }
+
+    fn cost(&self) -> GateCost {
+        GateCost::Free
+    }
+
+    fn handle(&self, _: &GateRequest) -> GateAction {
+        GateAction::Redirect("https://gate.example/start?x=1".into())
+    }
+}
+
+// ---- stage 1 ----
+
+#[tokio::test]
+async fn clean_request_passes_with_score_headers() {
+    let env = Env::new(CDN_CLEAN);
+    let edge = edge_headers(
+        T0,
+        json!({"ip": HOME_IP, "ja4": "t13d1516h2_8daaf6152771_02713d6af862"}),
+    );
+    let mut h: Vec<(&str, &str)> = vec![("user-agent", CHROME)];
+    h.extend(edge.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    let r = env.get("/__detomate/check", PROXY, &h).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.header("x-detomate-trust"), Some("full"));
+    assert_eq!(r.header("x-detomate-verdict"), Some("1"));
+    assert_eq!(
+        r.header("x-detomate-reasons"),
+        Some("tls_ua_coherence:-0.08")
+    );
+    let auto: f32 = r.header("x-detomate-auto").unwrap().parse().unwrap();
+    assert!((0.47..0.49).contains(&auto), "{auto}");
+    assert_eq!(
+        r.header("x-detomate-auto").unwrap().len(),
+        5,
+        "three decimals"
+    );
+    assert!(r.header("x-detomate-bot").is_some() && r.header("x-detomate-proxy").is_some());
+}
+
+#[tokio::test]
+async fn cdn_edge_headers_must_be_signed_fresh_and_from_a_trusted_peer() {
+    let env = Env::new(CDN_CLEAN);
+    let ja4 = json!({"ja4": "t13d1516h2_8daaf6152771_02713d6af862"});
+    let good = edge_headers(T0, ja4.clone());
+    let skewed = edge_headers(T0 - 30_001, ja4.clone());
+    let mut forged = edge_headers(T0, ja4.clone());
+    forged[1].1 = B64.encode([0u8; 32]);
+    let mut swapped = edge_headers(T0, ja4.clone());
+    swapped[0] =
+        edge_headers(T0, json!({"ja4": "t13d1516h2_aaaaaaaaaaaa_bbbbbbbbbbbb"}))[0].clone();
+    let status = |peer: &'static str, edge: &Vec<(String, String)>| {
+        let env = &env;
+        let mut h: Vec<(String, String)> = vec![("user-agent".into(), CHROME.into())];
+        h.extend(edge.iter().cloned());
+        async move {
+            let h: Vec<(&str, &str)> = h.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            env.get("/__detomate/check", peer, &h).await.status
+        }
+    };
+    assert_eq!(status(PROXY, &good).await, StatusCode::OK);
+    assert_eq!(status(PROXY, &skewed).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(status(PROXY, &forged).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(status(PROXY, &swapped).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(status(PROXY, &vec![]).await, StatusCode::UNAUTHORIZED);
+    // The same valid signature from a peer that is not a trusted proxy is ignored.
+    assert_eq!(status("192.0.2.99", &good).await, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn hosting_network_gets_an_interstitial_with_the_challenge() {
+    let env = Env::new(HOSTING);
+    let r = env
+        .get(
+            "/__detomate/check",
+            PROXY,
+            &[
+                ("x-forwarded-for", HOSTING_IP),
+                ("x-forwarded-uri", "/page?x=1&y=<2>"),
+                ("user-agent", "python-requests/2.31"),
+            ],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(r.header("content-type"), Some("text/html; charset=utf-8"));
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert!(
+        r.headers
+            .keys()
+            .all(|k| !k.as_str().starts_with("x-detomate-"))
+    );
+
+    let probe = r.challenge();
+    let load = probe["load"].as_str().unwrap();
+    assert_eq!(probe["v"], 1);
+    assert_eq!(probe["next"], "probe");
+    assert_eq!(load.len(), 22);
+    assert_eq!(probe["h"], format!("/__detomate/h/{load}"));
+    assert_eq!(probe["hi"], format!("/__detomate/hi/{load}"));
+    assert_eq!(probe["api"], "/__detomate/api/answer");
+    assert_eq!(probe["ttl_s"], 300);
+    assert_eq!(
+        B64.decode(probe["prefix"].as_str().unwrap()).unwrap().len(),
+        16
+    );
+    let bits = probe["bits"].as_u64().unwrap();
+    assert!(
+        (12..=20).contains(&bits) && bits > 12,
+        "hosting networks get a harder puzzle: {bits}"
+    );
+    assert_eq!(probe["count"], 8);
+
+    let html = r.text();
+    for needle in [
+        "<meta name=\"viewport\"".to_string(),
+        format!("<link rel=\"stylesheet\" href=\"/__detomate/r/{load}/s.css\">"),
+        format!("<link rel=\"icon\" href=\"/__detomate/r/{load}/f.ico\">"),
+        format!("<noscript><meta http-equiv=\"refresh\" content=\"5;url=/__detomate/continue?l={load}&amp;r=%2Fpage%3Fx%3D1%26y%3D%3C2%3E\"></noscript>"),
+        "<main aria-live=\"polite\">".to_string(),
+        format!("<img src=\"/__detomate/r/{load}/i.gif\" width=\"1\" height=\"1\" alt=\"\">"),
+        format!("<img src=\"/__detomate/hi/{load}\" width=\"1\" height=\"1\" alt=\"\" style=\"display:none\">"),
+        format!("<script src=\"/__detomate/r/{load}/b.js\"></script>"),
+        "<script type=\"module\" src=\"/__detomate/a/loader.js\" data-mode=\"interstitial\" data-return=\"/page?x=1&amp;y=&lt;2&gt;\"></script>".to_string(),
+    ] {
+        assert!(html.contains(&needle), "missing {needle}\n{html}");
+    }
+    assert!(!html.contains("<2>"), "return path must be escaped");
+}
+
+#[tokio::test]
+async fn service_paths_are_open_but_path_tricks_and_untrusted_peers_are_not() {
+    let env = Env::new(HOSTING);
+    let via = |uri: &'static str, peer: &'static str| {
+        let env = &env;
+        async move {
+            env.get(
+                "/__detomate/check",
+                peer,
+                &[("x-forwarded-for", HOSTING_IP), ("x-forwarded-uri", uri)],
+            )
+            .await
+            .status
+        }
+    };
+    for open in [
+        "/__detomate/a/loader.js",
+        "/__detomate/api/answer",
+        "/__detomate",
+        "/__detomate/r/x/s.css?q=1",
+    ] {
+        assert_eq!(via(open, PROXY).await, StatusCode::OK, "{open}");
+    }
+    for closed in [
+        "/__detomate/../admin",
+        "/__detomate/%2e%2e/admin",
+        "/__detomate/a/..\\x",
+        "/__detomate/./../x",
+        "/__detomatex/a",
+        "//__detomate/a",
+        "/other",
+    ] {
+        assert_eq!(
+            via(closed, PROXY).await,
+            StatusCode::UNAUTHORIZED,
+            "{closed}"
+        );
+    }
+    // An untrusted peer cannot claim the original request was for a service path.
+    assert_eq!(
+        via("/__detomate/a/loader.js", "192.0.2.50").await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn untrusted_peer_cannot_borrow_a_forwarded_identity() {
+    let env = Env::new(SKIP_TO_GATE);
+    let check = |peer: &'static str, ip: &'static str| {
+        let env = &env;
+        async move {
+            env.get("/__detomate/check", peer, &[("x-forwarded-for", ip)])
+                .await
+        }
+    };
+    // Trusted proxy forwarding a hosting address: straight to the gate, which refuses.
+    let r = check(PROXY, HOSTING_IP).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert!(r.text().contains("Access denied"));
+    // The same header from a peer nobody trusts is just a header; the peer is a home address.
+    assert_eq!(
+        check("203.0.113.77", HOSTING_IP).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    // And a spoofed leftmost entry does not hide the real (rightmost untrusted) client.
+    let spoofed = format!("{HOME_IP}, {HOSTING_IP}");
+    let r = env
+        .get("/__detomate/check", PROXY, &[("x-forwarded-for", &spoofed)])
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn gate_redirect_carries_a_verifiable_pass_note() {
+    let env = Env::with_gates(SKIP_TO_GATE, GateSet::new(vec![Box::new(RedirectGate)]));
+    let r = env
+        .get(
+            "/__detomate/check",
+            PROXY,
+            &[("x-forwarded-for", HOSTING_IP)],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FOUND);
+    let loc = r.header("location").unwrap();
+    let note = loc
+        .strip_prefix("https://gate.example/start?x=1&detomate_token=")
+        .expect(loc);
+    let v = env
+        .post(
+            "/__detomate/api/verify",
+            BROWSER,
+            &json!({"v": 1, "pass": note}),
+        )
+        .await
+        .json();
+    assert_eq!(
+        (v["ok"].clone(), v["band"].clone()),
+        (json!(true), json!(3))
+    );
+    assert_eq!(v["exp"], (T0 / 1000 + 300));
+
+    let next = env
+        .send(request(
+            "POST",
+            "/__detomate/api/start",
+            PROXY,
+            &[("x-forwarded-for", HOSTING_IP)],
+            br#"{"v":1}"#.to_vec(),
+        ))
+        .await
+        .json();
+    assert_eq!(next["next"], "gate");
+    assert!(
+        next["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://gate.example/start?x=1&detomate_token=")
+    );
+}
+
+// ---- stage 2 ----
+
+#[tokio::test]
+async fn interstitial_flow_passes_and_sets_the_admission_cookie() {
+    let env = Env::new(PROBE_PASS);
+    let r = env.check("/page", &[]).await;
+    let probe = r.challenge();
+    let load = probe["load"].as_str().unwrap().to_owned();
+    assert_eq!(
+        probe["bits"], 5,
+        "unknown client at score 0.5 in a 4..6 range"
+    );
+
+    // Per-load sub-resources.
+    let p = format!("/__detomate/r/{load}");
+    for (file, ct, kind) in [
+        ("s.css", "text/css; charset=utf-8", "css"),
+        ("b.js", "text/javascript; charset=utf-8", "js"),
+        ("i.gif", "image/gif", "gif"),
+        ("f.ico", "image/x-icon", "ico"),
+    ] {
+        let r = env.get(&format!("{p}/{file}"), BROWSER, &[]).await;
+        assert_eq!(r.status, StatusCode::OK, "{file}");
+        assert_eq!(r.header("content-type"), Some(ct));
+        assert_eq!(r.header("cache-control"), Some("no-store"));
+        match kind {
+            "js" => assert_eq!(r.text(), format!("window.__detomate_load=\"{load}\";")),
+            "gif" => {
+                assert!(r.body.starts_with(b"GIF89a\x01\x00\x01\x00") && r.body.ends_with(&[0x3b]))
+            }
+            "ico" => {
+                assert_eq!(&r.body[..6], &[0, 0, 1, 0, 1, 0]);
+                let size = u32::from_le_bytes(r.body[14..18].try_into().unwrap()) as usize;
+                let offset = u32::from_le_bytes(r.body[18..22].try_into().unwrap()) as usize;
+                assert_eq!(offset + size, r.body.len());
+            }
+            _ => assert!(r.text().contains("font-family")),
+        }
+    }
+    assert_eq!(
+        env.get(&format!("{p}/nope.txt"), BROWSER, &[]).await.status,
+        StatusCode::NOT_FOUND
+    );
+    // Unknown loads still get the asset.
+    assert_eq!(
+        env.get("/__detomate/r/unknownload/s.css", BROWSER, &[])
+            .await
+            .status,
+        StatusCode::OK
+    );
+
+    env.advance(50);
+    let h = hit_hidden(&env, &probe).await;
+    assert_eq!(h.status, StatusCode::NO_CONTENT);
+    assert!(h.body.is_empty());
+    env.advance(50);
+
+    let answer = env
+        .post(
+            "/__detomate/api/answer",
+            BROWSER,
+            &answer_body(&probe, "interstitial", &s0(), s1()),
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text());
+    let body = answer.json();
+    assert_eq!(
+        (
+            body["v"].clone(),
+            body["next"].clone(),
+            body["trust"].clone()
+        ),
+        (json!(1), json!("pass"), json!("full"))
+    );
+    assert_eq!(body["exp"], T0 / 1000 + 3600);
+    let cookie = answer.header("set-cookie").unwrap().to_owned();
+    assert!(cookie.starts_with(&format!("detomate_pass={}", body["pass"].as_str().unwrap())));
+    for attr in [
+        "Path=/",
+        "Max-Age=3600",
+        "HttpOnly",
+        "SameSite=Lax",
+        "Secure",
+    ] {
+        assert!(cookie.contains(attr), "{cookie}");
+    }
+
+    // The cookie is the admission ticket.
+    let pair = cookie.split(';').next().unwrap();
+    let ok = env
+        .check("/page", &[("cookie", &format!("a=b; {pair}; c=d"))])
+        .await;
+    assert_eq!(ok.status, StatusCode::OK);
+    assert_eq!(ok.header("x-detomate-pass"), Some("1"));
+    assert_eq!(ok.header("x-detomate-band"), Some("0"));
+    let tampered = pair.replace('.', ".A");
+    assert_eq!(
+        env.check("/page", &[("cookie", &tampered)]).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // The same answer again.
+    let replay = env
+        .post(
+            "/__detomate/api/answer",
+            BROWSER,
+            &answer_body(&probe, "interstitial", &s0(), s1()),
+        )
+        .await;
+    assert_eq!(
+        (replay.status, replay.json()["error"].clone()),
+        (StatusCode::CONFLICT, json!("replayed"))
+    );
+
+    // Notes verify through the API, and only through our own secret.
+    let v = env
+        .post(
+            "/__detomate/api/verify",
+            BROWSER,
+            &json!({"v": 1, "pass": body["pass"]}),
+        )
+        .await
+        .json();
+    assert_eq!(
+        (v["ok"].clone(), v["band"].clone(), v["exp"].clone()),
+        (json!(true), json!(0), body["exp"].clone())
+    );
+    let bad = env
+        .post(
+            "/__detomate/api/verify",
+            BROWSER,
+            &json!({"v": 1, "pass": tampered_note(&body)}),
+        )
+        .await
+        .json();
+    assert_eq!(bad, json!({"v": 1, "ok": false}));
+
+    // One probe-stage exit so far.
+    let mix = env
+        .get(
+            "/__detomate/admin/mix",
+            BROWSER,
+            &[("authorization", "Bearer sekrit")],
+        )
+        .await
+        .json();
+    assert_eq!(
+        (mix["total"].clone(), mix["passed_probe"].clone()),
+        (json!(1), json!(1.0))
+    );
+}
+
+fn tampered_note(body: &Value) -> String {
+    let mut n = body["pass"].as_str().unwrap().to_owned();
+    n.pop();
+    n.push(if n.ends_with('A') { 'B' } else { 'A' });
+    n
+}
+
+#[tokio::test]
+async fn widget_start_issues_a_challenge_and_answer_returns_the_note_without_a_cookie() {
+    let env = Env::new(PROBE_PASS);
+    let start = env
+        .send(request(
+            "POST",
+            "/__detomate/api/start",
+            BROWSER,
+            &[("user-agent", CHROME)],
+            br#"{"v":1}"#.to_vec(),
+        ))
+        .await;
+    assert_eq!(start.status, StatusCode::OK);
+    assert!(start.header("set-cookie").is_none());
+    let probe = start.json();
+    assert_eq!(probe["next"], "probe");
+    env.advance(100);
+    hit_hidden(&env, &probe).await;
+    let r = env
+        .post(
+            "/__detomate/api/answer",
+            BROWSER,
+            &answer_body(&probe, "widget", &s0(), s1()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert!(r.header("set-cookie").is_none());
+    let pass = r.json();
+    assert_eq!(pass["next"], "pass");
+    let v = env
+        .post(
+            "/__detomate/api/verify",
+            BROWSER,
+            &json!({"v": 1, "pass": pass["pass"]}),
+        )
+        .await
+        .json();
+    assert_eq!(v["ok"], true);
+}
+
+#[tokio::test]
+async fn failing_the_probe_refuses_through_the_gate_path() {
+    let env = Env::new(PROBE_PASS);
+    let probe = env.check("/", &[]).await.challenge();
+    // The hidden URL fetched within the same millisecond as the HTML: faster than any round trip.
+    hit_hidden(&env, &probe).await;
+    env.advance(100);
+    let r = env
+        .post(
+            "/__detomate/api/answer",
+            BROWSER,
+            &answer_body(&probe, "interstitial", &s0(), s1()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json(), json!({"v": 1, "next": "refuse"}));
+    assert!(r.header("set-cookie").is_none());
+}
+
+#[tokio::test]
+async fn bad_answers_are_rejected_without_burning_the_challenge() {
+    let env = Env::new(PROBE_PASS);
+    let probe = env.check("/", &[]).await.challenge();
+    let other = env.check("/", &[]).await.challenge();
+    env.advance(100);
+    hit_hidden(&env, &probe).await;
+    let url = "/__detomate/api/answer";
+    let good = answer_body(&probe, "widget", &s0(), s1());
+    let error = |r: Resp, status: StatusCode, code: &str| {
+        assert_eq!(
+            (r.status, r.json()),
+            (status, json!({"v": 1, "error": code}))
+        );
+    };
+    let with = |f: &dyn Fn(&mut Value)| {
+        let mut b = good.clone();
+        f(&mut b);
+        b
+    };
+
+    // Not the contract's fault: all of these leave the challenge redeemable.
+    error(
+        env.post(
+            url,
+            BROWSER,
+            &with(&|b| b["nonces"] = json!([0, 1, 2, 3, 4, 5, 6, 7])),
+        )
+        .await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "bad_solution",
+    );
+    error(
+        env.post(url, BROWSER, &with(&|b| b["nonces"] = json!([])))
+            .await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "bad_solution",
+    );
+    error(
+        env.post(
+            url,
+            BROWSER,
+            &with(&|b| b["s0"] = json!(B64.encode(b"{\"clock_tz_consistency\":{}}"))),
+        )
+        .await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "bad_solution",
+    );
+    error(
+        env.post(url, BROWSER, &with(&|b| b["load"] = other["load"].clone()))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+    );
+    error(
+        env.post(
+            url,
+            BROWSER,
+            &with(&|b| b["load"] = json!("nosuchloadnosuchload00")),
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        "unknown_load",
+    );
+    let mut chal = probe["chal"].as_str().unwrap().to_owned();
+    chal.replace_range(chal.len() - 2.., "AA");
+    error(
+        env.post(url, BROWSER, &with(&|b| b["chal"] = json!(chal)))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+    );
+    error(
+        env.post(
+            url,
+            BROWSER,
+            &with(&|b| b["chal"] = json!("x".repeat(5000))),
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+    );
+    error(
+        env.post(url, BROWSER, &with(&|b| b["v"] = json!(2))).await,
+        StatusCode::BAD_REQUEST,
+        "unsupported",
+    );
+    error(
+        env.post(url, BROWSER, &with(&|b| b["mode"] = json!("other")))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+    );
+    error(
+        env.post(url, BROWSER, &with(&|b| b["nonces"] = json!([1.5])))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+    );
+    error(
+        env.post(
+            url,
+            BROWSER,
+            &with(&|b| b["nonces"] = json!([9007199254740992u64])),
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+    );
+    error(
+        env.post(url, BROWSER, &with(&|b| b["nonces"] = json!(vec![0; 33])))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+    );
+    error(
+        env.post(url, BROWSER, &with(&|b| b["s0"] = json!("!!!")))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+    );
+    error(
+        env.send(request("POST", url, BROWSER, &[], b"not json".to_vec()))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+    );
+
+    // Reserved server keys anywhere, in either half, and the same key in both halves.
+    let (probe_ref, env_ref) = (&probe, &env);
+    let reserved = |s0: Value, s1: Value| async move {
+        let body = answer_body(probe_ref, "widget", &s0, s1);
+        env_ref.post(url, BROWSER, &body).await
+    };
+    error(
+        reserved(json!({"clock_tz_consistency": {"srv_dt_ms": 1}}), s1()).await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+    );
+    error(
+        reserved(s0(), json!({"hash_rate_vs_device": {"hps": 1e12}})).await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+    );
+    error(
+        reserved(
+            json!({"unknown_module": {"deep": [{"html_age_ms": 1}]}}),
+            s1(),
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+    );
+    error(
+        reserved(s0(), json!({"clock_tz_consistency": {"p0": 1.0}})).await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+    );
+    error(
+        reserved(json!({"clock_tz_consistency": 5}), s1()).await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+    );
+
+    // Body size: declared and undeclared.
+    let big = json!({"v": 1, "pad": "x".repeat(17 * 1024)});
+    error(
+        env.post(url, BROWSER, &big).await,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "too_large",
+    );
+    let mut streamed = request("POST", url, BROWSER, &[], serde_json::to_vec(&big).unwrap());
+    streamed.headers_mut().remove("content-length");
+    error(
+        env.send(streamed).await,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "too_large",
+    );
+    let huge_small = json!({"v": 1, "pad": "x".repeat(2000)});
+    error(
+        env.post("/__detomate/api/verify", BROWSER, &huge_small)
+            .await,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "too_large",
+    );
+
+    // Unknown modules and nested junk are dropped quietly; the untouched challenge still works.
+    let mut ok = good.clone();
+    ok["s1"] = json!({"clock_tz_consistency": {"ts1": 101}, "nonexistent": {"a": [1, 2]}});
+    let r = env.post(url, BROWSER, &ok).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json()["next"], "pass");
+}
+
+#[tokio::test]
+async fn expired_challenge_is_reported_as_expired() {
+    let env = Env::new(PROBE_PASS);
+    let probe = env.check("/", &[]).await.challenge();
+    // The challenge lives to a whole second; its load half a second longer.
+    env.advance(299_700);
+    let r = env
+        .post(
+            "/__detomate/api/answer",
+            BROWSER,
+            &answer_body(&probe, "widget", &s0(), s1()),
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.json()["error"].clone()),
+        (StatusCode::GONE, json!("expired"))
+    );
+    env.advance(400);
+    let r = env
+        .post(
+            "/__detomate/api/answer",
+            BROWSER,
+            &answer_body(&probe, "widget", &s0(), s1()),
+        )
+        .await;
+    assert_eq!(r.json()["error"], "unknown_load");
+}
+
+#[tokio::test]
+async fn record_mode_shows_what_the_server_injected() {
+    let toml = format!("{PROBE_PASS}\n[record]\ndir = \"x\"\n");
+    let env = Env::new(&toml);
+    let probe = env
+        .check("/", &[("x-detomate-label", "human-1")])
+        .await
+        .challenge();
+    env.advance(40);
+    hit_hidden(&env, &probe).await;
+    env.advance(60);
+    let r = env
+        .send(request(
+            "POST",
+            "/__detomate/api/answer",
+            BROWSER,
+            &[("x-detomate-label", "human-1")],
+            serde_json::to_vec(&answer_body(&probe, "widget", &s0(), s1())).unwrap(),
+        ))
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let dir = env.dir.path().join("record");
+    let mut files = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect::<Vec<_>>();
+    assert_eq!(files.len(), 1);
+    let text = std::fs::read_to_string(files.pop().unwrap()).unwrap();
+    assert!(!text.contains(BROWSER));
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        (lines[0]["stage"].clone(), lines[0]["label"].clone()),
+        (json!("passive"), json!("human-1"))
+    );
+    let cli = &lines[1]["cli"];
+    assert_eq!(cli["clock_tz_consistency"]["srv_dt_ms"], 100);
+    assert_eq!(cli["clock_tz_consistency"]["ts0"], 1);
+    assert_eq!(cli["clock_tz_consistency"]["ts1"], 101);
+    assert_eq!(cli["resource_fetch_coherence"]["html_age_ms"], 100);
+    // 8 solutions of 5 bits, bracketed by the hidden hit and the answer: 60 ms.
+    assert_eq!(cli["hash_rate_vs_device"]["hps"], 8.0 * 32.0 / (60.0 / 1000.0));
+}
+
+// ---- no script ----
+
+#[tokio::test]
+async fn continue_passes_a_client_that_fetched_the_page_resources() {
+    let env = Env::new(NO_SCRIPT);
+    let probe = env.check("/page?a=b", &[]).await.challenge();
+    let load = probe["load"].as_str().unwrap();
+    for f in ["s.css", "b.js", "i.gif", "f.ico"] {
+        env.get(&format!("/__detomate/r/{load}/{f}"), BROWSER, &[])
+            .await;
+    }
+    env.get(
+        probe["hi"].as_str().unwrap(),
+        BROWSER,
+        &[("sec-fetch-dest", "image")],
+    )
+    .await;
+    env.advance(5_000);
+    let uri = format!("/__detomate/continue?l={load}&r=%2Fpage%3Fa%3Db");
+    let r = env.get(&uri, BROWSER, &[]).await;
+    assert_eq!(r.status, StatusCode::FOUND, "{}", r.text());
+    assert_eq!(r.header("location"), Some("/page?a=b"));
+    let cookie = r.header("set-cookie").unwrap();
+    assert!(cookie.starts_with("detomate_pass=") && cookie.contains("HttpOnly"));
+    assert_eq!(
+        env.check("/page", &[("cookie", cookie.split(';').next().unwrap())])
+            .await
+            .status,
+        StatusCode::OK
+    );
+    // The load is spent.
+    assert_eq!(env.get(&uri, BROWSER, &[]).await.status, StatusCode::GONE);
+}
+
+#[tokio::test]
+async fn continue_refuses_a_client_that_fetched_nothing() {
+    let env = Env::new(NO_SCRIPT);
+    let probe = env.check("/", &[]).await.challenge();
+    env.advance(5_000);
+    let r = env
+        .get(
+            &format!(
+                "/__detomate/continue?l={}&r=%2F",
+                probe["load"].as_str().unwrap()
+            ),
+            BROWSER,
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert!(r.header("set-cookie").is_none());
+}
+
+#[tokio::test]
+async fn continue_never_redirects_off_site() {
+    let env = Env::new(NO_SCRIPT);
+    for (raw, expected) in [
+        ("%2F%2Fevil.example%2Fx", "/"),
+        ("%2F%5Cevil.example", "/"),
+        ("https%3A%2F%2Fevil.example", "/"),
+        ("javascript%3Aalert(1)", "/"),
+        ("%2Fa%0D%0ASet-Cookie%3A%20x%3Dy", "/"),
+        ("evil.example", "/"),
+        ("", "/"),
+        ("%2Fok%2Fpath%3Fq%3D1", "/ok/path?q=1"),
+        ("%2F", "/"),
+    ] {
+        let probe = env.check("/", &[]).await.challenge();
+        let load = probe["load"].as_str().unwrap();
+        for f in ["s.css", "b.js"] {
+            env.get(&format!("/__detomate/r/{load}/{f}"), BROWSER, &[])
+                .await;
+        }
+        env.advance(5_000);
+        let r = env
+            .get(
+                &format!("/__detomate/continue?l={load}&r={raw}"),
+                BROWSER,
+                &[],
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::FOUND, "{raw}");
+        assert_eq!(r.header("location"), Some(expected), "{raw}");
+    }
+    assert_eq!(
+        env.get("/__detomate/continue?l=nope", BROWSER, &[])
+            .await
+            .status,
+        StatusCode::GONE
+    );
+    assert_eq!(
+        env.get("/__detomate/continue", BROWSER, &[]).await.status,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+// ---- hidden URLs ----
+
+#[tokio::test]
+async fn hidden_urls_record_what_the_request_looked_like() {
+    let env = Env::new(PROBE_PASS);
+    let load_of = |p: &Value| p["load"].as_str().unwrap().to_owned();
+    // Script variant with correct header, wrong header, and the wrong destination.
+    let a = env.check("/", &[]).await.challenge();
+    let b = env.check("/", &[]).await.challenge();
+    let c = env.check("/", &[]).await.challenge();
+    let d = env.check("/", &[]).await.challenge();
+    env.advance(100);
+    env.get(
+        a["h"].as_str().unwrap(),
+        BROWSER,
+        &[("x-detomate", &load_of(&a))],
+    )
+    .await;
+    env.get(
+        b["h"].as_str().unwrap(),
+        BROWSER,
+        &[("x-detomate", "other")],
+    )
+    .await;
+    env.get(
+        c["h"].as_str().unwrap(),
+        BROWSER,
+        &[("x-detomate", &load_of(&c)), ("sec-fetch-dest", "image")],
+    )
+    .await;
+    // The image variant never counts as script-initiated.
+    let r = env
+        .get(
+            d["hi"].as_str().unwrap(),
+            BROWSER,
+            &[("x-detomate", &load_of(&d))],
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.header("content-type")),
+        (StatusCode::OK, Some("image/gif"))
+    );
+    assert_eq!(
+        env.get("/__detomate/h/unknownunknownunknown00", BROWSER, &[])
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        env.get("/__detomate/h/bad%20id", BROWSER, &[]).await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    // hidden_url_timing is the only module that is on: a script request with script headers is the
+    // one that clears (negative contribution), the others carry bot evidence.
+    let mut verdicts = Vec::new();
+    for p in [&a, &b, &c] {
+        env.advance(10);
+        let r = env
+            .post(
+                "/__detomate/api/answer",
+                BROWSER,
+                &answer_body(p, "widget", &s0(), s1()),
+            )
+            .await;
+        verdicts.push(r.json()["next"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(verdicts, ["pass", "refuse", "refuse"]);
+}
+
+// ---- operations ----
+
+#[tokio::test]
+async fn pass_notes_survive_a_restart_and_die_with_the_secret() {
+    let env = Env::new(PROBE_PASS);
+    let probe = env.check("/", &[]).await.challenge();
+    env.advance(100);
+    hit_hidden(&env, &probe).await;
+    let r = env
+        .post(
+            "/__detomate/api/answer",
+            BROWSER,
+            &answer_body(&probe, "interstitial", &s0(), s1()),
+        )
+        .await;
+    let cookie = cookie_pair(&r);
+    let again = env.restarted(PROBE_PASS);
+    assert_eq!(
+        again.check("/", &[("cookie", &cookie)]).await.status,
+        StatusCode::OK
+    );
+    // A deployment with a different secret file rejects it.
+    let other = Env::new(PROBE_PASS);
+    assert_eq!(
+        other.check("/", &[("cookie", &cookie)]).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    // An expired note is not a ticket.
+    again.advance(3_600_000);
+    assert_eq!(
+        again.check("/", &[("cookie", &cookie)]).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn static_assets_come_from_the_whitelist_only() {
+    let env = Env::new(HOSTING);
+    let assets = env.dir.path().join("assets");
+    std::fs::write(assets.join("loader.js"), "export {};").unwrap();
+    std::fs::write(assets.join("client_bg.wasm"), b"\0asm").unwrap();
+    std::fs::write(assets.join("secret.js"), "nope").unwrap();
+    let r = env.get("/__detomate/a/loader.js", BROWSER, &[]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        r.header("content-type"),
+        Some("text/javascript; charset=utf-8")
+    );
+    assert_eq!(r.header("cache-control"), Some("public, max-age=300"));
+    assert_eq!(r.text(), "export {};");
+    let w = env.get("/__detomate/a/client_bg.wasm", BROWSER, &[]).await;
+    assert_eq!(w.header("content-type"), Some("application/wasm"));
+    for bad in [
+        "secret.js",
+        "worker.js",
+        "..%2Fsecret",
+        "%2e%2e%2fsecret.js",
+        "loader.js%00",
+    ] {
+        assert_eq!(
+            env.get(&format!("/__detomate/a/{bad}"), BROWSER, &[])
+                .await
+                .status,
+            StatusCode::NOT_FOUND,
+            "{bad}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn routing_admin_and_methods() {
+    let env = Env::new(HOSTING);
+    assert_eq!(
+        env.get("/__detomate/healthz", BROWSER, &[]).await.text(),
+        "ok"
+    );
+    assert_eq!(
+        env.get("/__detomate/nope", BROWSER, &[]).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        env.get("/__detomate/api/answer", BROWSER, &[]).await.status,
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    assert_eq!(
+        env.post("/__detomate/healthz", BROWSER, &json!({}))
+            .await
+            .status,
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    // Admin is off without a token.
+    let r = env
+        .get(
+            "/__detomate/admin/mix",
+            BROWSER,
+            &[("authorization", "Bearer ")],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    let env = Env::new(PROBE_PASS);
+    for h in [
+        vec![],
+        vec![("authorization", "Bearer wrong")],
+        vec![("authorization", "sekrit")],
+        vec![("authorization", "Basic sekrit")],
+    ] {
+        let r = env.get("/__detomate/admin/mix", BROWSER, &h).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{h:?}");
+    }
+    let ok = env
+        .get(
+            "/__detomate/admin/mix",
+            BROWSER,
+            &[("authorization", "Bearer sekrit")],
+        )
+        .await;
+    assert_eq!(
+        (ok.status, ok.json()["total"].clone()),
+        (StatusCode::OK, json!(0))
+    );
+    assert_eq!(env.now(), T0);
+}

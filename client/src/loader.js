@@ -1,0 +1,355 @@
+// Detomate browser loader (ES module, no dependencies).
+//
+// Script element attributes: data-mode = interstitial|widget (default widget),
+// data-return (interstitial: path to go back to), data-api (widget: service base URL,
+// default: the service the script was loaded from), data-field (widget: hidden input
+// name, default "detomate"). No cookies, no storage, no third-party requests.
+import init, { sha256 } from './client.js';
+
+const SPIN_MS = 20; // fixed duration of the timer-resolution probe
+const DEADLINE_MS = 30000; // overall limit for solving
+const REQUEST_TIMEOUT_MS = 15000;
+const MAX_RESTARTS = 2;
+const RESTARTABLE = ['bad_solution', 'expired', 'replayed'];
+
+class Failure extends Error {
+  constructor(code) {
+    super(code);
+    this.code = code;
+  }
+}
+
+function b64uEncode(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64uDecode(text) {
+  const s = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+/** A same-origin absolute path: one leading slash, no scheme, no backslash. */
+const isPath = (p) => typeof p === 'string' && p.length <= 2048 && /^\/(?![/\\])/.test(p);
+
+/** Only http(s) URLs may be navigated to or linked. */
+function isHttpUrl(u) {
+  try {
+    const p = new URL(u).protocol;
+    return p === 'https:' || p === 'http:';
+  } catch (_e) {
+    return false;
+  }
+}
+
+/**
+ * Module `clock_tz_consistency` payload taken before solving. Spins for a fixed
+ * duration (never a fixed iteration count) reading the performance clock.
+ */
+function collectS0(env) {
+  const ts0 = env.dateNow();
+  const p0 = env.perfNow();
+  const end = p0 + SPIN_MS;
+  let prev = p0;
+  let res = 0;
+  for (let n = 1, t = env.perfNow(); t < end; n++, t = env.perfNow()) {
+    const d = t - prev;
+    if (d > 0 && (res === 0 || d < res)) res = d;
+    prev = t;
+    // A frozen performance clock must not hang the page.
+    if (n % 4096 === 0 && env.dateNow() - ts0 > 4 * SPIN_MS) break;
+  }
+  const clock = { ts0, p0, res };
+  try {
+    const tz = env.timeZone();
+    if (typeof tz === 'string' && tz) clock.tz = tz;
+  } catch (_e) {
+    // Intl unavailable: leave the key out.
+  }
+  return { clock_tz_consistency: clock };
+}
+
+async function postJson(env, url, body, credentials) {
+  const ctl = new AbortController();
+  const timer = env.setTimeout(() => ctl.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await env.fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      credentials,
+      cache: 'no-store',
+      signal: ctl.signal,
+    });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (_e) {
+      // Not JSON: handled below.
+    }
+    if (!data || typeof data !== 'object') throw new Failure(`http_${res.status}`);
+    if (typeof data.error === 'string') throw new Failure(data.error);
+    if (!res.ok) throw new Failure(`http_${res.status}`);
+    return data;
+  } catch (e) {
+    throw e instanceof Failure ? e : new Failure('network');
+  } finally {
+    env.clearTimeout(timer);
+  }
+}
+
+function checkNext(d) {
+  switch (d && d.next) {
+    case 'pass':
+      if (typeof d.pass === 'string') return d;
+      break;
+    case 'gate':
+      if (typeof d.url === 'string') return d;
+      break;
+    case 'refuse':
+      return d;
+    case 'probe':
+      if (
+        typeof d.load === 'string' && typeof d.chal === 'string' && typeof d.prefix === 'string' &&
+        Number.isInteger(d.bits) && Number.isInteger(d.count) && isPath(d.h) && isPath(d.api)
+      ) {
+        return d;
+      }
+      break;
+  }
+  throw new Failure('bad_response');
+}
+
+/** Run the solver in a worker with an overall deadline; a worker error is a failure. */
+function solveInWorker(env, job) {
+  return new Promise((resolve, reject) => {
+    const w = env.createWorker();
+    let timer;
+    const done = (settle, value) => {
+      env.clearTimeout(timer);
+      w.terminate();
+      settle(value);
+    };
+    timer = env.setTimeout(() => done(reject, new Failure('timeout')), DEADLINE_MS);
+    w.onmessage = ({ data }) =>
+      data && data.nonces && data.nonces.length === job.count
+        ? done(resolve, Array.from(data.nonces))
+        : done(reject, new Failure('solver'));
+    w.onerror = w.onmessageerror = () => done(reject, new Failure('solver'));
+    w.postMessage(job);
+  });
+}
+
+/** One challenge -> answer round trip. Returns a validated `pass|gate|refuse` response. */
+async function attempt(cfg, env) {
+  let ch;
+  if (cfg.mode === 'interstitial') {
+    const el = env.document.getElementById('detomate-challenge');
+    try {
+      ch = JSON.parse(el.textContent);
+    } catch (_e) {
+      throw new Failure('bad_response');
+    }
+  } else {
+    ch = await postJson(env, `${cfg.api}/api/start`, { v: 1 }, 'omit');
+  }
+  ch = checkNext(ch);
+  if (ch.next !== 'probe') return ch;
+
+  const wasm = init();
+  wasm.catch(() => {}); // surfaced when awaited below
+  const s0 = new TextEncoder().encode(JSON.stringify(collectS0(env)));
+  await wasm;
+  const signalsHash = sha256(s0);
+  // Fired right before the solve starts: the server brackets the solve between this
+  // hit and the answer, and its timing is evidence in its own right.
+  try {
+    env
+      .fetch(cfg.origin + ch.h, {
+        headers: { 'X-Detomate': ch.load },
+        credentials: 'omit',
+        cache: 'no-store',
+      })
+      .catch(() => {});
+  } catch (_e) {
+    // Ignored by design.
+  }
+  const nonces = await solveInWorker(env, {
+    prefix: b64uDecode(ch.prefix),
+    bits: ch.bits,
+    count: ch.count,
+    signalsHash,
+  });
+  const s1 = { clock_tz_consistency: { ts1: env.dateNow(), p1: env.perfNow() } };
+  const answer = await postJson(
+    env,
+    cfg.origin + ch.api,
+    { v: 1, mode: cfg.mode, load: ch.load, chal: ch.chal, nonces, s0: b64uEncode(s0), s1 },
+    cfg.mode === 'interstitial' ? 'same-origin' : 'omit',
+  );
+  return checkNext(answer);
+}
+
+function makeUi(cfg, env) {
+  const doc = env.document;
+  let el = cfg.mode === 'interstitial' ? doc.querySelector('[role="status"]') : null;
+  if (!el) {
+    el = doc.createElement('p');
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    if (cfg.anchor) {
+      cfg.anchor.parentNode.insertBefore(el, cfg.anchor.nextSibling);
+    } else {
+      (doc.querySelector('main') || doc.body).appendChild(el);
+    }
+  }
+  let extra = null;
+  const clear = () => {
+    if (extra) extra.remove();
+    extra = null;
+  };
+  return {
+    status(text) {
+      clear();
+      el.textContent = text;
+    },
+    link(href, text) {
+      clear();
+      el.textContent = '';
+      extra = doc.createElement('a');
+      extra.setAttribute('href', href);
+      extra.textContent = text;
+      el.appendChild(extra);
+    },
+    retry(text, onRetry) {
+      clear();
+      el.textContent = text;
+      extra = doc.createElement('button');
+      extra.setAttribute('type', 'button');
+      extra.textContent = 'Try again';
+      extra.addEventListener('click', onRetry);
+      el.parentNode.insertBefore(extra, el.nextSibling);
+      extra.focus();
+    },
+  };
+}
+
+function writeField(cfg, env, next) {
+  const host = cfg.anchor.closest('form') || cfg.anchor.parentNode;
+  let input = null;
+  for (const i of host.querySelectorAll('input')) {
+    if (i.getAttribute('name') === cfg.field) input = i;
+  }
+  if (!input) {
+    input = env.document.createElement('input');
+    input.setAttribute('type', 'hidden');
+    input.setAttribute('name', cfg.field);
+    host.appendChild(input);
+  }
+  input.setAttribute('value', next.pass);
+  host.dispatchEvent(
+    new env.CustomEvent('detomate:pass', {
+      bubbles: true,
+      detail: { pass: next.pass, exp: next.exp, trust: next.trust },
+    }),
+  );
+}
+
+/**
+ * Run the whole flow. Resolves to `pass`, `gate`, `refuse` or `failed` once the
+ * outcome has been shown or acted on.
+ * @param {{mode: string, ret: string, api: string, origin: string, field: string, anchor: ?Element}} cfg
+ * @param {object} env browser services (see `browserEnv`)
+ * @param {object} [ui] status renderer to reuse (retries)
+ */
+export async function run(cfg, env, ui = makeUi(cfg, env)) {
+  const interstitial = cfg.mode === 'interstitial';
+  const again = () => (interstitial ? env.location.reload() : run(cfg, env, ui));
+  if (!interstitial) ui.status('Checking your browser\u2026');
+  for (let restarts = 0; ; restarts++) {
+    let next;
+    try {
+      next = await attempt(cfg, env);
+    } catch (e) {
+      const code = e instanceof Failure ? e.code : 'solver';
+      // A replayed or expired embedded challenge cannot be redeemed again.
+      const restartable = interstitial ? code === 'bad_solution' : RESTARTABLE.includes(code);
+      if (restartable && restarts < MAX_RESTARTS) continue;
+      ui.retry(
+        code === 'timeout' ? 'The check took too long.' : 'The check did not complete.',
+        again,
+      );
+      return 'failed';
+    }
+    if (next.next === 'refuse') {
+      ui.status('Access was not granted for this request.');
+      return 'refuse';
+    }
+    if (next.next === 'gate') {
+      if (!isHttpUrl(next.url)) {
+        ui.retry('The check did not complete.', again);
+        return 'failed';
+      }
+      if (interstitial) {
+        ui.status('Continuing\u2026');
+        env.location.assign(next.url);
+      } else {
+        ui.link(next.url, 'Continue to the verification step');
+      }
+      return 'gate';
+    }
+    if (interstitial) {
+      ui.status('Done. Continuing\u2026');
+      env.location.replace(isPath(cfg.ret) ? cfg.ret : '/');
+    } else {
+      writeField(cfg, env, next);
+      ui.status('Verified.');
+    }
+    return 'pass';
+  }
+}
+
+/** Build the run configuration from the loading `<script>` element. */
+export function configFromScript(el, scriptUrl, mode, doc) {
+  const attr = (n) => el.getAttribute(`data-${n}`);
+  const m = mode || (attr('mode') === 'interstitial' ? 'interstitial' : 'widget');
+  const api = new URL(attr('api') || '../', attr('api') ? doc.baseURI : scriptUrl);
+  return {
+    mode: m,
+    ret: attr('return'),
+    api: api.href.replace(/\/$/, ''),
+    origin: api.origin,
+    field: attr('field') || 'detomate',
+    anchor: m === 'widget' ? el : null,
+  };
+}
+
+function browserEnv(base) {
+  return {
+    fetch: (...a) => fetch(...a),
+    document,
+    location,
+    dateNow: () => Date.now(),
+    perfNow: () => performance.now(),
+    timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+    setTimeout: (f, ms) => setTimeout(f, ms),
+    clearTimeout: (t) => clearTimeout(t),
+    createWorker: () => new Worker(new URL('worker.js', base), { type: 'module' }),
+    CustomEvent,
+  };
+}
+
+/**
+ * Start from the `<script>` element that loaded `url` (an `import.meta.url`).
+ * Does nothing outside a page that includes that script.
+ */
+export function autostart(url, mode) {
+  if (typeof document === 'undefined') return;
+  const el = Array.from(document.scripts).find((s) => s.src === url);
+  if (el) run(configFromScript(el, url, mode, document), browserEnv(url));
+}
+
+autostart(import.meta.url);

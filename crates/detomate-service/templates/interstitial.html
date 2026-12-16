@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{title}}</title>
+<link rel="stylesheet" href="{{prefix}}/r/{{load}}/s.css">
+<link rel="icon" href="{{prefix}}/r/{{load}}/f.ico">
+<noscript><meta http-equiv="refresh" content="5;url={{continue_url}}"></noscript>
+</head>
+<body>
+<main aria-live="polite">
+<h1>{{title}}</h1>
+<p role="status">Checking your browser...</p>
+<noscript><p>JavaScript is turned off. This page continues by itself in a few seconds. If nothing happens, <a href="{{continue_url}}">continue</a>.</p></noscript>
+</main>
+<img src="{{prefix}}/r/{{load}}/i.gif" width="1" height="1" alt="">
+<img src="{{prefix}}/hi/{{load}}" width="1" height="1" alt="" style="display:none">
+<script src="{{prefix}}/r/{{load}}/b.js"></script>
+<script type="application/json" id="detomate-challenge">{{{challenge}}}</script>
+<script type="module" src="{{prefix}}/a/loader.js" data-mode="interstitial" data-return="{{return_path}}"></script>
+</body>
+</html>
