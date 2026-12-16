@@ -1,0 +1,23 @@
+{
+  "name": "decl_valid",
+  "kind": "decl",
+  "json": {
+    "cap": 0.5,
+    "feeds": [
+      "bot",
+      "proxy"
+    ],
+    "n": "clock",
+    "needs": [
+      "client_script"
+    ],
+    "silence": "mild",
+    "stage": "probe",
+    "v": 1,
+    "ver": "1",
+    "w": 0.5
+  },
+  "hex": "89a17601a16ea5636c6f636ba3766572a131a56e6565647391ad636c69656e745f736372697074a5666565647392a3626f74a570726f7879a773696c656e6365a46d696c64a57374616765a570726f6265a177ca3f000000a3636170ca3f000000",
+  "decl": null,
+  "error": null
+}

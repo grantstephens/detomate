@@ -1,0 +1,118 @@
+{
+  "name": "vpn_human_proxy_does_not_count",
+  "note": "bot evidence human (L_bot=-1.2): gate 0.15, proxy context mostly muted",
+  "modules": [
+    {
+      "decl": {
+        "v": 1,
+        "n": "a",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "bot"
+        ],
+        "silence": "mild",
+        "stage": "probe",
+        "w": 0.6,
+        "cap": 0.6
+      },
+      "mode": "on",
+      "out": {
+        "v": 1,
+        "ev": [
+          {
+            "val": null,
+            "dir": "human",
+            "feed": "bot",
+            "str": 1.0,
+            "why": "ok"
+          }
+        ],
+        "no": null
+      }
+    },
+    {
+      "decl": {
+        "v": 1,
+        "n": "b",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "bot"
+        ],
+        "silence": "mild",
+        "stage": "probe",
+        "w": 0.6,
+        "cap": 0.6
+      },
+      "mode": "on",
+      "out": {
+        "v": 1,
+        "ev": [
+          {
+            "val": null,
+            "dir": "human",
+            "feed": "bot",
+            "str": 1.0,
+            "why": "ok"
+          }
+        ],
+        "no": null
+      }
+    },
+    {
+      "decl": {
+        "v": 1,
+        "n": "rtt",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "proxy"
+        ],
+        "silence": "mild",
+        "stage": "probe",
+        "w": 1.0,
+        "cap": 1.0
+      },
+      "mode": "on",
+      "out": {
+        "v": 1,
+        "ev": [
+          {
+            "val": null,
+            "dir": "bot",
+            "feed": "proxy",
+            "str": 1.0,
+            "why": "rtt gap"
+          }
+        ],
+        "no": null
+      }
+    }
+  ],
+  "expect": {
+    "bot": 0.23147521650098238,
+    "proxy": 0.7310585786300049,
+    "auto": 0.2454983261780098,
+    "reasons": [
+      {
+        "m": "a",
+        "eff": -0.6
+      },
+      {
+        "m": "b",
+        "eff": -0.6
+      },
+      {
+        "m": "rtt",
+        "eff": 1.0
+      }
+    ]
+  }
+}

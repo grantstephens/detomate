@@ -1,0 +1,40 @@
+{
+  "name": "silence_no_answer_ignore",
+  "note": "ignore adds nothing but still yields a reason",
+  "modules": [
+    {
+      "decl": {
+        "v": 1,
+        "n": "clock",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "bot"
+        ],
+        "silence": "ignore",
+        "stage": "probe",
+        "w": 0.5,
+        "cap": 0.6
+      },
+      "mode": "on",
+      "out": {
+        "v": 1,
+        "ev": [],
+        "no": "no_answer"
+      }
+    }
+  ],
+  "expect": {
+    "bot": 0.5,
+    "proxy": 0.5,
+    "auto": 0.5,
+    "reasons": [
+      {
+        "m": "clock",
+        "eff": 0.0
+      }
+    ]
+  }
+}

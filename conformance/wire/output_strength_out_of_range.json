@@ -1,0 +1,34 @@
+{
+  "name": "output_strength_out_of_range",
+  "kind": "output",
+  "json": {
+    "ev": [
+      {
+        "dir": "bot",
+        "feed": "bot",
+        "str": 1.5,
+        "val": null,
+        "why": "x"
+      }
+    ],
+    "no": null,
+    "v": 1
+  },
+  "hex": "83a17601a265769185a376616cc0a3646972a3626f74a466656564a3626f74a3737472ca3fc00000a3776879a178a26e6fc0",
+  "decl": {
+    "cap": 0.5,
+    "feeds": [
+      "bot"
+    ],
+    "n": "clock",
+    "needs": [
+      "client_script"
+    ],
+    "silence": "mild",
+    "stage": "probe",
+    "v": 1,
+    "ver": "1",
+    "w": 0.5
+  },
+  "error": "Strength"
+}

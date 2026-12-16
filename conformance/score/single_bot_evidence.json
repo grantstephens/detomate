@@ -1,0 +1,48 @@
+{
+  "name": "single_bot_evidence",
+  "note": "one item, str*w under cap",
+  "modules": [
+    {
+      "decl": {
+        "v": 1,
+        "n": "clock",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "bot"
+        ],
+        "silence": "mild",
+        "stage": "probe",
+        "w": 0.5,
+        "cap": 0.6
+      },
+      "mode": "on",
+      "out": {
+        "v": 1,
+        "ev": [
+          {
+            "val": null,
+            "dir": "bot",
+            "feed": "bot",
+            "str": 1.0,
+            "why": "skew"
+          }
+        ],
+        "no": null
+      }
+    }
+  ],
+  "expect": {
+    "bot": 0.6224593312018546,
+    "proxy": 0.5,
+    "auto": 0.6224593312018546,
+    "reasons": [
+      {
+        "m": "clock",
+        "eff": 0.5
+      }
+    ]
+  }
+}

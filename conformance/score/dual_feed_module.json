@@ -1,0 +1,60 @@
+{
+  "name": "dual_feed_module",
+  "note": "one module feeds both scores",
+  "modules": [
+    {
+      "decl": {
+        "v": 1,
+        "n": "tz",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "bot",
+          "proxy"
+        ],
+        "silence": "mild",
+        "stage": "probe",
+        "w": 0.6,
+        "cap": 0.6
+      },
+      "mode": "on",
+      "out": {
+        "v": 1,
+        "ev": [
+          {
+            "val": null,
+            "dir": "bot",
+            "feed": "bot",
+            "str": 1.0,
+            "why": "tz mismatch"
+          },
+          {
+            "val": null,
+            "dir": "bot",
+            "feed": "proxy",
+            "str": 1.0,
+            "why": "tz mismatch"
+          }
+        ],
+        "no": null
+      }
+    }
+  ],
+  "expect": {
+    "bot": 0.6456563062257954,
+    "proxy": 0.6456563062257954,
+    "auto": 0.6808093539991129,
+    "reasons": [
+      {
+        "m": "tz",
+        "eff": 0.6
+      },
+      {
+        "m": "tz",
+        "eff": 0.6
+      }
+    ]
+  }
+}

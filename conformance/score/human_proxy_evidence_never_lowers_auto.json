@@ -1,0 +1,83 @@
+{
+  "name": "human_proxy_evidence_never_lowers_auto",
+  "note": "L_proxy<0 is ignored by auto",
+  "modules": [
+    {
+      "decl": {
+        "v": 1,
+        "n": "a",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "bot"
+        ],
+        "silence": "mild",
+        "stage": "probe",
+        "w": 0.6,
+        "cap": 0.6
+      },
+      "mode": "on",
+      "out": {
+        "v": 1,
+        "ev": [
+          {
+            "val": null,
+            "dir": "bot",
+            "feed": "bot",
+            "str": 0.5,
+            "why": "x"
+          }
+        ],
+        "no": null
+      }
+    },
+    {
+      "decl": {
+        "v": 1,
+        "n": "asn",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "proxy"
+        ],
+        "silence": "mild",
+        "stage": "probe",
+        "w": 0.5,
+        "cap": 0.5
+      },
+      "mode": "on",
+      "out": {
+        "v": 1,
+        "ev": [
+          {
+            "val": null,
+            "dir": "human",
+            "feed": "proxy",
+            "str": 1.0,
+            "why": "residential"
+          }
+        ],
+        "no": null
+      }
+    }
+  ],
+  "expect": {
+    "bot": 0.574442516811659,
+    "proxy": 0.3775406687981454,
+    "auto": 0.574442516811659,
+    "reasons": [
+      {
+        "m": "a",
+        "eff": 0.3
+      },
+      {
+        "m": "asn",
+        "eff": -0.5
+      }
+    ]
+  }
+}

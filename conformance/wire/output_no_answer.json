@@ -1,0 +1,26 @@
+{
+  "name": "output_no_answer",
+  "kind": "output",
+  "json": {
+    "ev": [],
+    "no": "no_answer",
+    "v": 1
+  },
+  "hex": "83a17601a2657690a26e6fa96e6f5f616e73776572",
+  "decl": {
+    "cap": 0.5,
+    "feeds": [
+      "bot"
+    ],
+    "n": "clock",
+    "needs": [
+      "client_script"
+    ],
+    "silence": "mild",
+    "stage": "probe",
+    "v": 1,
+    "ver": "1",
+    "w": 0.5
+  },
+  "error": null
+}

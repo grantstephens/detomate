@@ -1,0 +1,40 @@
+{
+  "name": "silence_no_answer_mild",
+  "note": "mild: 0.5*min(w,cap) toward bot on feeds[0]",
+  "modules": [
+    {
+      "decl": {
+        "v": 1,
+        "n": "clock",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "bot"
+        ],
+        "silence": "mild",
+        "stage": "probe",
+        "w": 0.5,
+        "cap": 0.6
+      },
+      "mode": "on",
+      "out": {
+        "v": 1,
+        "ev": [],
+        "no": "no_answer"
+      }
+    }
+  ],
+  "expect": {
+    "bot": 0.5621765008857981,
+    "proxy": 0.5,
+    "auto": 0.5621765008857981,
+    "reasons": [
+      {
+        "m": "clock",
+        "eff": 0.25
+      }
+    ]
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "name": "silence_no_answer_strong",
+  "note": "strong: 1.0*min(w,cap)",
+  "modules": [
+    {
+      "decl": {
+        "v": 1,
+        "n": "clock",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "bot"
+        ],
+        "silence": "strong",
+        "stage": "probe",
+        "w": 0.5,
+        "cap": 0.6
+      },
+      "mode": "on",
+      "out": {
+        "v": 1,
+        "ev": [],
+        "no": "no_answer"
+      }
+    }
+  ],
+  "expect": {
+    "bot": 0.6224593312018546,
+    "proxy": 0.5,
+    "auto": 0.6224593312018546,
+    "reasons": [
+      {
+        "m": "clock",
+        "eff": 0.5
+      }
+    ]
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "name": "input_full",
+  "kind": "input",
+  "json": {
+    "cli": {
+      "perf_dt": 2,
+      "wall_dt": 3
+    },
+    "now_ms": 1700000000000,
+    "sig": {
+      "asn": 64496,
+      "asn_class": "residential",
+      "caps": {
+        "direct": false,
+        "edge": true,
+        "script": true,
+        "udp": false
+      },
+      "cc": "GB",
+      "fetches": [
+        {
+          "dt_ms": 40,
+          "k": "css"
+        },
+        {
+          "dt_ms": 900,
+          "k": "favicon"
+        }
+      ],
+      "hdr": {
+        "accept-language": "en-GB"
+      },
+      "hidden": {
+        "dt_ms": 250,
+        "script_hdrs": true
+      },
+      "ip": "203.0.113.7",
+      "ja4": "t13d1516h2_8daaf6152771_02713d6af862",
+      "net": "cdn",
+      "tcp_rtt_us": 18000,
+      "ttl": 58,
+      "ua": "Mozilla/5.0"
+    },
+    "stage": "probe",
+    "v": 1
+  },
+  "hex": "85a17601a57374616765a570726f6265a66e6f775f6d73cf0000018bcfe56800a37369678fa36e6574a363646ea46361707384a6736372697074c3a3756470c2a465646765c3a6646972656374c2a26970ab3230332e302e3131332e37aa7463705f7274745f7573cd4650a374746c3aa36a6134d924743133643135313668325f3864616166363135323737315f303237313364366166383632a26832c0a27561ab4d6f7a696c6c612f352e30a361736ecdfbf0a961736e5f636c617373ab7265736964656e7469616ca26363a24742a3707472c0a368647281af6163636570742d6c616e6775616765a5656e2d4742a7666574636865739282a16ba3637373a564745f6d732882a16ba766617669636f6ea564745f6d73cd0384a668696464656e82a564745f6d73ccfaab7363726970745f68647273c3a3636c6982a7706572665f647402a777616c6c5f647403",
+  "decl": null,
+  "error": null
+}

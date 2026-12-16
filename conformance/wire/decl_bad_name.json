@@ -1,0 +1,19 @@
+{
+  "name": "decl_bad_name",
+  "kind": "decl",
+  "json": {
+    "cap": 0.1,
+    "feeds": [
+      "bot"
+    ],
+    "n": "Bad-Name",
+    "silence": "ignore",
+    "stage": "passive",
+    "v": 1,
+    "ver": "1",
+    "w": 0.1
+  },
+  "hex": "89a17601a16ea84261642d4e616d65a3766572a131a56e6565647390a5666565647391a3626f74a773696c656e6365a669676e6f7265a57374616765a770617373697665a177ca3dcccccda3636170ca3dcccccd",
+  "decl": null,
+  "error": "Name"
+}

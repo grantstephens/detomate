@@ -1,0 +1,48 @@
+{
+  "name": "cap_applies",
+  "note": "w*str=1.0 clamps to cap 0.6",
+  "modules": [
+    {
+      "decl": {
+        "v": 1,
+        "n": "clock",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "bot"
+        ],
+        "silence": "mild",
+        "stage": "probe",
+        "w": 1.0,
+        "cap": 0.6
+      },
+      "mode": "on",
+      "out": {
+        "v": 1,
+        "ev": [
+          {
+            "val": null,
+            "dir": "bot",
+            "feed": "bot",
+            "str": 1.0,
+            "why": "skew"
+          }
+        ],
+        "no": null
+      }
+    }
+  ],
+  "expect": {
+    "bot": 0.6456563062257954,
+    "proxy": 0.5,
+    "auto": 0.6456563062257954,
+    "reasons": [
+      {
+        "m": "clock",
+        "eff": 0.6
+      }
+    ]
+  }
+}

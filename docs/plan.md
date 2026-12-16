@@ -36,15 +36,16 @@ docs/                design, plan, contracts, research
 ## Milestones
 
 ### M0 – Foundation (now)
+- Name check (2026-12-16): `detomate` is free on npm, crates.io, PyPI, GitHub (user/org/repos), Docker Hub, pkg.go.dev, and registry RDAP shows .com/.net/.org/.dev/.app/.io unregistered. Not yet claimed; premium/reserved pricing unchecked. Sounds like "detonate" aloud.
 - Repo, workspace skeleton, CI-less `cargo check` clean, licence placeholder (AGPL + exception text marked TODO-lawyer), name availability check (`npm view`, `cargo search`, PyPI, GitHub, domain).
 - Research reports done: FCaptcha, Cap, ALTCHA, Anubis + papers (`docs/research/`). Remaining unread: Picasso.
 - **Finding (Q7):** none cover our network/timing/hardware/proxy signals or the module architecture. Overlap is only JA4, datacenter ranges, headless tells, signed token. Cap's automation tells and FCaptcha's noisy-OR + dispositive-floor scoring are worth borrowing. Proceed; no rebuild risk.
 
-### M1 – Contracts
+### M1 – Contracts (done: proto crate, conformance crate, scoring contract)
 - `detomate-proto`: MessagePack schema (short fixed field names, `v` field), `ModuleDecl` (name, version, needs, feeds, silence, default strength, cap), `ModuleResult` (value, direction, feed, strength, reason | NoOpinion), `Signals` (each field present/absent), `Scores` (bot, proxy, automation + reasons + verdict-version).
 - Silence semantics encoded as enum: `Ignore | Mild | Strong`, plus distinct `CouldNotAsk`.
 - Conformance fixture format + runner skeleton.
-- **Decision to make here (open Q1):** proxy-adjusts-bot formula. Proposal to prototype in log-odds space: `L_auto = L_bot + g(L_proxy) * σ-gated(L_bot)` so proxy only matters when bot evidence is elevated or ASN says datacenter; datacenter ASN adds a direct term. Tune in M5 with data.
+- **Decided (open Q1):** proxy is gated context, `L_auto = L_bot + k*max(0,L_proxy)*sigma(L_bot - b0)`, k=0.5, b0=0.5. Full contract and invariants in `docs/contracts/scoring.md`; pinned by `conformance/score/`. Constants tuned in M5.
 - **Decision (open Q4):** Scorer is a trait from day one (cheap), default weighted-evidence; Storage trait with in-memory impl.
 
 ### M2 – Core engine

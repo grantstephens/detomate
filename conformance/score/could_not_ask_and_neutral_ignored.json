@@ -1,0 +1,58 @@
+{
+  "name": "could_not_ask_and_neutral_ignored",
+  "note": "no reason, no effect",
+  "modules": [
+    {
+      "decl": {
+        "v": 1,
+        "n": "clock",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "bot"
+        ],
+        "silence": "strong",
+        "stage": "probe",
+        "w": 0.5,
+        "cap": 0.6
+      },
+      "mode": "on",
+      "out": {
+        "v": 1,
+        "ev": [],
+        "no": "could_not_ask"
+      }
+    },
+    {
+      "decl": {
+        "v": 1,
+        "n": "udp",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "proxy"
+        ],
+        "silence": "strong",
+        "stage": "probe",
+        "w": 0.5,
+        "cap": 0.6
+      },
+      "mode": "on",
+      "out": {
+        "v": 1,
+        "ev": [],
+        "no": "neutral"
+      }
+    }
+  ],
+  "expect": {
+    "bot": 0.5,
+    "proxy": 0.5,
+    "auto": 0.5,
+    "reasons": []
+  }
+}

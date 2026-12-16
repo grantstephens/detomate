@@ -1,0 +1,19 @@
+{
+  "name": "decl_unbounded_cap",
+  "kind": "decl",
+  "json": {
+    "cap": 100.0,
+    "feeds": [
+      "bot"
+    ],
+    "n": "greedy",
+    "silence": "ignore",
+    "stage": "passive",
+    "v": 1,
+    "ver": "1",
+    "w": 1.0
+  },
+  "hex": "89a17601a16ea6677265656479a3766572a131a56e6565647390a5666565647391a3626f74a773696c656e6365a669676e6f7265a57374616765a770617373697665a177ca3f800000a3636170ca42c80000",
+  "decl": null,
+  "error": "Weight"
+}
