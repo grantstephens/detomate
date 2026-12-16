@@ -2,10 +2,12 @@
 //! (`cli["heavy_hps"]`) with the rate the same client showed at stage 2 (`cli["probe_hps"]`).
 //! Both are injected by the service. Rules: docs/contracts/modules.md, section 7.
 //!
-//! Known limit: a bot that solves both stages on the same fast machine passes with a
-//! consistent ratio; what this catches is a stage-2 rate that was held back, or a heavy solve
-//! handed to faster hardware than the probe ran on. Slow is never evidence: a memory-starved
-//! phone legitimately falls far below its compute rate.
+//! Human evidence only. A matching ratio says one machine did both stages; anything else says
+//! nothing. The stage-2 rate is too noisy to accuse anyone with: a short solve that includes
+//! worker start-up read 3x-14x below the heavy rate on real phones (4 loads, 2 of them over the
+//! old bot threshold, one at full strength). A bot that solves both stages on the same fast
+//! machine passes with a consistent ratio; the heavy rate against the device class
+//! (`heavy_rate_vs_device`) is the module that can accuse.
 
 use detomate_core::Module;
 use detomate_proto::{
@@ -14,17 +16,13 @@ use detomate_proto::{
 
 use crate::util;
 
-/// Ratios `heavy / probe` inside this closed band look like one machine. The probe rate is the
-/// noisy side (a stage-2 solve is tens of milliseconds and includes worker start-up), so it reads
-/// 1.3x-3.8x low on real browsers (record data, 40 loads); 5.0 keeps those inside the band.
-const MATCH_BAND: (f64, f64) = (0.3, 5.0);
+/// Ratios `heavy / probe` inside this closed band count as one machine. The probe rate is the
+/// noisy side (a stage-2 solve is tens of milliseconds and includes worker start-up): it read
+/// 1.3x-3.8x low on desktop Chromium (40 loads) and 4.6x, 6.9x and 14.3x low on phones (4 loads),
+/// so the top of the band is 20; beyond it the ratio is neutral, never bot evidence.
+const MATCH_BAND: (f64, f64) = (0.3, 20.0);
 // UNVERIFIED: recalibrate from record-mode data (M5)
 const HUMAN_STR: f32 = 0.8;
-// UNVERIFIED: recalibrate from record-mode data (M5)
-/// Strength just above the band; it then grows by `1 / ABOVE_SPAN` per unit of ratio.
-const ABOVE_BASE: f64 = 0.5;
-// UNVERIFIED: recalibrate from record-mode data (M5)
-const ABOVE_SPAN: f64 = 6.0;
 
 pub struct HeavyRateVsProbe {
     decl: ModuleDecl,
@@ -50,12 +48,6 @@ impl Default for HeavyRateVsProbe {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Strength of a ratio above the matching band: `0.5` just over it, `1.0` from twice as far out
-/// as the band's top (`r = 6`).
-fn above_str(r: f64) -> f32 {
-    (ABOVE_BASE + (r - MATCH_BAND.1) / ABOVE_SPAN).min(1.0) as f32
 }
 
 impl Module for HeavyRateVsProbe {
@@ -86,13 +78,7 @@ impl Module for HeavyRateVsProbe {
         let item = |dir: Direction, strength: f32, why: &str| {
             ModuleOutput::evidence(vec![util::ev(val.clone(), dir, Feed::Bot, strength, why)])
         };
-        if r > MATCH_BAND.1 {
-            item(
-                Direction::Bot,
-                above_str(r),
-                "heavy solve much faster than the probe suggested",
-            )
-        } else if r >= MATCH_BAND.0 {
+        if (MATCH_BAND.0..=MATCH_BAND.1).contains(&r) {
             item(
                 Direction::Human,
                 HUMAN_STR,
@@ -142,14 +128,6 @@ mod tests {
         let e = one(&out);
         assert_eq!((e.dir, e.feed, e.str), (Direction::Human, Feed::Bot, 0.8));
         assert_eq!(e.why, "heavy solve matches the probe rate");
-    }
-
-    fn bot_str(r: f64) -> f32 {
-        let out = ratio(r);
-        let e = one(&out);
-        assert_eq!((e.dir, e.feed), (Direction::Bot, Feed::Bot));
-        assert_eq!(e.why, "heavy solve much faster than the probe suggested");
-        e.str
     }
 
     #[test]
@@ -207,7 +185,7 @@ mod tests {
 
     #[test]
     fn matching_band_is_human_and_closed() {
-        for r in [0.3, 0.30001, 1.0, 2.0, 3.8, 4.99999, 5.0] {
+        for r in [0.3, 0.30001, 1.0, 2.0, 6.9, 14.3, 19.99999, 20.0] {
             assert_human(r);
         }
         // Integers count as numbers.
@@ -225,18 +203,11 @@ mod tests {
     }
 
     #[test]
-    fn strength_ramps_from_half_at_five_to_full_at_eight() {
-        let just_over = bot_str(5.0 + 1e-6);
-        assert!((just_over - 0.5).abs() < 1e-5, "{just_over}");
-        assert!((bot_str(6.5) - 0.75).abs() < 1e-6);
-        assert_eq!(bot_str(8.0), 1.0);
-        assert_eq!(bot_str(11.0), 1.0);
-        assert_eq!(bot_str(1e6), 1.0);
-        assert!(bot_str(5.5) < bot_str(6.0) && bot_str(6.0) < bot_str(7.0));
-        // The ramp is exactly where the contract puts it, not just monotone.
-        for r in [5.6, 6.2, 7.4] {
-            let want = (0.5 + (r - 5.0) / 6.0) as f32;
-            assert!((bot_str(r) - want).abs() < 1e-5, "{r}");
+    fn a_ratio_above_the_band_is_never_bot_evidence() {
+        for r in [20.0001, 50.0, 1e6] {
+            let out = ratio(r);
+            assert_eq!(out.no, Some(NoOpinion::Neutral), "{r}");
+            assert!(out.ev.is_empty(), "{r}");
         }
     }
 
