@@ -55,8 +55,11 @@ function asnOf(ip) {
  * The client address. Behind a Cloudflare tunnel (TRUST_CF=1; the proxy only listens on loopback,
  * so only the tunnel client can reach it) that is CF-Connecting-IP. DEMO_ALLOW_FAKE_IP=1 additionally
  * lets the local harness pose as another address with X-Demo-Ip; never set it on a public demo.
+ * DEMO_FORCE_IP=<ip> (and DEMO_LABEL_SUFFIX=-dc) does the same for every request of a separate
+ * loopback-only proxy instance, which is how the harness is run from a hosting address.
  */
 const clientIp = (req) => {
+  if (process.env.DEMO_FORCE_IP) return process.env.DEMO_FORCE_IP; // local harness only: every request poses as this address
   if (process.env.DEMO_ALLOW_FAKE_IP && IP.test(req.headers['x-demo-ip'] || '')) return req.headers['x-demo-ip'];
   if (process.env.TRUST_CF && IP.test(req.headers['cf-connecting-ip'] || '')) return req.headers['cf-connecting-ip'];
   // Tailscale Funnel (TRUST_XFF=1) appends the client address; the proxy only listens on loopback.
@@ -74,7 +77,8 @@ function toService(req, path, { method = req.method, bodyless = false, extra = {
   // Tailnet traffic reaches the demo through Tailscale, so its address and ASN say nothing about the
   // device's real network; keep it apart in the records.
   const label = labelOf(req);
-  if (label) headers['x-detomate-label'] = viaTailnet(req) ? `${label}-tailnet`.slice(0, 64) : label;
+  const suffix = process.env.DEMO_LABEL_SUFFIX || ''; // e.g. -dc for a hosting-address harness run
+  if (label) headers['x-detomate-label'] = viaTailnet(req) ? `${label}-tailnet`.slice(0, 64) : `${label}${suffix}`.slice(0, 64);
   delete headers.connection;
   if (bodyless) for (const h of ['content-length', 'content-type', 'transfer-encoding']) delete headers[h];
   return { host: SERVICE.hostname, port: SERVICE.port, method, path, headers };

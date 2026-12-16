@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Summarise record-mode data (demo/record-data/*.jsonl) per ground-truth label, to calibrate default weights.
-//   node report.mjs [--dir ../record-data] [--since <iso>] [--label <prefix>] [--home-asn 64501,64500] | --selftest
+//   node report.mjs [--dir ../record-data] [--since <iso>] [--label <prefix>] [--home-asn 64501,64500] [--ends -dc | --not-ends -dc] | --selftest
 //   --home-asn splits every human-* label into <label>-home (ASN in the list, not hosting/vpn) and <label>-away.
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -175,6 +175,7 @@ const dir = resolve(opt('--dir') ?? join(dirname(fileURLToPath(import.meta.url))
 const since = opt('--since') ? Date.parse(opt('--since')) : -Infinity;
 const prefix = opt('--label');
 const homeAsn = opt('--home-asn')?.split(',');
+const ends = opt('--ends'), notEnds = opt('--not-ends'); // label suffix filter, e.g. -dc for the hosting-address run
 if (Number.isNaN(since)) { console.error('bad --since'); process.exit(2); }
 const lines = [];
 for (const f of readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort()) {
@@ -188,6 +189,8 @@ for (const f of readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort()) {
       l.label = `${l.label}-${away ? 'away' : 'home'}`;
     }
     if (prefix && !(l.label ?? '').startsWith(prefix)) continue;
+    if (ends && !(l.label ?? '').endsWith(ends)) continue;
+    if (notEnds && (l.label ?? '').endsWith(notEnds)) continue;
     lines.push(l);
   }
 }
