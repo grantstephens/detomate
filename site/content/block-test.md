@@ -19,22 +19,21 @@ If you can read the box above, the guard let you in. The result tells you which 
 |---|---|
 | "Cleared at the first look" | Your connection and request already looked like a person's, so there was no check. The scores and the reasons that moved them are shown. This is rare: a visitor the guard knows nothing about starts in the middle and is asked to prove itself. |
 | "Passed" | You were shown "Checking your browser…" for a moment, solved a small puzzle and, if you looked automated enough, a bigger one with an upload test. The guard then set a pass cookie for an hour. |
-| "Access was not granted for this request." (or a bare `403` page) | Your visit still looked too automated after the checks, so you are not let in, and you never see this page. There is no way round it. |
+| "Access denied" (a `403` page) | Your address and request alone already looked automated (a datacenter address, a command-line client), so you are refused on the first request, before any check. No JavaScript is needed to see it. |
+| "Access not granted" | You were checked first and then still looked too automated, so you never see this page. |
 | "Not checked" | Your browser asks not to be measured (Global Privacy Control or Do Not Track) or you opted out here. The guard is not asked, and you come straight in. |
 
 ## Try to be refused
-
-A plain HTTP client never runs the check, so it stays outside:
 
 ```sh
 curl -i https://detomate.hub13.xyz/block-test/
 ```
 
-You get `401` and the "Checking your browser" page, which a program that does not run JavaScript can never finish. A headless browser from a datacenter does run it, and is refused about a second later, with the heading "Access not granted": its network gives it away. (Google's Lighthouse and PageSpeed run from Google's datacenters, so they land here too.) We tried that, and it works. A headless browser on a home connection is **not** caught by these checks; it looks like a person to them. That is the honest limit of what is built so far.
+`curl` is refused at once with `403` and the "Access denied" page: a command-line client is obviously not a person's browser. So is a browser run from a datacenter, which is what Google's Lighthouse and PageSpeed do: they get the same page on their first request. A headless browser on a home connection is **not** caught by these checks; it looks like a person to them. That is the honest limit of what is built so far.
 
 ## What the guard checks
 
-The same checks as the rest of the site, but this time their evidence counts. These modules are on: [network type and country](/docs/modules/), TLS against the claimed browser, resource fetching, hash rate against the claimed device, clock and time zone, the hidden request, the hardware probes, and and the heavy puzzle's rate against the claimed device. Three checks only record: latency and upload, because their limits are not verified yet, and the heavy puzzle's rate against the probe's, because a real browser run by a bot matches itself and so it would only ever help bots in. A visitor scoring under 0.47 after the first check passes; one at 0.52 or more is refused straight away without being offered the bigger puzzle (this page blocks, it does not charge); one in between gets the bigger puzzle as a last chance. Every weight is a first guess, so some real people will be refused. That is part of the experiment, and it is why this is a test page. The [configuration reference](/docs/configuration/) explains what each setting does.
+The same checks as the rest of the site, but this time their evidence counts. These modules are on: [network type and country](/docs/modules/), TLS against the claimed browser, resource fetching, hash rate against the claimed device, clock and time zone, the hidden request, the hardware probes, and and the heavy puzzle's rate against the claimed device. Three checks only record: latency and upload, because their limits are not verified yet, and the heavy puzzle's rate against the probe's, because a real browser run by a bot matches itself and so it would only ever help bots in. A visitor scoring 0.52 or more at any step (the first request, or after the first check) is refused straight away, without being offered the bigger puzzle: this page blocks, it does not charge. One under 0.47 after the first check passes; one in between gets the bigger puzzle as a last chance. Every weight is a first guess, so some real people will be refused. That is part of the experiment, and it is why this is a test page. The [configuration reference](/docs/configuration/) explains what each setting does.
 
 ## What is stored
 
