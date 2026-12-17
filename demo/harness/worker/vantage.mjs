@@ -88,7 +88,8 @@ async function upload(c, up) {
 
 const HTML = 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8';
 
-async function start({ label, pings: doPings }) {
+export function init(target) { TARGET = target; }
+export async function start({ label, pings: doPings }) {
   const c = client(label);
   const r = await c.get('/', { Accept: HTML, 'Upgrade-Insecure-Requests': '1' });
   if (r.status === 200) return { done: { reached: true, note: 'no challenge' } };
@@ -103,7 +104,7 @@ async function start({ label, pings: doPings }) {
   return { ch, s0: b64uEncode(s0b), signals: sha256(s0b).toString('hex'), rtts, jar: c.jar() };
 }
 
-async function answer({ state, nonces, upload: doUpload }) {
+export async function answer({ state, nonces, upload: doUpload }) {
   const c = client('', state.jar);
   const { ch } = state;
   const s1 = { clock_tz_consistency: { ts1: Date.now(), p1: 450.2 } };
@@ -116,7 +117,7 @@ async function answer({ state, nonces, upload: doUpload }) {
   return { next, up, jar: c.jar() };
 }
 
-async function heavy({ state, nonces, up_ms }) {
+export async function heavy({ state, nonces, up_ms }) {
   const c = client('', state.jar);
   const { next } = state;
   const body = { v: 1, mode: 'interstitial', load: next.load, chal: next.chal, nonces };
