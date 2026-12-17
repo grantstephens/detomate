@@ -7,6 +7,26 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use detomate_proto::{Fetch, FetchKind, Hidden, Signals};
 use sha2::{Digest, Sha256};
 
+/// What the upload test of a heavy challenge observed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UploadObs {
+    /// Bytes actually received.
+    pub bytes: u64,
+    /// Service clock (unix ms) at the first non-empty chunk.
+    pub first_ms: u64,
+    /// Service clock (unix ms) at the last chunk.
+    pub last_ms: u64,
+}
+
+/// Why [`LoadStore::record_upload`] did not record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploadRefused {
+    /// No such live load, or it has no heavy attachment.
+    Unknown,
+    /// One upload per load.
+    Replayed,
+}
+
 /// What the heavy answer needs from the probe answer that preceded it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeavyAttach {
@@ -18,6 +38,8 @@ pub struct HeavyAttach {
     pub probe_hps: f64,
     /// When the heavy challenge was issued, unix ms.
     pub issued_ms: u64,
+    /// The upload test, once it arrived. Never overwritten.
+    pub up: Option<UploadObs>,
 }
 
 /// What was observed for one load.
@@ -26,6 +48,8 @@ pub struct LoadObs {
     /// When the load was created (HTML served), unix ms.
     pub created_ms: u64,
     pub fetches: Vec<Fetch>,
+    /// Arrival times (unix ms) of the latency pings, at most [`LoadStore::PING_KEEP`].
+    pub pings: Vec<u64>,
     /// First hit on the script-variant hidden URL.
     pub hidden_script: Option<Hidden>,
     /// First hit on the image-variant hidden URL.
@@ -128,6 +152,7 @@ pub struct LoadStore {
 impl LoadStore {
     pub const TTL_MS: u64 = 300_000;
     pub const MAX_FETCHES: usize = 32;
+    pub const PING_KEEP: usize = 16;
 
     /// A store holding at most `max_entries` loads (at least one); the oldest is evicted when full.
     pub fn new(max_entries: usize) -> Self {
@@ -194,6 +219,37 @@ impl LoadStore {
         }
         inner.touch(&key_of(load));
         true
+    }
+
+    /// Record a latency ping arrival. `false` if the load is unknown/expired. Beyond
+    /// [`Self::PING_KEEP`] per load further pings are dropped (still `true`).
+    pub fn record_ping(&self, load: &str, now_ms: u64) -> bool {
+        let mut inner = self.lock();
+        let Some(obs) = inner.live_mut(load, now_ms) else {
+            return false;
+        };
+        if obs.pings.len() < Self::PING_KEEP {
+            obs.pings.push(now_ms);
+        }
+        inner.touch(&key_of(load));
+        true
+    }
+
+    /// Record the upload test of a load with a heavy attachment; the first one wins.
+    pub fn record_upload(
+        &self,
+        load: &str,
+        up: UploadObs,
+        now_ms: u64,
+    ) -> Result<(), UploadRefused> {
+        let mut inner = self.lock();
+        let obs = inner.live_mut(load, now_ms).ok_or(UploadRefused::Unknown)?;
+        let heavy = obs.heavy.as_mut().ok_or(UploadRefused::Unknown)?;
+        if heavy.up.is_some() {
+            return Err(UploadRefused::Replayed);
+        }
+        Arc::make_mut(heavy).up = Some(up);
+        Ok(())
     }
 
     /// Record a hidden-URL hit (first hit per variant wins). `false` if unknown/expired.
@@ -357,6 +413,7 @@ mod tests {
             payload: BTreeMap::new(),
             probe_hps: 1.0e6,
             issued_ms,
+            up: None,
         }
     }
 
@@ -509,6 +566,39 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn pings_are_kept_up_to_the_cap_and_unknown_loads_refused() {
+        let s = LoadStore::new(10);
+        let id = s.create(0);
+        for i in 0..(LoadStore::PING_KEEP as u64 + 5) {
+            assert!(s.record_ping(&id, 100 + i));
+        }
+        let pings = s.get(&id, 1_000).unwrap().pings;
+        assert_eq!(pings.len(), LoadStore::PING_KEEP);
+        assert_eq!(pings[..2], [100, 101]);
+        assert!(!s.record_ping("nope", 0));
+    }
+
+    #[test]
+    fn one_upload_per_heavy_load_and_it_is_never_overwritten() {
+        let s = LoadStore::new(10);
+        let id = s.create(0);
+        let up = |bytes| UploadObs {
+            bytes,
+            first_ms: 10,
+            last_ms: 20,
+        };
+        assert_eq!(s.record_upload(&id, up(1), 5), Err(UploadRefused::Unknown));
+        assert!(s.attach_heavy(&id, attach(5), 5));
+        assert_eq!(s.record_upload(&id, up(7), 6), Ok(()));
+        assert_eq!(s.record_upload(&id, up(9), 7), Err(UploadRefused::Replayed));
+        assert_eq!(s.get(&id, 8).unwrap().heavy.unwrap().up, Some(up(7)));
+        assert_eq!(
+            s.record_upload("nope", up(1), 0),
+            Err(UploadRefused::Unknown)
+        );
     }
 }
 

@@ -216,6 +216,7 @@ dependencies = [
  "detomate-pow",
  "detomate-proto",
  "detomate-token",
+ "futures-core",
  "getrandom",
  "hmac",
  "http",

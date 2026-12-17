@@ -1237,7 +1237,7 @@ async fn a_client_that_hashes_as_it_did_before_passes_the_heavy_stage() {
     assert_eq!(
         keys,
         [
-            "api", "bits", "chal", "count", "load", "mem", "next", "prefix", "ttl_s", "v"
+            "api", "bits", "chal", "count", "load", "mem", "next", "prefix", "ttl_s", "up", "v"
         ]
     );
     assert_eq!(
@@ -1998,4 +1998,401 @@ async fn without_any_hidden_hit_the_answer_waits_out_the_grace_and_is_scored_sil
         "waited the grace"
     );
     assert_ne!(answer.json()["next"], "pass");
+}
+
+// ---- latency pings and the upload test ----
+
+/// The reason a record line carries for `module`.
+fn reason_of(line: &Value, module: &str) -> Value {
+    line["scores"]["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["m"] == module)
+        .unwrap_or_else(|| panic!("no reason from {module} in {line}"))
+        .clone()
+}
+
+fn record_lines(env: &Env) -> Vec<Value> {
+    let file = std::fs::read_dir(env.dir.path().join("record"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::read_to_string(file)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn with_record(toml: &str) -> String {
+    format!("{toml}\n[record]\ndir = \"x\"\n")
+}
+
+/// `HEAVY` with a 4 KiB upload test.
+fn heavy_up() -> String {
+    HEAVY.replace("[heavy]\n", "[heavy]\nupload_bytes = 4096\n")
+}
+
+async fn ping(env: &Env, probe: &Value) -> Resp {
+    env.get(probe["ping"].as_str().unwrap(), BROWSER, &[]).await
+}
+
+#[tokio::test]
+async fn the_probe_names_its_ping_endpoint_and_the_ping_records_without_a_body() {
+    let env = Env::new(PROBE_PASS);
+    let probe = env.check("/", &[]).await.challenge();
+    let load = probe["load"].as_str().unwrap();
+    assert_eq!(probe["ping"], format!("/__detomate/ping/{load}"));
+    let r = ping(&env, &probe).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert!(r.body.is_empty());
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    // The widget's probe has it too.
+    let r = env
+        .post("/__detomate/api/start", BROWSER, &json!({"v": 1}))
+        .await;
+    if r.json()["next"] == "probe" {
+        assert!(
+            r.json()["ping"]
+                .as_str()
+                .unwrap()
+                .starts_with("/__detomate/ping/")
+        );
+    }
+    // Unknown, malformed and wrongly-methoded requests behave like the other service paths.
+    let r = env.get("/__detomate/ping/nope", BROWSER, &[]).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let r = env.get("/__detomate/ping/bad%20id", BROWSER, &[]).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let r = env
+        .send(request(
+            "POST",
+            &format!("/__detomate/ping/{load}"),
+            BROWSER,
+            &[],
+            vec![],
+        ))
+        .await;
+    assert_eq!(r.status, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
+async fn the_answer_carries_the_gaps_between_ping_arrivals_on_the_server_clock() {
+    let env = Env::new(&with_record(PROBE_PASS));
+    let probe = env.check("/", &[]).await.challenge();
+    for gap in [0, 40, 25, 70] {
+        env.advance(gap);
+        assert_eq!(ping(&env, &probe).await.status, StatusCode::NO_CONTENT);
+    }
+    // Only the first 16 pings count.
+    for _ in 0..20 {
+        env.advance(1);
+        ping(&env, &probe).await;
+    }
+    let mut s = s0();
+    s["latency_probe"] = json!({"rtts": [38.5, 24.0, 69.25]});
+    let r = env
+        .post(ANSWER, BROWSER, &answer_body(&probe, "widget", &s, s1()))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let lp = &record_lines(&env)[1]["cli"]["latency_probe"];
+    assert_eq!(lp["rtts"], json!([38.5, 24.0, 69.25]));
+    let mut expect = vec![40, 25, 70];
+    expect.extend([1; 12]);
+    assert_eq!(lp["srv_rtts"], json!(expect));
+    // The module reads the payload the engine hands it and records the measurement as a
+    // zero-strength datapoint, not "no answer".
+    let reason = reason_of(&record_lines(&env)[1], "latency_probe");
+    assert_eq!(reason["str"], 0.0);
+    assert_eq!(reason["val"]["srv_n"], 15);
+    assert_eq!(reason["val"]["cli_n"], 3);
+    assert_eq!(reason["val"]["cli_min"], 24.0);
+}
+
+#[tokio::test]
+async fn an_answer_without_pings_still_gets_an_empty_srv_rtts() {
+    let env = Env::new(&with_record(PROBE_PASS));
+    let probe = env.check("/", &[]).await.challenge();
+    let r = env
+        .post(ANSWER, BROWSER, &answer_body(&probe, "widget", &s0(), s1()))
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        record_lines(&env)[1]["cli"]["latency_probe"]["srv_rtts"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn server_keys_and_bad_rtts_are_refused_before_the_challenge_is_burnt() {
+    let env = Env::new(PROBE_PASS);
+    let probe = env.check("/", &[]).await.challenge();
+    let too_many: Vec<u32> = (0..17).collect();
+    let mut bad = vec![
+        json!({"latency_probe": {"srv_rtts": [1]}}),
+        json!({"latency_probe": {"rtts": [1], "x": {"srv_rtts": []}}}),
+        json!({"upload_vs_network": {"bytes": 1}}),
+        json!({"upload_vs_network": {"ms": 1}}),
+        json!({"upload_vs_network": {"cli_ms": 1}}),
+        json!({"latency_probe": {"rtts": too_many}}),
+        json!({"latency_probe": {"rtts": [-1]}}),
+        json!({"latency_probe": {"rtts": [600001]}}),
+        json!({"latency_probe": {"rtts": ["5"]}}),
+        json!({"latency_probe": {"rtts": 5}}),
+        json!({"latency_probe": {"rtts": [null]}}),
+    ];
+    bad.push(json!({"clock_tz_consistency": {"ts0": 1, "deep": [{"ms": 3}]}}));
+    for s in bad {
+        let r = env
+            .post(ANSWER, BROWSER, &answer_body(&probe, "widget", &s, s1()))
+            .await;
+        assert_eq!(
+            error_of(&r),
+            (StatusCode::BAD_REQUEST, json!("bad_request")),
+            "{s}"
+        );
+    }
+    // The same in s1.
+    let r = env
+        .post(
+            ANSWER,
+            BROWSER,
+            &answer_body(&probe, "widget", &s0(), json!({"m": {"srv_rtts": 1}})),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    // Bounds are inclusive and the challenge is still good.
+    let mut s = s0();
+    s["latency_probe"] = json!({"rtts": (0..16).map(|_| 600000).collect::<Vec<_>>()});
+    let r = env
+        .post(ANSWER, BROWSER, &answer_body(&probe, "widget", &s, s1()))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+}
+
+/// A request body that moves the test clock before each chunk is handed over.
+struct ClockedBody {
+    chunks: std::collections::VecDeque<(usize, u64)>,
+    clock: Arc<AtomicU64>,
+}
+
+impl futures_core::Stream for ClockedBody {
+    type Item = Result<bytes::Bytes, std::convert::Infallible>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        std::task::Poll::Ready(self.chunks.pop_front().map(|(len, advance)| {
+            self.clock.fetch_add(advance, Ordering::SeqCst);
+            Ok(bytes::Bytes::from(vec![7u8; len]))
+        }))
+    }
+}
+
+/// An upload without a `Content-Length` whose chunks (`(length, ms before it)`) arrive on the
+/// test clock.
+async fn upload_chunks(env: &Env, api: &str, chunks: &[(usize, u64)]) -> Resp {
+    let body = Body::from_stream(ClockedBody {
+        chunks: chunks.iter().copied().collect(),
+        clock: env.clock.clone(),
+    });
+    let mut req = request("POST", api, BROWSER, &[], vec![]);
+    *req.body_mut() = body;
+    env.send(req).await
+}
+
+async fn upload_bytes(env: &Env, api: &str, len: usize) -> Resp {
+    env.send(request("POST", api, BROWSER, &[], vec![7u8; len]))
+        .await
+}
+
+/// Probe answered, heavy offered: the `Next` and the upload endpoint.
+async fn heavy_next(env: &Env) -> (Value, String) {
+    let (_, r) = probe_answered(env, "widget").await;
+    let next = r.json();
+    assert_eq!(next["next"], "heavy");
+    let up = next["up"].clone();
+    assert_eq!(up["bytes"], 4096);
+    let api = up["api"].as_str().unwrap().to_owned();
+    assert_eq!(
+        api,
+        format!("/__detomate/api/up/{}", next["load"].as_str().unwrap())
+    );
+    (next, api)
+}
+
+#[tokio::test]
+async fn an_upload_is_accepted_once_and_a_second_one_is_replayed() {
+    let env = Env::new(&heavy_up());
+    let (_, api) = heavy_next(&env).await;
+    let r = upload_bytes(&env, &api, 4096).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text());
+    assert!(r.body.is_empty());
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    let r = upload_bytes(&env, &api, 100).await;
+    assert_eq!(error_of(&r), (StatusCode::CONFLICT, json!("replayed")));
+    let r = upload_chunks(&env, &api, &[(100, 0)]).await;
+    assert_eq!(error_of(&r), (StatusCode::CONFLICT, json!("replayed")));
+}
+
+#[tokio::test]
+async fn an_over_long_upload_is_too_large_and_records_nothing() {
+    let env = Env::new(&with_record(&heavy_up()));
+    let (next, api) = heavy_next(&env).await;
+    // Declared: refused before anything is read.
+    let r = upload_bytes(&env, &api, 4097).await;
+    assert_eq!(
+        error_of(&r),
+        (StatusCode::PAYLOAD_TOO_LARGE, json!("too_large"))
+    );
+    // Undeclared: stops one byte over.
+    let r = upload_chunks(&env, &api, &[(4000, 0), (97, 5), (4000, 5)]).await;
+    assert_eq!(
+        error_of(&r),
+        (StatusCode::PAYLOAD_TOO_LARGE, json!("too_large"))
+    );
+    // Nothing was recorded: the exact size still works.
+    let r = upload_chunks(&env, &api, &[(4096, 0)]).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let (_, nonces) = solve_heavy(&next);
+    env.advance(2000);
+    let r = env
+        .post(HEAVY_API, BROWSER, &heavy_body(&next, "widget", &nonces))
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        record_lines(&env)[2]["cli"]["upload_vs_network"]["bytes"],
+        4096
+    );
+}
+
+#[tokio::test]
+async fn only_a_load_with_a_heavy_challenge_takes_an_upload() {
+    let env = Env::new(&heavy_up());
+    // A probe that was never answered.
+    let probe = env.check("/", &[]).await.challenge();
+    let load = probe["load"].as_str().unwrap();
+    let api = format!("/__detomate/api/up/{load}");
+    let r = upload_bytes(&env, &api, 100).await;
+    assert_eq!(error_of(&r), (StatusCode::NOT_FOUND, json!("unknown_load")));
+    let r = upload_bytes(&env, "/__detomate/api/up/nope", 100).await;
+    assert_eq!(error_of(&r), (StatusCode::NOT_FOUND, json!("unknown_load")));
+    // A heavy load whose heavy answer already spent it.
+    let (next, api) = heavy_next(&env).await;
+    let (_, nonces) = solve_heavy(&next);
+    env.advance(2000);
+    env.post(HEAVY_API, BROWSER, &heavy_body(&next, "widget", &nonces))
+        .await;
+    let r = upload_bytes(&env, &api, 100).await;
+    assert_eq!(error_of(&r), (StatusCode::NOT_FOUND, json!("unknown_load")));
+}
+
+#[tokio::test]
+async fn with_uploads_off_the_heavy_next_has_no_up_and_the_endpoint_is_unknown() {
+    let env = Env::new(&HEAVY.replace("[heavy]\n", "[heavy]\nupload_bytes = 0\n"));
+    let (_, r) = probe_answered(&env, "widget").await;
+    let next = r.json();
+    assert_eq!(next["next"], "heavy");
+    assert!(next.get("up").is_none());
+    let api = format!("/__detomate/api/up/{}", next["load"].as_str().unwrap());
+    let r = upload_bytes(&env, &api, 4096).await;
+    assert_eq!(error_of(&r), (StatusCode::NOT_FOUND, json!("unknown_load")));
+}
+
+#[tokio::test]
+async fn upload_timing_comes_from_the_service_clock_per_chunk() {
+    let env = Env::new(&with_record(&heavy_up()));
+    let (next, api) = heavy_next(&env).await;
+    // The empty first chunk does not start the clock; the 100 ms before the first data do not
+    // count; the last chunk ends it. A short body (3000 of 4096) records what arrived.
+    let r = upload_chunks(&env, &api, &[(0, 0), (1000, 100), (1000, 120), (1000, 130)]).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text());
+    let (_, nonces) = solve_heavy(&next);
+    env.advance(1000);
+    let mut body = heavy_body(&next, "widget", &nonces);
+    body["up_ms"] = json!(260.5);
+    let r = env.post(HEAVY_API, BROWSER, &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let lines = record_lines(&env);
+    assert_eq!(lines[2]["stage"], "heavy");
+    let up = &lines[2]["cli"]["upload_vs_network"];
+    assert_eq!(up["bytes"], 3000);
+    assert_eq!(up["ms"], 250);
+    assert_eq!(up["cli_ms"], 260.5);
+    let reason = reason_of(&lines[2], "upload_vs_network");
+    assert_eq!(reason["str"], 0.0);
+    assert_eq!(reason["val"]["bytes"].as_f64(), Some(3000.0));
+    assert_eq!(reason["val"]["ms"].as_f64(), Some(250.0));
+    // 3000 bytes in 250 ms is 0.096 Mbit/s.
+    assert!((reason["val"]["mbps"].as_f64().unwrap() - 0.096).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn the_heavy_answer_is_scored_the_same_whatever_the_upload_did() {
+    let nonce_ms = |next: &Value| {
+        let (p, n) = solve_heavy(next);
+        (n.clone(), at_probe_rate_ms(&p, &n))
+    };
+    // present, absent, short, and a slow solve still goes to the gate.
+    for (upload, up_ms) in [
+        (Some(4096), Some(30.0)),
+        (None, Some(30.0)),
+        (Some(10), None),
+        (None, None),
+    ] {
+        let env = Env::new(&heavy_up());
+        let (next, api) = heavy_next(&env).await;
+        if let Some(n) = upload {
+            assert_eq!(
+                upload_bytes(&env, &api, n).await.status,
+                StatusCode::NO_CONTENT
+            );
+        }
+        let (nonces, ms) = nonce_ms(&next);
+        env.advance(ms);
+        let mut body = heavy_body(&next, "widget", &nonces);
+        if let Some(u) = up_ms {
+            body["up_ms"] = json!(u);
+        }
+        let r = env.post(HEAVY_API, BROWSER, &body).await;
+        assert_eq!(r.json()["next"], "pass", "{upload:?} {up_ms:?}");
+    }
+    let env = Env::with_gates(&heavy_up(), GateSet::new(vec![Box::new(RedirectGate)]));
+    let (next, api) = heavy_next(&env).await;
+    upload_bytes(&env, &api, 4096).await;
+    let (_, nonces) = solve_heavy(&next);
+    env.advance(1);
+    let mut body = heavy_body(&next, "widget", &nonces);
+    body["up_ms"] = json!(5);
+    assert_eq!(
+        env.post(HEAVY_API, BROWSER, &body).await.json()["next"],
+        "gate"
+    );
+}
+
+#[tokio::test]
+async fn up_ms_is_bounded_and_nothing_else_is_taken_for_it() {
+    let env = Env::new(&heavy_up());
+    let (next, _) = heavy_next(&env).await;
+    let (_, nonces) = solve_heavy(&next);
+    for bad in [
+        json!(-1),
+        json!(600_001),
+        json!("5"),
+        json!(true),
+        json!([1]),
+    ] {
+        let mut body = heavy_body(&next, "widget", &nonces);
+        body["up_ms"] = bad.clone();
+        let r = env.post(HEAVY_API, BROWSER, &body).await;
+        assert_eq!(
+            error_of(&r),
+            (StatusCode::BAD_REQUEST, json!("bad_request")),
+            "{bad}"
+        );
+    }
 }

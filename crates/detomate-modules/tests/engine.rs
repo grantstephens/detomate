@@ -35,7 +35,7 @@ fn builtin_set_is_valid_unique_and_within_the_single_signal_bound() {
     let engine =
         Engine::new(config(Mode::On), detomate_modules::all()).expect("registry accepts all");
     let caps: Vec<f32> = engine.decls().map(|d| d.cap).collect();
-    assert_eq!(caps.len(), 8);
+    assert_eq!(caps.len(), 10);
     assert!(caps.iter().all(|c| *c <= 0.6), "{caps:?}");
 }
 
@@ -66,4 +66,59 @@ fn on_mode_moves_a_scraper_up_and_no_module_output_is_rejected() {
             .iter()
             .all(|r| r.m == "asn_geo_rdns" || r.m == "tls_ua_coherence")
     );
+}
+
+#[test]
+fn the_measurement_modules_never_move_a_score() {
+    use detomate_proto::Value;
+    let with = Engine::new(config(Mode::On), detomate_modules::all()).unwrap();
+    let mut base = detomate_modules::all();
+    base.retain(|m| m.decl().n != "latency_probe" && m.decl().n != "upload_vs_network");
+    assert_eq!(base.len(), 8);
+    // `config` names every module; the subset engine needs its own list.
+    let mut cfg = config(Mode::On);
+    cfg.modules.remove("latency_probe");
+    cfg.modules.remove("upload_vs_network");
+    let without = Engine::new(cfg, base).unwrap();
+
+    let arr = |xs: &[f64]| Value::Array(xs.iter().map(|x| Value::from(*x)).collect());
+    let map = |pairs: Vec<(&str, Value)>| {
+        Value::Map(
+            pairs
+                .into_iter()
+                .map(|(k, v)| (Value::from(k), v))
+                .collect(),
+        )
+    };
+    let cli = BTreeMap::from([
+        (
+            "latency_probe".to_owned(),
+            map(vec![
+                ("rtts", arr(&[12.0, 40.0, 900.0])),
+                ("srv_rtts", arr(&[15.0, 50.0])),
+            ]),
+        ),
+        (
+            "upload_vs_network".to_owned(),
+            map(vec![
+                ("bytes", Value::from(524_288)),
+                ("ms", Value::from(300)),
+                ("cli_ms", Value::from(350.0)),
+            ]),
+        ),
+    ]);
+    for stage in [Stage::Passive, Stage::Probe, Stage::Heavy] {
+        for sig in [scraper(), Signals::default()] {
+            let a = with.evaluate(stage, 0, &sig, &cli);
+            let b = without.evaluate(stage, 0, &sig, &BTreeMap::new());
+            assert_eq!(
+                (a.scores.bot, a.scores.proxy, a.scores.auto, &a.scores.ver),
+                (b.scores.bot, b.scores.proxy, b.scores.auto, &b.scores.ver),
+                "{stage:?}"
+            );
+            assert!(a.scores.reasons.iter().all(|r| r.eff == 0.0
+                || (r.m != "latency_probe" && r.m != "upload_vs_network")));
+        }
+    }
+    assert_eq!(with.rejected(), 0);
 }
