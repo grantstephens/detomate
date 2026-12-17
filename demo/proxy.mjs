@@ -2,9 +2,9 @@
 // Same-origin layout: /__detomate/* goes to the service, everything else is checked first.
 //   node demo/proxy.mjs   (env: PORT=8080 SERVICE=http://127.0.0.1:8787)
 import { createServer, request as httpRequest } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, appendFile } from 'node:fs/promises';
 import { readFileSync, existsSync } from 'node:fs';
-import { extname, join, normalize } from 'node:path';
+import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PORT = Number(process.env.PORT || 8080);
@@ -125,9 +125,54 @@ const HUMAN_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" c
 <a class="b" href="/__demo/label?l=human-phone">Phone</a>
 <a class="b" href="/__demo/label?l=human-tablet">Tablet</a>`;
 
+// Throwaway spike for the throughput/upload test: how fast does each real network upload to this
+// server, and does it separate classes? Development only, outside the funnel; bodies are discarded.
+const UP_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Upload probe</title>
+<style>body{font:15px/1.4 system-ui,sans-serif;max-width:36rem;margin:1.5rem auto;padding:0 1rem}td,th{padding:.2rem .6rem;text-align:right}pre{white-space:pre-wrap}</style>
+<h1>Upload probe</h1><p id="s">Measuring (about 10 seconds, uploads about 4 MB)...</p><table id="t"></table><pre id="o"></pre>
+<script>
+(async () => {
+  const q = new URLSearchParams(location.search).get('l') || '';
+  const now = () => performance.now();
+  const pings = [];
+  for (let i = 0; i < 12; i++) { const t0 = now(); await fetch('/__demo/up/ping?' + i, { cache: 'no-store' }).then((r) => r.text()); pings.push(now() - t0); }
+  const sorted = [...pings].sort((a, b) => a - b);
+  const mean = pings.reduce((a, b) => a + b, 0) / pings.length;
+  const res = { rtt_min: sorted[0], rtt_med: sorted[6], jitter: Math.sqrt(pings.reduce((a, b) => a + (b - mean) ** 2, 0) / pings.length), up: [], par: null };
+  const blob = (n) => { const a = new Uint8Array(n); for (let i = 0; i < n; i += 65536) crypto.getRandomValues(a.subarray(i, Math.min(n, i + 65536))); return a; };
+  for (const n of [32768, 131072, 524288, 1048576]) {
+    const body = blob(n); const t0 = now();
+    const r = await fetch('/__demo/up/sink', { method: 'POST', body, cache: 'no-store' }).then((r) => r.json());
+    res.up.push({ bytes: n, client_ms: now() - t0, server_ms: r.ms });
+  }
+  { const bodies = [1, 2, 3, 4].map(() => blob(262144)); const t0 = now();
+    const rs = await Promise.all(bodies.map((body) => fetch('/__demo/up/sink', { method: 'POST', body, cache: 'no-store' }).then((r) => r.json())));
+    res.par = { streams: 4, bytes: 4 * 262144, client_ms: now() - t0, server_ms: rs.map((r) => r.ms) }; }
+  await fetch('/__demo/up/report?l=' + encodeURIComponent(q), { method: 'POST', body: JSON.stringify(res) });
+  const mbps = (b, ms) => (ms > 0 ? ((b * 8) / ms / 1000).toFixed(2) : '-');
+  document.getElementById('s').textContent = 'Done. RTT min ' + res.rtt_min.toFixed(0) + ' ms, median ' + res.rtt_med.toFixed(0) + ' ms, jitter ' + res.jitter.toFixed(1) + ' ms.';
+  document.getElementById('t').innerHTML = '<tr><th>bytes</th><th>client Mbit/s</th><th>server Mbit/s</th></tr>' + res.up.map((u) => '<tr><td>' + u.bytes + '</td><td>' + mbps(u.bytes, u.client_ms) + '</td><td>' + mbps(u.bytes, u.server_ms) + '</td></tr>').join('') + '<tr><td>4 x 256K</td><td>' + mbps(res.par.bytes, res.par.client_ms) + '</td><td>-</td></tr>';
+})().catch((e) => { document.getElementById('s').textContent = 'Failed: ' + e; });
+</script>`;
+
 createServer(async (req, res) => {
   try {
     const { pathname, searchParams } = new URL(req.url, 'http://x');
+    if (pathname === '/__demo/up') return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(UP_PAGE);
+    if (pathname === '/__demo/up/ping') return res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end('p');
+    if (pathname === '/__demo/up/sink' && req.method === 'POST') {
+      let bytes = 0, first = 0n, last = 0n;
+      req.on('data', (c) => { if (!first) first = process.hrtime.bigint(); last = process.hrtime.bigint(); bytes += c.length; if (bytes > 3 * 1024 * 1024) req.destroy(); });
+      await new Promise((ok) => { req.on('end', ok); req.on('error', ok); req.on('close', ok); });
+      return res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ bytes, ms: Number(last - first) / 1e6 }));
+    }
+    if (pathname === '/__demo/up/report' && req.method === 'POST') {
+      const body = await new Promise((ok) => { let b = ''; req.on('data', (c) => { if (b.length < 8192) b += c; }); req.on('end', () => ok(b)); });
+      const ip = clientIp(req);
+      const line = { ts: Date.now(), label: searchParams.get('l') || labelOf(req) || null, via: viaTailnet(req) ? 'tailnet' : 'public', asn: asnOf(ip), ua: (req.headers['user-agent'] || '').slice(0, 200), res: JSON.parse(body) };
+      await appendFile(join(dirname(fileURLToPath(import.meta.url)), 'record-data', `upload-${new Date().toISOString().slice(0, 10)}.jsonl`), `${JSON.stringify(line)}\n`);
+      return res.writeHead(204).end();
+    }
     if (pathname === '/__demo/whoami') {
       // What this proxy believes about the caller (shown to the caller only), for checking tunnels.
       return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ip: clientIp(req), peer: req.socket.remoteAddress, label: labelOf(req) || null, path: viaTailnet(req) ? 'tailnet' : 'public', asn: asnOf(clientIp(req)), via: Object.fromEntries(Object.entries(req.headers).filter(([k]) => /^(x-forwarded|tailscale-|cf-|forwarded|x-real|via)/.test(k))) }));
