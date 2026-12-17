@@ -1,0 +1,20 @@
+# Keep build output, dependencies, downloaded data, recordings, VCS state and secrets out of the context.
+.git
+.github
+**/target
+**/node_modules
+site/dist
+client/dist
+demo/data/*
+!demo/data/fetch.sh
+demo/record-data
+demo/*.secret
+**/*.secret
+**/secret
+.env
+.env.*
+*.pem
+*.key
+**/*.sync-conflict-*
+.stfolder
+.stignore

@@ -1,0 +1,50 @@
+# Production config of the detomate.hub13.xyz site: record mode on every visitor, never blocking.
+# Paths are those inside the service image (/app baked, /data is the volume).
+[service]
+listen = "0.0.0.0:8787"
+assets_dir = "/app/client/dist"
+secret_file = "/data/secret"   # created on first start inside the volume
+cookie_secure = true
+
+[net]
+# The docker network and the Nginx Proxy Manager host; the client address is the rightmost
+# X-Forwarded-For entry not listed here. It is used for network lookups only and never stored.
+trusted_proxies = ["172.16.0.0/12", "192.168.1.10/32"]
+asn_tsv = "/app/net/ip2asn-combined.tsv"
+geo_dir = "/app/net/geo"
+asn_types = "/app/net/peeringdb-net.json"
+hosting_dir = "/app/net/hosting"
+vpn_dir = "/app/net/vpn"   # empty in the image; may be bind-mounted with a licensed list
+
+[record]
+dir = "/data/record"
+
+# [stage2], [heavy] (including the upload test) and [engine] keep their defaults.
+
+[engine.modules.asn_geo_rdns]
+mode = "record"
+[engine.modules.tls_ua_coherence]
+mode = "record"
+[engine.modules.resource_fetch_coherence]
+mode = "record"
+[engine.modules.hash_rate_vs_device]
+mode = "record"
+[engine.modules.clock_tz_consistency]
+mode = "record"
+[engine.modules.hidden_url_timing]
+mode = "record"
+[engine.modules.heavy_rate_vs_probe]
+mode = "record"
+[engine.modules.heavy_rate_vs_device]
+mode = "record"
+[engine.modules.latency_probe]
+mode = "record"
+[engine.modules.upload_vs_network]
+mode = "record"
+[engine.modules.hardware_probes]
+mode = "record"
+
+# With every module at zero weight nobody scores low, so everybody reaches the gate; this gate
+# lets them in. Nothing is ever blocked.
+[[gates]]
+kind = "allow"

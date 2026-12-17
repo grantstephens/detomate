@@ -1,0 +1,122 @@
+---
+title: Modules
+description: The eleven built-in Detomate modules, what each measures and concludes, and its default weight and cap.
+section: docs
+order: 40
+---
+
+# Modules
+
+A module looks at one kind of evidence and returns at most one finding per score it feeds. The thresholds and weights here are first guesses, marked as unverified in the code, and every module runs in `record` mode unless you configure it otherwise. A wrong guess therefore costs nothing until you turn the module on. See [Configuration](/docs/configuration/) for the settings and [How it works](/how-it-works/) for the funnel.
+
+## How a finding becomes a score
+
+Evidence is measured in nats of log-odds. For each finding the contribution is `min(strength x weight, cap)`, positive if it points to automation and negative if it points to a person. In `record` mode the contribution is recorded as zero and the finding is only listed. The `cap` is also clamped to 1.5, and every default cap is 0.6 or less, so no single module at its cap can push a visitor over the `strict` preset's `high` threshold on its own.
+
+Each module feeds the **bot** score, the **proxy** score, or both. The automation score combines them: proxy evidence counts only when it looks proxy-like, and only in proportion to how elevated the bot evidence already is. Human-looking proxy evidence never lowers the automation score.
+
+When a module was expected to answer and did not, its **silence** setting decides: `ignore` (nothing), or `mild` (half of `min(weight, cap)` toward bot, in `on` mode only). Where a module could not even ask, because an input is missing, that is always ignored.
+
+## Summary
+
+| Module | Stage | Feeds | Weight | Cap | Silence |
+|---|---|---|---|---|---|
+| `asn_geo_rdns` | passive | proxy, bot | 0.6 | 0.6 | ignore |
+| `tls_ua_coherence` | passive | bot | 0.4 | 0.5 | ignore |
+| `resource_fetch_coherence` | probe | bot | 0.4 | 0.5 | ignore |
+| `hash_rate_vs_device` | probe | bot | 0.6 | 0.6 | mild |
+| `clock_tz_consistency` | probe | bot, proxy | 0.5 | 0.5 | mild |
+| `hidden_url_timing` | probe | bot | 0.6 | 0.6 | mild |
+| `hardware_probes` | probe | bot | 0.4 | 0.5 | ignore |
+| `latency_probe` | probe | proxy | 0.4 | 0.4 | ignore |
+| `heavy_rate_vs_probe` | heavy | bot | 0.6 | 0.6 | mild |
+| `heavy_rate_vs_device` | heavy | bot | 0.6 | 0.6 | ignore |
+| `upload_vs_network` | heavy | proxy | 0.4 | 0.4 | ignore |
+
+Status: all eleven are built and tested. All run in `record` mode by default, and the strengths below are unverified first guesses pending calibration on real traffic. The strengths quoted are the raw confidence between 0 and 1, before the weight.
+
+A note on stages: the passive stage sees only the request. The probe stage adds what the browser reports and the small puzzle. The heavy stage adds the memory-hard puzzle and the upload test.
+
+## `asn_geo_rdns` (passive)
+
+**Measures** the network the request comes from: its ASN class (hosting, VPN, residential, mobile, business, education), from the network data layers. **Reverse DNS is not built**, so the hostname check never fires today.
+
+**Concludes:**
+
+- A hosting network: proxy evidence at 0.8 and bot evidence at 0.6 ("datacenter address").
+- A VPN or relay range: proxy evidence at 0.8 only. People use VPNs, so a VPN alone is not bot evidence.
+- A hostname from a known cloud provider (when one is supplied): treated as hosting at 0.7 for proxy and 0.5 for bot.
+- A residential or mobile network: a small human-direction proxy finding at 0.2.
+- Business, education or unknown networks: no opinion, so corporate VPNs are not punished.
+
+## `tls_ua_coherence` (passive)
+
+**Measures** whether the handshake matches the browser the user agent claims, using a JA4 fingerprint. It has no list of known fingerprints and never will: it checks only internal coherence. JA4 needs a CDN or edge that supplies it; in plain direct mode it is usually absent.
+
+**Concludes** (the strongest finding applies):
+
+- A user agent that names an HTTP library: bot 0.6. This needs no fingerprint.
+- A `HeadlessChrome` user agent: bot 0.6. This needs no fingerprint.
+- No user agent at all but a fingerprint: 0.4.
+- A browser claim without HTTP/2 or HTTP/3: 0.5.
+- A browser claim without SNI: 0.4.
+- A current browser on old TLS: 0.4.
+- A browser claim, HTTP/2 or 3 and TLS 1.3: human 0.2.
+
+## `resource_fetch_coherence` (probe)
+
+**Measures** which of the check page's per-visit sub-resources (stylesheet, script, images, favicon) the client fetched, within ten seconds. It is only judged once the page is at least three seconds old.
+
+**Concludes:** nothing fetched at all, bot 0.4 (deliberately mild, since a warm cache can look the same); images but no stylesheet or script, bot 0.3; a stylesheet or script and at least two kinds in all, human 0.25. It catches plain HTTP-library scrapers. Headless browsers fetch everything, so they pass this.
+
+## `hash_rate_vs_device` (probe)
+
+**Measures** how fast the client solved the small stage-2 puzzle, in SHA-256 hashes per second, measured by the server, and compares it with the device class the user agent claims.
+
+**Concludes:** faster than any browser can hash (5e8 per second): bot 1.0. Above the plausible band for the claimed device (desktop 2e5 to 4e7, phone or tablet 5e4 to 1.2e7): bot, starting at 0.4 and rising with how far above, to at most 1.0. Inside the band: human 0.15. Below the band is no evidence at all, because the short solve includes worker start-up and real phones read several times slower than they are. A missing rate is silence (`mild`).
+
+## `clock_tz_consistency` (probe)
+
+**Measures** the browser's clocks against each other and the server, its timer resolution, and its time zone against the country of the address.
+
+**Concludes** on the bot side (strongest wins): the wall clock and the performance clock disagree by more than 50 ms over an interval of at least 200 ms, 0.6; the client's clock ran more than 250 ms faster than the server's, or went backwards, 0.6; a timer finer than any shipping browser allows, 0.5; all checks run and none fired, human 0.15. On the proxy side: a time zone on another continent from the address's country, 0.4 (and, more weakly, 0.25 on the bot side); a match, human 0.2. Zones that cannot contradict a country (`UTC`, `Etc/*`, ocean zones) are skipped. A browser that reports nothing is silence (`mild`).
+
+## `hidden_url_timing` (probe)
+
+**Measures** when and how the client fetched a per-visit address that nothing links to visibly: the script fetches it, and the no-script page has a hidden image pointing to it.
+
+**Concludes:** fetched faster than a network round trip, bot 0.8; fetched as a subresource when script was running (so a scraper pulled it out of the HTML), 0.5; fetched very late (over 30 s), 0.3; a script that fetched it with script headers, human 0.3; a browser that fetched the hidden image, human 0.2. No fetch at all is silence (`mild`).
+
+## `hardware_probes` (probe)
+
+**Measures**, in about 50 ms in the browser, a few facts about the hardware: how a computed `0/0` is represented (x86 and ARM differ), the WebGL renderer and vendor, the time of dependent memory loads at four working-set sizes, and the core count, touch points and device memory. It judges the claim against the hardware, never a fixed speed.
+
+**Concludes** (the strongest applies): a mobile user agent with a desktop GPU, bot 0.7; a mobile user agent on x86 floating point, 0.5; a software-rendered GPU, 0.5; a desktop user agent with a mobile GPU, 0.4 (Apple GPUs excepted, since Macs report them); no WebGL where the user agent claims a browser, 0.2; hardware that matches the claim, human 0.2. The memory timings, cores, touch and memory figures are recorded as data for later and take part in no rule. A bot that claims the hardware it really runs on passes. At its weight, the strongest finding is 0.28 nats.
+
+## `latency_probe` (probe)
+
+**Measures** the round-trip time of up to six sequential pings, timed by the server (gaps between arrivals) and by the client.
+
+**Concludes:** one small rule, on the proxy score only: a residential or mobile address with at least three server-timed round trips whose smallest is between 15 and 150 ms, human 0.3 ("round trip fits a residential or mobile line"). Otherwise it records the measurement with strength zero. It never accuses anyone. At its weight, the rule is worth 0.12 nats.
+
+## `heavy_rate_vs_probe` (heavy)
+
+**Measures** the ratio of the heavy puzzle's hash rate to the probe's.
+
+**Concludes:** a ratio between 0.3 and 20: human 0.8 ("heavy solve matches the probe rate"). Anything else is no opinion; this module gives human evidence only. A bot that solves both stages on the same fast machine passes with a consistent ratio, so accusations come from the next module. Silence is `mild`.
+
+## `heavy_rate_vs_device` (heavy)
+
+**Measures** the heavy puzzle's hash rate and compares it with the claimed device class.
+
+**Concludes:** 1e8 per second or faster, bot 1.0 (no claim needed; a multi-threaded scan shows up here); above the band for the claimed device (desktop 1.5e5 to 1e7, phone or tablet 3e4 to 8e6), bot from 0.4 rising with the excess; below the band, bot 0.2; inside, human 0.15. A bot that claims the device class its hardware really is, or that hashes slowly on purpose, passes.
+
+## `upload_vs_network` (heavy)
+
+**Measures** how fast a short, time-boxed upload arrived at the server, next to the heavy solve.
+
+**Concludes:** one small rule, on the proxy score only: a residential or mobile address, at least 64 KiB received over at least 25 ms, at a rate between 0.3 and 45 Mbit/s, human 0.3. Otherwise the measurement is recorded with strength zero. The upper edge of 45 Mbit/s reflects the line of the machine used for the first measurements; a server in a datacentre must recalibrate it.
+
+## Writing your own
+
+The modules are Rust types implementing the `Module` trait in `detomate-core`. The service runs exactly the eleven built-in modules above; running a custom one means changing the service's source. A loadable plugin interface is not built.

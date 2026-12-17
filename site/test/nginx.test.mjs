@@ -1,0 +1,334 @@
+// Black-box tests of nginx/site.conf, run by test/nginx.sh inside the same network namespace
+// as the site container and the stub upstream (stub-upstream.mjs).
+import http from 'node:http';
+
+const SITE = { host: '127.0.0.1', port: 8080 };
+const CTL = { host: '127.0.0.1', port: 8788 };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let failures = 0;
+let passes = 0;
+function check(name, ok, detail = '') {
+  if (ok) passes++;
+  else failures++;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : `  ${detail}`}`);
+}
+
+function request(target, { method = 'GET', path = '/', headers = {}, body, agent = false } = {}) {
+  return new Promise((resolve, reject) => {
+    const t0 = performance.now();
+    const req = http.request({ ...target, method, path, headers, agent }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, raw: res.rawHeaders, body: Buffer.concat(chunks), ms: performance.now() - t0 }));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+const site = (opts) => request(SITE, opts);
+const ctl = async (p) => (await request(CTL, { path: p })).body.toString();
+const getLog = async (clear = true) => JSON.parse(await ctl(`/log${clear ? '?clear=1' : ''}`));
+const median = (a) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)];
+
+async function upstreamAfter(action, wait = 700) {
+  await getLog();
+  const res = await action();
+  await sleep(wait);
+  return { res, log: await getLog() };
+}
+
+// ---------------------------------------------------------------- (a) mirror
+{
+  const { res, log } = await upstreamAfter(() =>
+    site({ path: '/docs/?x=1', headers: { 'X-Forwarded-For': '203.0.113.9, 10.0.0.1', 'X-Forwarded-Proto': 'https', 'User-Agent': 'TestAgent/1.0', Accept: 'text/html', 'Accept-Language': 'en-GB' } }),
+  );
+  check('(a) page 200', res.status === 200, res.status);
+  check('(a) exactly one upstream request for a page view', log.length === 1, JSON.stringify(log.map((l) => l.url)));
+  const m = log[0] || { headers: {} };
+  const h = m.headers;
+  check('(a) mirror is GET /__detomate/check', m.method === 'GET' && m.url === '/__detomate/check', `${m.method} ${m.url}`);
+  check('(a) X-Forwarded-For passed exactly, hop not appended', h['x-forwarded-for'] === '203.0.113.9, 10.0.0.1', h['x-forwarded-for']);
+  check('(a) X-Forwarded-Uri keeps path and query', h['x-forwarded-uri'] === '/docs/?x=1', h['x-forwarded-uri']);
+  check('(a) X-Forwarded-Method/Host/Proto', h['x-forwarded-method'] === 'GET' && h['x-forwarded-host'] === '127.0.0.1' && h['x-forwarded-proto'] === 'https', `${h['x-forwarded-method']} ${h['x-forwarded-host']} ${h['x-forwarded-proto']}`);
+  check('(a) original User-Agent and other headers forwarded', h['user-agent'] === 'TestAgent/1.0' && h['accept-language'] === 'en-GB' && h.accept === 'text/html', JSON.stringify(h));
+  check('(a) mirror has no body', m.body_bytes === 0);
+}
+{
+  const { log } = await upstreamAfter(() => site({ path: '/' }));
+  const h = (log[0] || { headers: {} }).headers;
+  check('(a) no X-Forwarded-For sent when the client sent none', log.length === 1 && !('x-forwarded-for' in h), JSON.stringify(h));
+  check('(a) X-Forwarded-Proto falls back to the scheme', h['x-forwarded-proto'] === 'http', h['x-forwarded-proto']);
+}
+{
+  const { log } = await upstreamAfter(async () => {
+    await site({ path: '/assets/style.css' });
+    await site({ path: '/robots.txt' });
+    await site({ path: '/sitemap.xml' });
+    await site({ path: '/favicon.ico' });
+    await site({ path: '/opt-out/on' });
+  });
+  check('(a) assets, robots, sitemap, favicon and opt-out are not mirrored', log.length === 0, JSON.stringify(log.map((l) => l.headers['x-forwarded-uri'])));
+}
+
+// page unaffected by a down or slow upstream
+async function pageStats(n = 7) {
+  const fresh = [];
+  let first;
+  for (let i = 0; i < n; i++) {
+    const r = await site({ path: '/how-it-works/' });
+    first ??= r;
+    fresh.push(r.ms);
+    await sleep(50);
+  }
+  return { median: median(fresh), max: Math.max(...fresh), status: first.status, bytes: first.body.length, body: first.body.toString(), hdr: first.headers['content-length'] };
+}
+const base = await pageStats();
+await ctl('/down');
+const down = await pageStats();
+await ctl('/up');
+await ctl('/delay?ms=3000');
+const slow = await pageStats();
+// keep-alive: the next request on a reused connection must not wait for the 3 s mirror
+const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+const ka = [];
+for (let i = 0; i < 4; i++) ka.push((await site({ path: '/how-it-works/', agent })).ms);
+agent.destroy();
+await ctl('/delay?ms=0');
+await sleep(3500);
+await getLog();
+console.log(`     latency (new connection, median/max ms): upstream ok ${base.median.toFixed(1)}/${base.max.toFixed(1)}, down ${down.median.toFixed(1)}/${down.max.toFixed(1)}, 3 s delay ${slow.median.toFixed(1)}/${slow.max.toFixed(1)}; keep-alive requests with the 3 s delay: ${ka.map((x) => x.toFixed(0)).join(', ')} ms`);
+check('(a) upstream down: same status, bytes and body', down.status === 200 && down.bytes === base.bytes && down.body === base.body);
+check('(a) upstream 3 s slow: same status, bytes and body', slow.status === 200 && slow.bytes === base.bytes && slow.body === base.body);
+check('(a) upstream down adds no delay (median within 50 ms)', down.median < base.median + 50, `${down.median} vs ${base.median}`);
+check('(a) upstream 3 s slow adds no delay (median within 50 ms, max < 500 ms)', slow.median < base.median + 50 && slow.max < 500, `${slow.median}/${slow.max} vs ${base.median}`);
+check('(a) keep-alive follow-ups held back by a hung mirror for at most its 0.5 s timeout', Math.max(...ka) < 800, ka.join(','));
+
+// ---------------------------------------------------------------- (c) opt-out
+for (const [name, headers] of [
+  ['detomate_optout cookie', { Cookie: 'detomate_optout=1' }],
+  ['cookie among others', { Cookie: 'a=b; detomate_optout=1; dlabel=human-phone' }],
+  ['Sec-GPC: 1', { 'Sec-GPC': '1' }],
+  ['DNT: 1', { DNT: '1' }],
+  ['all three', { Cookie: 'detomate_optout=1', 'Sec-GPC': '1', DNT: '1' }],
+]) {
+  const { res, log } = await upstreamAfter(() => site({ path: '/privacy/', headers }));
+  check(`(c) ${name}: page 200 and no upstream request`, res.status === 200 && log.length === 0, `${res.status} ${log.length}`);
+}
+for (const [name, headers] of [
+  ['no signals', {}],
+  ['DNT: 0', { DNT: '0' }],
+  ['Sec-GPC: 0', { 'Sec-GPC': '0' }],
+  ['unrelated cookie', { Cookie: 'x=detomate_optout' }],
+]) {
+  const { log } = await upstreamAfter(() => site({ path: '/privacy/', headers }));
+  check(`(c) control, ${name}: mirrored`, log.length === 1, String(log.length));
+}
+{
+  const on = await site({ path: '/opt-out/on' });
+  const off = await site({ path: '/opt-out/off' });
+  check('(c) /opt-out/on sets the cookie with the exact attributes and redirects', on.status === 303 && on.headers['set-cookie']?.[0] === 'detomate_optout=1; Path=/; Max-Age=31536000; SameSite=Lax; Secure' && on.headers.location === '/privacy/#opt-out', JSON.stringify([on.status, on.headers['set-cookie'], on.headers.location]));
+  check('(c) /opt-out/off clears the cookie', off.status === 303 && off.headers['set-cookie']?.[0] === 'detomate_optout=; Path=/; Max-Age=0; SameSite=Lax; Secure', JSON.stringify(off.headers['set-cookie']));
+}
+
+// ---------------------------------------------------------------- (d) label cookie, (f) client label header
+{
+  const { log } = await upstreamAfter(() => site({ path: '/', headers: { Cookie: 'dlabel=human-phone' } }));
+  check('(d) dlabel=human-phone becomes X-Detomate-Label on the mirror', log[0]?.headers['x-detomate-label'] === 'human-phone', JSON.stringify(log[0]?.headers));
+}
+{
+  const { log } = await upstreamAfter(() => site({ method: 'POST', path: '/__detomate/api/start', headers: { Cookie: 'x=1; dlabel=human-tablet', 'Content-Type': 'application/json' }, body: '{}' }));
+  check('(d) the label header is also sent with API calls', log[0]?.headers['x-detomate-label'] === 'human-tablet', JSON.stringify(log[0]?.headers));
+}
+const hostile = [
+  ['space', 'a b'],
+  ['65 characters', 'a'.repeat(65)],
+  ['quoted', '"human-phone"'],
+  ['markup', '<script>alert(1)</script>'],
+  ['encoded CRLF', 'x%0d%0aX-Evil:1'],
+  ['semicolon payload', 'x;y'],
+  ['slash', 'a/b'],
+  ['non-ASCII', 'caf\u00e9'],
+  ['comma', 'a,b'],
+  ['colon', 'a:b'],
+  ['empty', ''],
+];
+for (const [name, value] of hostile) {
+  const { log } = await upstreamAfter(() => site({ path: '/', headers: { Cookie: `dlabel=${value}` } }), 400);
+  const h = log[0]?.headers || {};
+  const leaked = Object.keys(h).filter((k) => k.startsWith('x-evil'));
+  const label = h['x-detomate-label'];
+  // 'x;y' is a cookie "dlabel=x" followed by a cookie named "y": the label "x" is legal, so allow exactly that
+  const expected = value === 'x;y' ? 'x' : undefined;
+  check(`(d) hostile label (${name}) is not passed on`, log.length === 1 && label === expected && leaked.length === 0, JSON.stringify({ label, leaked }));
+}
+for (const value of ['a'.repeat(64), 'Human-Desktop_1.x-y']) {
+  const { log } = await upstreamAfter(() => site({ path: '/', headers: { Cookie: `dlabel=${value}` } }), 400);
+  check(`(d) legal label (${value.length} chars) passes unchanged`, log[0]?.headers['x-detomate-label'] === value, log[0]?.headers['x-detomate-label']);
+}
+{
+  const { log } = await upstreamAfter(() => site({ path: '/', headers: { 'X-Detomate-Label': 'evil', 'X-Detomate-Edge': 'e', 'X-Detomate-Edge-Sig': 's' } }));
+  const h = log[0]?.headers || {};
+  check('(f) client X-Detomate-Label dropped on the mirror (and edge headers)', log.length === 1 && !('x-detomate-label' in h) && !('x-detomate-edge' in h) && !('x-detomate-edge-sig' in h), JSON.stringify(h));
+}
+{
+  const { log } = await upstreamAfter(() => site({ method: 'POST', path: '/__detomate/api/answer', headers: { 'X-Detomate-Label': 'evil', 'Content-Type': 'application/json' }, body: '{}' }));
+  check('(f) client X-Detomate-Label dropped on API calls', log.length === 1 && !('x-detomate-label' in log[0].headers), JSON.stringify(log[0]?.headers));
+}
+{
+  const { log } = await upstreamAfter(() => site({ path: '/', headers: { 'X-Detomate-Label': 'evil', Cookie: 'dlabel=human-desktop' } }));
+  check('(f) with a valid cookie the cookie wins over a client header', log[0]?.headers['x-detomate-label'] === 'human-desktop', log[0]?.headers['x-detomate-label']);
+}
+
+// ---------------------------------------------------------------- (e) allow-list
+const L = 'abcdefghijklmnopqrstuv'; // a 22-character load id
+const denied = [
+  ['GET', '/__detomate/admin/mix'],
+  ['GET', '/__detomate/admin/'],
+  ['GET', '/__detomate/check'],
+  ['POST', '/__detomate/check'],
+  ['POST', '/__detomate/api/verify'],
+  ['GET', '/__detomate/api/verify'],
+  ['POST', '/__detomate/api/verify/'],
+  ['GET', '/__detomate/healthz'],
+  ['GET', '/__detomate/continue?l=x&r=/'],
+  ['GET', '/__detomate/unknown'],
+  ['GET', '/__detomate'],
+  ['GET', '/__detomate/'],
+  ['GET', '/__detomate/api/'],
+  ['POST', '/__detomate/api/start/'],
+  ['POST', '/__detomate/api/start/extra'],
+  ['GET', '/__detomate/a/'],
+  ['GET', '/__detomate/a/x/y'],
+  ['GET', '//__detomate//admin/mix'],
+  ['GET', '/__detomate/a/../admin/mix'],
+  ['GET', '/__detomate/a/%2e%2e/admin/mix'],
+  ['GET', '/__detomate/a/..%2fadmin/mix'],
+  ['GET', '/__detomate/a/%2e%2e%2fadmin%2fmix'],
+  ['GET', '/__detomate/h/x/../../admin/mix'],
+  ['GET', '/__detomate/ping/%2e%2e/check'],
+  ['GET', '/__detomate/r/' + L + '/../../check'],
+  ['GET', '/%5f%5fdetomate/admin/mix'],
+  ['GET', '/__detomate/%61dmin/mix'],
+  ['GET', '/__detomate/a/widget.js%00'],
+  ['GET', '/__detomate/a/widget.js/'],
+  ['GET', '/_mirror'],
+];
+{
+  await getLog();
+  for (const [method, path] of denied) {
+    const r = await site({ method, path, body: method === 'POST' ? '{}' : undefined, headers: method === 'POST' ? { 'Content-Type': 'application/json' } : {} });
+    check(`(e) ${method} ${path} -> 404`, r.status === 404 || (path.includes('%00') && r.status === 400), String(r.status));
+  }
+  await sleep(500);
+  const log = await getLog();
+  check('(e) none of those reached the service', log.length === 0, JSON.stringify(log.map((l) => l.url)));
+}
+{
+  const allowed = [
+    ['GET', '/__detomate/a/widget.js', '/__detomate/a/widget.js'],
+    ['GET', '/__detomate/a/client_bg.wasm', '/__detomate/a/client_bg.wasm'],
+    ['POST', '/__detomate/api/start', '/__detomate/api/start'],
+    ['POST', '/__detomate/api/answer', '/__detomate/api/answer'],
+    ['POST', '/__detomate/api/heavy', '/__detomate/api/heavy'],
+    ['POST', `/__detomate/api/up/${L}`, `/__detomate/api/up/${L}`],
+    ['GET', `/__detomate/h/${L}`, `/__detomate/h/${L}`],
+    ['GET', `/__detomate/hi/${L}`, `/__detomate/hi/${L}`],
+    ['GET', `/__detomate/ping/${L}?t=1`, `/__detomate/ping/${L}?t=1`],
+    ['GET', `/__detomate/r/${L}/s.css`, `/__detomate/r/${L}/s.css`],
+    ['GET', `/__detomate/r/${L}/f.ico`, `/__detomate/r/${L}/f.ico`],
+  ];
+  for (const [method, path, want] of allowed) {
+    const { res, log } = await upstreamAfter(() => site({ method, path, headers: { 'X-Forwarded-For': '198.51.100.7', 'X-Detomate': L, ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}) }, body: method === 'POST' ? '{"a":1}' : undefined }), 150);
+    const l = log[0];
+    check(`(e) ${method} ${path} reaches the service as ${want}`, (res.status === 200 || res.status === 204) && log.length === 1 && l.url === want && l.method === method && l.headers['x-forwarded-for'] === '198.51.100.7' && l.headers['x-detomate'] === L, JSON.stringify({ s: res.status, n: log.length, u: l?.url }));
+  }
+  for (const [method, path] of [['GET', '/__detomate/api/start'], ['POST', '/__detomate/a/widget.js'], ['POST', `/__detomate/h/${L}`], ['GET', `/__detomate/api/up/${L}`], ['PUT', `/__detomate/api/answer`]]) {
+    const { res, log } = await upstreamAfter(() => site({ method, path, body: method === 'GET' ? undefined : 'x' }), 150);
+    check(`(e) ${method} ${path} -> 405, not forwarded`, res.status === 405 && log.length === 0, `${res.status} ${log.length}`);
+  }
+  const big = await site({ method: 'POST', path: '/__detomate/api/answer', headers: { 'Content-Type': 'application/json' }, body: 'x'.repeat(301 * 1024) });
+  check('(e) a 301 KiB body is refused with 413', big.status === 413, String(big.status));
+  const chunk = await upstreamAfter(() => site({ method: 'POST', path: `/__detomate/api/up/${L}`, body: Buffer.alloc(262144, 1) }), 150);
+  check('(e) a 256 KiB upload chunk is accepted', chunk.res.status === 204 && chunk.log[0]?.body_bytes === 262144, `${chunk.res.status} ${chunk.log[0]?.body_bytes}`);
+}
+
+// upload path: request is streamed to the service, not buffered first
+{
+  await getLog();
+  const t0 = Date.now();
+  const stubT0 = JSON.parse(await ctl('/log')).length; // keep the log
+  const r = await new Promise((resolve, reject) => {
+    const req = http.request({ ...SITE, method: 'POST', path: `/__detomate/api/up/${L}`, headers: { 'Content-Length': 200000 } }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+    req.write(Buffer.alloc(100000, 1));
+    setTimeout(() => req.end(Buffer.alloc(100000, 2)), 900);
+  });
+  const log = await getLog();
+  const l = log[0];
+  const stubDelta = l ? l.t_end - l.t_headers : -1;
+  console.log(`     upload: service saw headers ${l ? '' : '(none)'}, body took ${stubDelta} ms to arrive; client body took ~900 ms (${Date.now() - t0} ms total)`);
+  check('(e) upload test: nginx streams the body (service sees the transfer take time)', r === 204 && l?.body_bytes === 200000 && stubDelta > 600, `${r} ${stubDelta}`);
+  void stubT0;
+}
+{
+  // the same, on a buffered location, for contrast: nginx would hand over the whole body at once
+  await getLog();
+  const r = await new Promise((resolve, reject) => {
+    const req = http.request({ ...SITE, method: 'POST', path: '/__detomate/api/answer', headers: { 'Content-Length': 200000, 'Content-Type': 'application/json' } }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+    req.write(Buffer.alloc(100000, 1));
+    setTimeout(() => req.end(Buffer.alloc(100000, 2)), 900);
+  });
+  const l = (await getLog())[0];
+  const d = l ? l.t_end - l.t_headers : -1;
+  console.log(`     contrast (buffered location api/answer): body took ${d} ms to arrive at the service`);
+  check('(e) contrast: other API calls are buffered (body arrives at once)', r === 200 && d < 300, `${r} ${d}`);
+}
+
+// ---------------------------------------------------------------- headers, caching, 404, redirects
+{
+  const r = await site({ path: '/' });
+  const h = r.headers;
+  const csp = h['content-security-policy'] || '';
+  check('headers: page Cache-Control public, max-age=300', h['cache-control'] === 'public, max-age=300', h['cache-control']);
+  check('headers: nosniff, Referrer-Policy, frame protections', h['x-content-type-options'] === 'nosniff' && h['referrer-policy'] === 'strict-origin-when-cross-origin' && h['x-frame-options'] === 'DENY', JSON.stringify(h));
+  check("headers: CSP allows only 'self' scripts (+wasm-unsafe-eval), worker-src 'self', nothing remote", /script-src 'self' 'wasm-unsafe-eval'/.test(csp) && /worker-src 'self'/.test(csp) && !/https?:|\*|unsafe-inline/.test(csp), csp);
+  check('headers: no Server version leaked', !/\d/.test(h.server || ''), h.server);
+  check('headers: page is HTML with charset', /^text\/html; charset=utf-8$/.test(h['content-type']), h['content-type']);
+  const dup = r.raw.filter((x, i) => i % 2 === 0 && x.toLowerCase() === 'content-security-policy').length;
+  check('headers: exactly one CSP header', dup === 1, String(dup));
+}
+{
+  const r = await site({ path: '/assets/style.css?v=abc' });
+  const r2 = await site({ path: '/assets/style.css' });
+  check('headers: versioned asset cached for a year, immutable', r.status === 200 && r.headers['cache-control'] === 'public, max-age=31536000, immutable' && /text\/css/.test(r.headers['content-type']), JSON.stringify(r.headers));
+  check('headers: unversioned asset cached 5 minutes', r2.headers['cache-control'] === 'public, max-age=300', r2.headers['cache-control']);
+  check('headers: assets carry the security headers', !!r.headers['content-security-policy'] && r.headers['x-content-type-options'] === 'nosniff');
+}
+{
+  const nf = await site({ path: '/nope/nothing/' });
+  check('404: unknown page is a 404 with the site 404 page, no-store, security headers', nf.status === 404 && /Page not found/.test(nf.body.toString()) && nf.headers['cache-control'] === 'no-store' && !!nf.headers['content-security-policy'], `${nf.status} ${nf.headers['cache-control']}`);
+  const nf2 = await site({ path: '/__detomate/admin/mix' });
+  check('404: service paths show the same site 404 page', nf2.status === 404 && /Page not found/.test(nf2.body.toString()));
+  const direct = await site({ path: '/404.html' });
+  check('404: /404.html is not directly reachable', direct.status === 404 && /Page not found/.test(direct.body.toString()));
+  const red = await site({ path: '/docs' });
+  check('redirect: /docs -> /docs/ (relative Location, no host or port)', red.status === 301 && red.headers.location === '/docs/', `${red.status} ${red.headers.location}`);
+  const robots = (await site({ path: '/robots.txt' })).body.toString();
+  check('robots.txt allows all and points at the sitemap', /Allow: \//.test(robots) && /Sitemap: https:\/\/detomate\.hub13\.xyz\/sitemap\.xml/.test(robots) && !/Disallow: \//.test(robots), robots);
+  const sm = await site({ path: '/sitemap.xml' });
+  check('sitemap.xml served as XML', sm.status === 200 && /xml/.test(sm.headers['content-type']), sm.headers['content-type']);
+  const gz = await site({ path: '/docs/', headers: { 'Accept-Encoding': 'gzip' } });
+  check('gzip for pages', gz.headers['content-encoding'] === 'gzip' && gz.headers.vary === 'Accept-Encoding', JSON.stringify(gz.headers));
+  const head = await site({ method: 'HEAD', path: '/' });
+  check('HEAD / works', head.status === 200);
+}
+
+console.log(`\n${passes} passed, ${failures} failed`);
+process.exit(failures ? 1 : 0);

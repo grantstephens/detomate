@@ -1,0 +1,273 @@
+// Static site generator: site/content/**/*.md -> site/dist/<path>/index.html
+// Node 20+. Dependencies: marked (Markdown) and gray-matter (front matter) only.
+//
+//   node build.mjs                          # build the real site
+//   node build.mjs --include-placeholders   # also build content/_*/ pages (local testing only)
+import { createHash } from 'node:crypto';
+import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import matter from 'gray-matter';
+import { Marked } from 'marked';
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+const contentDir = path.join(root, 'content');
+const assetsDir = path.join(root, 'src', 'assets');
+const distDir = path.join(root, 'dist');
+const includePlaceholders = process.argv.includes('--include-placeholders');
+
+const site = JSON.parse(await readFile(path.join(root, 'site.json'), 'utf8'));
+for (const key of ['name', 'tagline', 'url', 'contact', 'version']) {
+  if (typeof site[key] !== 'string' || !site[key]) fail(`site.json: "${key}" must be a non-empty string`);
+}
+site.url = site.url.replace(/\/+$/, '');
+
+const SECTIONS = ['product', 'docs', 'project', 'legal'];
+const SECTION_LABELS = { product: 'Product', docs: 'Docs', project: 'Project', legal: 'Legal' };
+
+function fail(message) {
+  console.error(`build: ${message}`);
+  process.exit(1);
+}
+
+const escapeHtml = (s) =>
+  String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+// {{name}} etc. from site.json. Only these five names are replaced, so other double
+// braces (Docker metadata, templating examples) pass through. `\{{name}}` yields a literal.
+const SITE_VARS = ['name', 'tagline', 'url', 'contact', 'version'];
+const siteVarRe = new RegExp(`(\\\\)?\\{\\{(${SITE_VARS.join('|')})\\}\\}`, 'g');
+const fillSiteVars = (text, escape) =>
+  text.replace(siteVarRe, (_, escaped, name) =>
+    escaped ? `{{${name}}}` : escape ? escapeHtml(site[name]) : site[name],
+  );
+
+// Walk content/ for Markdown files, skipping `_*` directories unless asked.
+async function walk(dir, rel = '') {
+  const out = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue;
+    const relPath = path.posix.join(rel, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name.startsWith('_') && !includePlaceholders) continue;
+      out.push(...(await walk(path.join(dir, entry.name), relPath)));
+    } else if (entry.name.endsWith('.md')) {
+      out.push(relPath);
+    }
+  }
+  return out.sort();
+}
+
+function urlFor(relFile, slug) {
+  if (slug !== undefined) {
+    if (typeof slug !== 'string' || !/^\/?([A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]*$/.test(slug)) {
+      fail(`${relFile}: invalid slug ${JSON.stringify(slug)}`);
+    }
+    const trimmed = slug.replace(/^\/+|\/+$/g, '');
+    return trimmed ? `/${trimmed}/` : '/';
+  }
+  const noExt = relFile.replace(/\.md$/, '');
+  if (noExt === 'index') return '/';
+  return `/${noExt.replace(/(^|\/)index$/, '')}/`.replace(/\/\/+/g, '/');
+}
+
+const slugify = (text) =>
+  text
+    .toLowerCase()
+    .replace(/&[a-z]+;|&#\d+;/g, '')
+    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+    .trim()
+    .replace(/\s+/g, '-');
+
+const stripTags = (html) =>
+  html
+    .replace(/<[^>]*>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+
+// Render one Markdown body. Headings get ids (`## Title {#custom-id}` sets one),
+// h2/h3 feed the table of contents, tables are wrapped so they scroll on small screens.
+function renderMarkdown(relFile, body) {
+  const toc = [];
+  const used = new Set();
+  let h1Count = 0;
+  const marked = new Marked({ gfm: true });
+  marked.use({
+    renderer: {
+      heading({ tokens, depth }) {
+        let inner = this.parser.parseInline(tokens);
+        let id;
+        const custom = inner.match(/\s*\{#([A-Za-z][\w-]*)\}\s*$/);
+        if (custom) {
+          id = custom[1];
+          inner = inner.slice(0, custom.index);
+        } else {
+          id = slugify(stripTags(inner)) || 'section';
+        }
+        const base = id;
+        for (let n = 2; used.has(id); n++) id = `${base}-${n}`;
+        used.add(id);
+        if (depth === 1) h1Count++;
+        if (depth === 2 || depth === 3) toc.push({ depth, id, text: stripTags(inner) });
+        const anchor =
+          depth >= 2 && depth <= 4
+            ? ` <a class="anchor" href="#${id}" aria-label="Link to this section">#</a>`
+            : '';
+        return `<h${depth} id="${id}">${inner}${anchor}</h${depth}>\n`;
+      },
+    },
+  });
+  let html = marked.parse(fillSiteVars(body, false), { async: false });
+  html = html.replace(/<table>/g, '<div class="table-wrap"><table>').replace(/<\/table>/g, '</table></div>');
+  if (h1Count > 1) fail(`${relFile}: more than one top-level heading`);
+  return { html, toc, hasH1: h1Count === 1 };
+}
+
+// ---- load pages -----------------------------------------------------------
+const pages = [];
+const seenUrls = new Map();
+for (const relFile of await walk(contentDir)) {
+  const source = await readFile(path.join(contentDir, relFile), 'utf8');
+  const where = `content/${relFile}`;
+  let data, content;
+  try {
+    ({ data, content } = matter(source));
+  } catch (e) {
+    fail(`${where}: front matter is not valid YAML (quote any value containing ": " or starting with a special character): ${e.reason ?? e.message}`);
+  }
+  for (const key of ['title', 'description']) {
+    if (typeof data[key] !== 'string' || !data[key].trim()) fail(`${where}: front matter "${key}" is required`);
+  }
+  if (!SECTIONS.includes(data.section)) fail(`${where}: "section" must be one of ${SECTIONS.join('|')}`);
+  if (typeof data.order !== 'number') fail(`${where}: "order" must be a number`);
+  const placeholder = relFile.split('/').some((part) => part.startsWith('_'));
+  const url = urlFor(relFile, data.slug);
+  if (seenUrls.has(url)) fail(`${where}: URL ${url} is already used by ${seenUrls.get(url)}`);
+  seenUrls.set(url, where);
+  const rendered = renderMarkdown(where, content);
+  pages.push({
+    where,
+    url,
+    placeholder,
+    title: fillSiteVars(data.title.trim(), false),
+    description: fillSiteVars(data.description.trim().replace(/\s+/g, ' '), false),
+    section: data.section,
+    order: data.order,
+    ...rendered,
+  });
+}
+
+const real = pages.filter((p) => !p.placeholder);
+const byOrder = (a, b) => a.order - b.order || a.title.localeCompare(b.title);
+const inSection = (section) => real.filter((p) => p.section === section).sort(byOrder);
+
+// ---- navigation -------------------------------------------------------------
+function navHtml(current) {
+  const items = [];
+  const link = (p, label = p.title, active = p.url === current.url) =>
+    `<li><a href="${p.url}"${active ? ' aria-current="page"' : ''}>${escapeHtml(label)}</a></li>`;
+  for (const p of inSection('product')) if (p.url !== '/') items.push(link(p));
+  // The docs section is one header entry (its first page); the pages list in the docs sidebar.
+  const docs = inSection('docs');
+  if (docs.length) items.push(link(docs[0], 'Docs', current.section === 'docs'));
+  for (const p of inSection('project')) items.push(link(p));
+  return `<ul>\n${items.join('\n')}\n</ul>`;
+}
+
+function sidebarHtml(current) {
+  if (current.section !== 'docs') return '';
+  const items = inSection('docs')
+    .map((p) => `<li><a href="${p.url}"${p.url === current.url ? ' aria-current="page"' : ''}>${escapeHtml(p.title)}</a></li>`)
+    .join('\n');
+  return `<nav class="sidebar" aria-label="Documentation">\n<p class="nav-title">Documentation</p>\n<ul>\n${items}\n</ul>\n</nav>`;
+}
+
+function tocHtml(page) {
+  if (page.toc.length < 2) return '';
+  const items = page.toc
+    .map((t) => `<li class="d${t.depth}"><a href="#${t.id}">${escapeHtml(t.text)}</a></li>`)
+    .join('\n');
+  return `<nav class="toc" aria-label="On this page">\n<p class="nav-title">On this page</p>\n<ul>\n${items}\n</ul>\n</nav>`;
+}
+
+// ---- assets and template ----------------------------------------------------
+const logoSource = await readFile(path.join(assetsDir, 'logo.svg'), 'utf8');
+const logoInline = logoSource
+  .replace(/<style>[\s\S]*?<\/style>\s*/, '')
+  .replace(' xmlns="http://www.w3.org/2000/svg"', '')
+  .replace(/ width="\d+" height="\d+"/, '')
+  .replace('role="img" aria-label="Detomate"', 'class="logo" aria-hidden="true" focusable="false"')
+  .replace(/\s*\n\s*/g, '')
+  .trim();
+
+const assetHash = createHash('sha256');
+for (const file of ['style.css', 'measure.js']) assetHash.update(await readFile(path.join(assetsDir, file)));
+const assetVersion = assetHash.digest('hex').slice(0, 10);
+
+const template = await readFile(path.join(root, 'src', 'template.html'), 'utf8');
+const TEMPLATE_VARS = new Set([...SITE_VARS, 'page_title', 'description', 'canonical', 'asset_version', 'body_class', 'logo', 'nav', 'sidebar', 'toc', 'content']);
+function renderPage(vars) {
+  return template.replace(/\{\{([a-z_]+)\}\}/g, (match, name) => {
+    if (!TEMPLATE_VARS.has(name)) fail(`src/template.html: unknown variable ${match}`);
+    return vars[name] ?? site[name] ?? '';
+  });
+}
+
+function pageHtml(page) {
+  const heading = page.hasH1 ? '' : `<h1>${escapeHtml(page.title)}</h1>\n`;
+  const pageTitle = page.url === '/' ? `${site.name}: ${site.tagline}` : `${page.title} · ${site.name}`;
+  return renderPage({
+    page_title: escapeHtml(pageTitle),
+    description: escapeHtml(page.description),
+    canonical: `${site.url}${page.url}`,
+    asset_version: assetVersion,
+    body_class: `section-${page.section}${page.url === '/' ? ' home' : ''}`,
+    logo: logoInline,
+    nav: navHtml(page),
+    sidebar: sidebarHtml(page),
+    toc: tocHtml(page),
+    content: heading + page.html,
+    ...Object.fromEntries(SITE_VARS.map((k) => [k, escapeHtml(site[k])])),
+  });
+}
+
+// ---- write dist -------------------------------------------------------------
+await rm(distDir, { recursive: true, force: true });
+await mkdir(distDir, { recursive: true });
+await cp(assetsDir, path.join(distDir, 'assets'), { recursive: true });
+// favicons are also served from the root
+for (const file of ['favicon.svg', 'favicon.ico']) await cp(path.join(assetsDir, file), path.join(distDir, file));
+
+for (const page of pages) {
+  const dir = path.join(distDir, page.url === '/' ? '' : page.url);
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'index.html'), pageHtml(page));
+}
+
+const notFound = {
+  url: '/404.html',
+  title: 'Page not found',
+  description: `This page does not exist on ${site.name}.`,
+  section: 'product',
+  toc: [],
+  hasH1: false,
+  html: `<p>There is nothing at this address. Try the <a href="/">home page</a>, <a href="/docs/">the docs</a> or <a href="/how-it-works/">how it works</a>.</p>\n`,
+};
+await writeFile(path.join(distDir, '404.html'), pageHtml(notFound).replace(/<link rel="canonical"[^>]*>\n/, '').replace(/(<meta name="description"[^>]*>)/, '$1\n<meta name="robots" content="noindex">'));
+
+const sitemap = real
+  .slice()
+  .sort((a, b) => a.url.localeCompare(b.url))
+  .map((p) => `  <url><loc>${site.url}${p.url}</loc></url>`)
+  .join('\n');
+await writeFile(
+  path.join(distDir, 'sitemap.xml'),
+  `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${sitemap}\n</urlset>\n`,
+);
+await writeFile(path.join(distDir, 'robots.txt'), `User-agent: *\nAllow: /\n\nSitemap: ${site.url}/sitemap.xml\n`);
+
+const note = pages.length - real.length ? ` (+${pages.length - real.length} placeholder)` : '';
+console.log(`build: ${real.length} pages${note}, assets ${assetVersion} -> dist/`);

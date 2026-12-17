@@ -1,0 +1,195 @@
+---
+title: Configuration
+description: Every key of the Detomate service's TOML configuration with its default and limits, the presets and thresholds, and a complete example.
+section: docs
+order: 30
+---
+
+# Configuration
+
+The service reads one TOML file: `detomate-service --config <file>`. `detomate-service --print-default-config` prints every setting with its default. Unknown keys are rejected, so a typo cannot silently weaken a deployment. Values are checked at start-up and the service refuses to start on a bad one.
+
+Anything you leave out takes its default. The sections are `[service]`, `[net]`, `[stage2]`, `[heavy]`, `[engine]`, `[record]` and `[[gates]]`.
+
+## `[service]`
+
+| Key | Default | Meaning and limits |
+|---|---|---|
+| `listen` | `127.0.0.1:8787` | Address and port to listen on. |
+| `prefix` | `/__detomate` | URL prefix of every endpoint. Must start with `/`, have no trailing slash, and use segments of letters, digits, `_` and `-`; at most 64 bytes. |
+| `assets_dir` | `client/dist` | Directory with the built browser client, served under `<prefix>/a/`. |
+| `secret_file` | `detomate.secret` | The deployment secret. Created on first start with mode `0600` and read on later starts, so pass cookies survive a restart. |
+| `pass_ttl_secs` | `3600` | How long a pass cookie (and the note it carries) is valid, in seconds. `1` to `31536000`. |
+| `cookie_secure` | `true` | Add `Secure` to the `detomate_pass` cookie. Set `false` only for plain-HTTP testing. |
+| `admin_token` | not set | Bearer token for `<prefix>/admin/mix`. While unset, that endpoint answers `404`. If set, it must not be empty. |
+| `max_loads` | `100000` | How many in-flight checks the service remembers. When full, the oldest is dropped. Must be above zero. |
+| `hidden_grace_ms` | `1000` | How long an answer may wait for the matching hidden-URL request, which travels on another connection and can arrive second. `0` means do not wait. |
+
+## `[net]`
+
+| Key | Default | Meaning and limits |
+|---|---|---|
+| `mode` | `direct` | `direct`: the service sees the visitor's connection or a trusted proxy's. `cdn`: a CDN adds a signed edge header. See [Deployment](/docs/deployment/). |
+| `trusted_proxies` | `[]` | CIDR ranges of peers whose forwarding headers are believed. The client address is the rightmost `X-Forwarded-For` entry not in this list. From any other peer, forwarding and edge headers are ignored. |
+| `edge_key_file` | not set | File holding the HMAC key that signs the edge header (CDN mode). Surrounding whitespace is trimmed; an empty file is an error. |
+| `edge_max_skew_ms` | `30000` | How far the edge header's timestamp may differ from the service's clock. |
+| `asn_tsv` | not set | An [iptoasn.com](https://iptoasn.com/) style TSV. Without it no ASN information is available. |
+| `geo_dir` | not set | Directory of country data: DB-IP Lite `*.csv` files (preferred) and RIR `delegated-*` files (fallback). Without it no country is known. The country in the iptoasn table is the ASN's, not the address's, and is not used. |
+| `asn_types` | not set | A PeeringDB `net` JSON dump, giving the network type per ASN. |
+| `hosting_dir` | not set | Directory of `*.txt` files, one CIDR per line, listing cloud and datacentre ranges. |
+| `vpn_dir` | not set | The same for VPN and relay ranges. |
+| `header_allowlist` | `[]` | Request header names copied into the signals (and so into record lines), matched case-insensitively. Each must be a valid header name; values are cut at 256 bytes. |
+
+### Network data layers
+
+All four data sources are optional and independent. When more than one is present, the first match wins in this order: the address is in a `hosting_dir` range (class `hosting`), then in a `vpn_dir` range (`vpn`), then the PeeringDB type of its ASN, then a keyword match on the ASN's description. The ASN number always comes from `asn_tsv`, and the country only from `geo_dir`. The files are not part of the service: you download them yourself, and `demo/data/fetch.sh` in the repository shows how. DB-IP Lite is licensed CC BY 4.0, so credit "IP Geolocation by DB-IP" wherever you ship it.
+
+## `[stage2]`
+
+The small proof-of-work puzzle of the probe stage. The difficulty (in bits, each bit doubling the work) is chosen from the visitor's automation score within this range.
+
+| Key | Default | Limits |
+|---|---|---|
+| `min_bits` | `12` | At most `max_bits`. |
+| `max_bits` | `20` | At most `28`. |
+| `count` | `8` | Solutions required, `1` to `32`. |
+
+## `[heavy]`
+
+The stage-3 puzzle and the upload test. When `enabled = false`, a visitor who would have gone to the heavy stage goes to the cheapest gate instead.
+
+| Key | Default | Meaning and limits |
+|---|---|---|
+| `enabled` | `true` | Turn the heavy stage on or off. |
+| `target_ms` | `3000` | How long the puzzle should take a client that hashes at its measured rate. Above zero. |
+| `mem_log2` | `16` | The puzzle uses `2^mem_log2` blocks of 32 bytes (2 MiB at the default). `10` to `20`. |
+| `count` | `4` | Solutions required, `1` to `8`. |
+| `min_bits` | `1` | At most `max_bits`. |
+| `max_bits` | `10` | At most `12`. |
+| `floor_hps_desktop` | `1000000` | Lowest SHA-256 rate (compressions per second) a desktop browser is sized for. The puzzle is sized from the larger of the measured probe rate and this floor, because the short probe solve under-reads real phones by a large factor. `0` disables the floor. Not negative. |
+| `floor_hps_mobile` | `600000` | The same for phones and tablets. |
+| `proxy_bits_per_nat` | `3.0` | Extra puzzle bits per nat of proxy log-odds, so a client that looks proxied pays more. Only positive log-odds count. `0` switches it off. |
+| `proxy_max_extra_bits` | `4` | Most bits the proxy scaling may add. At most `12`. The total still stops at `max_bits`. |
+| `upload_bytes` | `524288` | Most bytes the upload test may send in total. `0` disables the test; otherwise `4096` to `4194304`. |
+| `upload_budget_ms` | `1500` | Time budget of the upload test, handed to the client, which stops sending chunks once it is spent. `100` to `10000`. |
+
+The probe margin and the thresholds, which decide who reaches this stage, are under `[engine]`.
+
+## `[engine]`
+
+The scoring engine's settings: which modules count, how, and where the thresholds sit.
+
+| Key | Default | Meaning and limits |
+|---|---|---|
+| `threshold` | `{ preset = "balanced" }` | The single dial. Either a preset or explicit numbers; see below. |
+| `probe_margin` | `0.07` | How far above `low` a client may score once it has paid the probe and still be let in. Finite, not negative, and `low + probe_margin` must stay below `high`. |
+| `block` | not set | An optional score above which a visitor is blocked outright, but only on strong evidence of its own. Between `high` and `1`. See the note below. |
+| `min_stage_to_skip_to_gate` | `"probe"` | Earliest stage from which a visitor may skip to a cheap gate: `"passive"`, `"probe"` or `"heavy"`. The default keeps passive signals alone from sending anybody to a gate. |
+| `proxy.k` | `0.5` | Weight of proxy evidence in the automation score. Finite, not negative. |
+| `proxy.b0` | `0.5` | Offset in the proxy gate. Finite. |
+| `caps` | all `false` | What the deployment provides (`script`, `udp`, `edge`, `direct`). Used only by the start-up report. Per request, what the request actually carries decides which modules run. |
+| `modules.<name>` | see below | Per-module settings. |
+
+### Presets and thresholds
+
+The automation score runs from 0 to 1. Two thresholds, `low` and `high`, divide visitors:
+
+| Preset | `low` | `high` | Pass line after the probe (`low + 0.07`) |
+|---|---|---|---|
+| `relaxed` | 0.45 | 0.90 | 0.52 |
+| `balanced` (default) | 0.40 | 0.80 | 0.47 |
+| `strict` | 0.35 | 0.70 | 0.42 |
+
+A visitor whose score is below `low` passes at the passive stage. From the probe stage on, the line is `low + probe_margin`. A visitor at or above the line goes to the next stage, or, at `high` or above, to a cheap gate if one is reachable. After the heavy stage the visitor either passes or goes to a gate.
+
+Set the preset with `threshold = { preset = "strict" }` under `[engine]`, or explicit numbers with `threshold = { explicit = { low = 0.4, high = 0.8 } }`. Explicit numbers must satisfy `0 < low < 0.5` and `low < high < 1`. The upper bound on `low` is what makes an unknown visitor (score 0.5) leave the passive stage. Presets move only the thresholds, never the module settings.
+
+### Modules
+
+Each built-in module can be set under `[engine.modules.<name>]`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mode` | `record` | `off`: not run. `record`: runs and is listed, but carries no weight. `on`: counts toward the scores. |
+| `w` | the module's own weight | Weight override. Finite, not negative. |
+| `cap` | the module's own cap | Cap on one item's contribution, in nats. Finite, not negative, and never above 1.5. |
+
+A module with no entry runs in `record` mode: new signals ship record-only until they are measured on real traffic. The names, default weights and caps are on the [Modules](/docs/modules/) page. A name that is not a built-in module is reported at start-up and ignored.
+
+About `block`: it acts only when a module that is `on` and declares strong silence gets no answer. None of the built-in modules declares strong silence, so with the built-in set `block` has no effect today.
+
+## `[record]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `dir` | not set | If set, every evaluated visit is appended as one JSON line to `<dir>/record-YYYYMMDD.jsonl` (the day is in UTC; files are created with mode `0600`). The client address is dropped before writing. See [what is stored](/data/) for every field. |
+
+Record mode exists to collect calibration data. The service logs a warning at start-up whenever it is on. Do not turn it on for visitors who have not been told.
+
+When a line is written, it also carries a `label` if the request had an `X-Detomate-Label` header of at most 64 bytes. The service reads that header only in record mode and does not otherwise check what it contains, so a proxy in front of it must set it deliberately and strip any value a client sends. The header is not used for anything else.
+
+## `[[gates]]`
+
+A gate is what a visitor who is not clean enough reaches. Gates are tried in order of cost, then in the order written. With no `[[gates]]` the service refuses such visitors.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `kind` | required | `allow`: lets everyone who reaches it in. For record mode and demos. `redirect`: sends the visitor to `url` with a signed `detomate_token` appended. |
+| `url` | required for `redirect` | An `http://` or `https://` URL. |
+| `cost` | `free` | `free`, `low`, `medium` or `high`. Gates costing `medium` or more are reached only at the heavy stage; cheaper ones from `min_stage_to_skip_to_gate`. Visitors who cannot run script (no puzzle is possible) can reach every gate. |
+| `non_visual` | `true` for `allow`, `false` for `redirect` | Whether the gate has a route that needs no vision. The service warns at start-up when a gate has none. |
+
+Other gates, such as SMS, email or CAPTCHA, are not built into the service. They are `Gate` implementations that an embedding program hands to the service library. The return trip from an external gate (the visitor coming back "having passed") is not built either: a redirect gate's token is handed over and that is all.
+
+## A complete example
+
+This is the configuration this site uses: record mode on every visitor, nothing ever blocked.
+
+```toml
+[service]
+listen = "0.0.0.0:8787"
+assets_dir = "/app/client/dist"
+secret_file = "/data/secret"
+cookie_secure = true
+
+[net]
+trusted_proxies = ["172.16.0.0/12", "192.168.1.10/32"]
+asn_tsv = "/app/net/ip2asn-combined.tsv"
+geo_dir = "/app/net/geo"
+asn_types = "/app/net/peeringdb-net.json"
+hosting_dir = "/app/net/hosting"
+vpn_dir = "/app/net/vpn"
+
+[record]
+dir = "/data/record"
+
+# [stage2], [heavy] and the rest of [engine] keep their defaults.
+
+[engine.modules.asn_geo_rdns]
+mode = "record"
+[engine.modules.tls_ua_coherence]
+mode = "record"
+[engine.modules.resource_fetch_coherence]
+mode = "record"
+[engine.modules.hash_rate_vs_device]
+mode = "record"
+[engine.modules.clock_tz_consistency]
+mode = "record"
+[engine.modules.hidden_url_timing]
+mode = "record"
+[engine.modules.heavy_rate_vs_probe]
+mode = "record"
+[engine.modules.heavy_rate_vs_device]
+mode = "record"
+[engine.modules.latency_probe]
+mode = "record"
+[engine.modules.upload_vs_network]
+mode = "record"
+[engine.modules.hardware_probes]
+mode = "record"
+
+[[gates]]
+kind = "allow"
+```
+
+To act on the modules instead of only recording them, change some `mode` values to `"on"`, choose a threshold, and replace the `allow` gate with a real one. Start with `strict` thresholds and few modules turned on, watch the [stage mix](/docs/quickstart/), and read the [field notes](/field-notes/) for why the defaults are what they are. All weights are first guesses.

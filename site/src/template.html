@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{page_title}}</title>
+<meta name="description" content="{{description}}">
+<link rel="canonical" href="{{canonical}}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="{{name}}">
+<meta property="og:title" content="{{page_title}}">
+<meta property="og:description" content="{{description}}">
+<meta property="og:url" content="{{canonical}}">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<link rel="stylesheet" href="/assets/style.css?v={{asset_version}}">
+<script src="/assets/measure.js?v={{asset_version}}" defer></script>
+</head>
+<body class="{{body_class}}">
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+<div class="wrap bar">
+<a class="brand" href="/" aria-label="{{name}} home">{{logo}}</a>
+<nav class="primary" aria-label="Main">
+{{nav}}
+</nav>
+</div>
+</header>
+<div class="wrap layout">
+{{sidebar}}
+<main id="main" class="content">
+<article>
+{{content}}
+</article>
+</main>
+{{toc}}
+</div>
+<footer class="site-footer">
+<div class="wrap">
+<p class="measure-notice">This site measures its visitors to tune {{name}}. <a href="/data/">What we collect</a> · <a href="/privacy/#opt-out">Don't measure me</a></p>
+<p class="small">{{name}} {{version}} · early, collecting data, thresholds not final · <a href="/privacy/">Privacy</a> · <a href="/data/">Data</a> · <a href="/roadmap/">Roadmap</a></p>
+</div>
+</footer>
+</body>
+</html>

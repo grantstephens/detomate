@@ -26,16 +26,21 @@ pub fn encode<T: Serialize>(msg: &T) -> Result<Vec<u8>, CodecError> {
 /// (missing fields take their defaults).
 pub fn decode<T: DeserializeOwned>(bytes: &[u8], max_len: usize) -> Result<T, CodecError> {
     if bytes.len() > max_len {
-        return Err(CodecError::TooLarge { len: bytes.len(), max: max_len });
+        return Err(CodecError::TooLarge {
+            len: bytes.len(),
+            max: max_len,
+        });
     }
     #[derive(serde::Deserialize)]
     struct Head {
         v: u8,
     }
-    let head: Head =
-        rmp_serde::from_slice(bytes).map_err(|e| CodecError::Decode(e.to_string()))?;
+    let head: Head = rmp_serde::from_slice(bytes).map_err(|e| CodecError::Decode(e.to_string()))?;
     if head.v > PROTO_VERSION {
-        return Err(CodecError::Version { got: head.v, max: PROTO_VERSION });
+        return Err(CodecError::Version {
+            got: head.v,
+            max: PROTO_VERSION,
+        });
     }
     rmp_serde::from_slice(bytes).map_err(|e| CodecError::Decode(e.to_string()))
 }
@@ -60,7 +65,10 @@ mod tests {
         let b = encode(&o).unwrap();
         assert_eq!(
             decode::<ModuleOutput>(&b, 1024),
-            Err(CodecError::Version { got: PROTO_VERSION + 1, max: PROTO_VERSION })
+            Err(CodecError::Version {
+                got: PROTO_VERSION + 1,
+                max: PROTO_VERSION
+            })
         );
     }
 
@@ -83,6 +91,9 @@ mod tests {
 
     #[test]
     fn garbage_is_an_error_not_a_panic() {
-        assert!(matches!(decode::<ModuleOutput>(&[0xc1, 0xff], 1024), Err(CodecError::Decode(_))));
+        assert!(matches!(
+            decode::<ModuleOutput>(&[0xc1, 0xff], 1024),
+            Err(CodecError::Decode(_))
+        ));
     }
 }
