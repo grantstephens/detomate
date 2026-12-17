@@ -69,7 +69,7 @@ fn on_mode_moves_a_scraper_up_and_no_module_output_is_rejected() {
 }
 
 #[test]
-fn the_measurement_modules_never_move_a_score() {
+fn the_measurement_modules_move_nothing_for_classes_they_do_not_speak_for() {
     use detomate_proto::Value;
     let with = Engine::new(config(Mode::On), detomate_modules::all()).unwrap();
     let mut base = detomate_modules::all();
@@ -121,4 +121,70 @@ fn the_measurement_modules_never_move_a_score() {
         }
     }
     assert_eq!(with.rejected(), 0);
+}
+
+/// On a residential address a line-like round trip and upload rate give small human evidence on the
+/// proxy feed: it lowers the proxy score and, by the scoring contract (human-like proxy evidence never
+/// lowers the automation score), moves neither the bot score nor `auto`.
+#[test]
+fn line_like_measurements_lower_only_the_proxy_score() {
+    use detomate_proto::Value;
+    let with = Engine::new(config(Mode::On), detomate_modules::all()).unwrap();
+    let mut base = detomate_modules::all();
+    base.retain(|m| m.decl().n != "latency_probe" && m.decl().n != "upload_vs_network");
+    let mut cfg = config(Mode::On);
+    cfg.modules.remove("latency_probe");
+    cfg.modules.remove("upload_vs_network");
+    let without = Engine::new(cfg, base).unwrap();
+
+    let arr = |xs: &[f64]| Value::Array(xs.iter().map(|x| Value::from(*x)).collect());
+    let map = |pairs: Vec<(&str, Value)>| {
+        Value::Map(
+            pairs
+                .into_iter()
+                .map(|(k, v)| (Value::from(k), v))
+                .collect(),
+        )
+    };
+    let cli = BTreeMap::from([
+        (
+            "latency_probe".to_owned(),
+            map(vec![
+                ("rtts", arr(&[40.0])),
+                ("srv_rtts", arr(&[34.0, 35.0, 36.0, 40.0])),
+            ]),
+        ),
+        (
+            "upload_vs_network".to_owned(),
+            map(vec![
+                ("bytes", Value::from(524_288)),
+                ("ms", Value::from(160)),
+            ]),
+        ),
+    ]);
+    let mut sig = Signals {
+        asn_class: Some(AsnClass::Residential),
+        ..Signals::default()
+    };
+    sig.caps.script = true; // both modules need the client script
+    for stage in [Stage::Probe, Stage::Heavy] {
+        let a = with.evaluate(stage, 0, &sig, &cli);
+        let b = without.evaluate(stage, 0, &sig, &BTreeMap::new());
+        assert_eq!(
+            (a.scores.bot, a.scores.auto),
+            (b.scores.bot, b.scores.auto),
+            "{stage:?}"
+        );
+        assert!(
+            a.scores.proxy < b.scores.proxy,
+            "{stage:?}: {} vs {}",
+            a.scores.proxy,
+            b.scores.proxy
+        );
+    }
+    // At the probe stage only the latency module is due: 0.3 * 0.4 = 0.12 nats toward human.
+    let a = with.evaluate(Stage::Probe, 0, &sig, &cli);
+    let b = without.evaluate(Stage::Probe, 0, &sig, &BTreeMap::new());
+    let shift = |p: f32| (f64::from(p) / (1.0 - f64::from(p))).ln();
+    assert!((shift(b.scores.proxy) - shift(a.scores.proxy) - 0.12).abs() < 1e-4);
 }
