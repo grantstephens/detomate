@@ -107,6 +107,10 @@ Read it as: a Linux desktop Chrome, on a residential network in the UK, whose th
 
 Ordinary operations outside Detomate are a separate matter. Cloudflare, which sits in front of this site, necessarily handles your IP address to deliver pages, and the site owner's web server and proxy may keep ordinary operational logs. These are described in the [privacy notice](/privacy/); they are not part of the record lines.
 
+## Visitor statistics are separate
+
+Everything above describes the measurement lines. This site also counts visits with Umami, which the owner runs on their own server (`a7s.hub13.xyz`), and that is a different record with different contents: it **does** store the page address and title, the referrer, screen size, browser language, browser, operating system, device type and an approximate location, for each page view. It sets no cookies and does not store your IP address as a field (the address is used for location and to derive an anonymous session identifier with a monthly-changing salt). It is not loaded for anyone who opted out or whose browser sends Global Privacy Control or Do Not Track. Details are in the [privacy notice](/privacy/#visitor-statistics-umami).
+
 ## How long it is kept
 
 Lines are kept until they are deleted. There is no automatic expiry. They are kept so that the parameters of the system can be re-tuned against old data when the rules change. The owner may compress old files, and deletes all of them if the project stops or on a valid request.

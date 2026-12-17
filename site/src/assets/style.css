@@ -422,6 +422,40 @@ svg {
   filter: brightness(1.08);
 }
 
+/* the one-press guided tour on /calibrate/ */
+.content button.tour-start {
+  display: block;
+  margin: 0.75rem 0;
+  padding: 0.85rem 1.25rem;
+  font-size: 1.05em;
+  font-weight: 600;
+}
+
+/* shown on every page while a tour is running; keeps the way out in reach */
+.tour-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 50;
+  padding: 0.6rem 1rem;
+  background: var(--bg-soft);
+  color: var(--text);
+  border-top: 2px solid var(--accent);
+  text-align: center;
+}
+
+.tour-bar button {
+  font: inherit;
+  margin-left: 0.5rem;
+  padding: 0.3rem 0.8rem;
+  color: var(--accent-text);
+  background: var(--accent);
+  border: 2px solid var(--accent);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
 [data-status] {
   display: block;
   margin-top: 0.4rem;
@@ -430,6 +464,7 @@ svg {
 }
 
 /* Buttons only do something with JavaScript; without it they stay out of the way. */
+html:not(.js) button[data-tour],
 html:not(.js) button[data-dlabel],
 html:not(.js) button[data-optout],
 html:not(.js) [data-status] {
@@ -502,6 +537,7 @@ html.js .no-js-note {
   .copy,
   .skip,
   button,
+  .tour-bar,
   [data-status] {
     display: none !important;
   }

@@ -9,13 +9,25 @@ order: 4
 
 {{name}} sets its thresholds and weights from measurements. Most of the data so far comes from bots we ran ourselves and a handful of human sessions. What we most need is real visits from real people on a range of devices and networks.
 
+## The quickest way to help
+
+One press, and it does the rest. The tour labels this browser as a person (the device type is detected and shown on the button), then moves this tab through six pages of the site by itself, about thirty seconds in all, and brings you back here. On the first page it waits for the background measurement to finish, because leaving early would cut it short. A bar at the bottom of every page during the tour has a "Stop the tour" button.
+
+<p>
+<button type="button" class="tour-start" data-tour="start">Start the tour</button>
+<span data-status role="status"></span>
+</p>
+
+Opening this page on its own does not label you, on purpose: a label means "a person pressed this", so a crawler that follows the link is not recorded as one. The label lasts 24 hours and you can clear it below.
+
 ## What happens when you visit
 
 This site runs Detomate in record mode. It never blocks, delays or changes what you see.
 
 - Each page view is passively logged by the server, including from crawlers and visitors without JavaScript.
 - If you have JavaScript on, a script loads in the background after the page has finished loading, once per browser per 12 hours (a check that is cut short, for example because you click to another page quickly, is retried, at most three times an hour). It runs the checks described in [how it works](/how-it-works/): round-trip pings, a few hardware probes, a small puzzle, a heavy puzzle and an upload test of up to 512 KiB. You see nothing, and its outcome is ignored.
-- Nothing is measured if you have opted out, or if your browser sends Global Privacy Control or Do Not Track.
+- The site also keeps ordinary visitor statistics (which pages are viewed, the referrer, browser, device type, country) in an [Umami](https://umami.is) server the owner runs on a `hub13.xyz` address. It uses no cookies. See the [privacy notice](/privacy/#visitor-statistics-umami).
+- Nothing is measured, and no statistics are collected, if you have opted out, or if your browser sends Global Privacy Control or Do Not Track.
 
 [What is stored](/data/) lists every field, and the [privacy notice](/privacy/) explains purposes and your rights. Your IP address is used for network lookups and is never written to disk.
 

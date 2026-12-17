@@ -17,7 +17,7 @@ The person who runs this site is the controller of the measurement data. Contact
 
 One purpose: calibrating a bot-detection system. To set its thresholds, the system needs to see what real people's browsers look like next to automated ones. This site is where that is measured.
 
-It is not used for advertising, analytics about you, profiling, or tracking you from one visit to the next. It does not block, slow down or change anything you see. There are no third-party scripts, fonts, analytics or trackers on this site.
+It is not used for advertising, profiling, or tracking you from one visit to the next. It does not block, slow down or change anything you see. There are no third-party scripts, fonts or trackers on this site. The one other script it loads comes from the owner's own visitor-statistics server (see [Visitor statistics](#visitor-statistics-umami)).
 
 ## What is collected, briefly
 
@@ -50,6 +50,12 @@ Opting out costs you nothing and changes nothing on the site. You can also opt o
 
 Opting out does not remove lines already stored. For that, see "Your rights" below.
 
+## Visitor statistics (Umami)
+
+Separately from the measurement lines above, the site counts ordinary visits with [Umami](https://umami.is), software the owner runs on their own server at `a7s.hub13.xyz`. It is not a third-party service: nothing is sent to a company that analyses you. Per page view it records the page address and title, the referrer, your screen size, your browser language, and your browser, operating system, device type and approximate location (country level or so, worked out from your IP address). It sets no cookies. Your IP address is used to work out location and, together with your user agent and a salt that changes monthly, to derive an anonymous session identifier; Umami's documentation says the address itself is not stored as a field. By default the tracker sends page views only, and this site does not turn on its error or performance reporting.
+
+It follows the same opt-out as everything else on this site: it is not loaded if you opted out, if your browser sends Global Privacy Control, or if it sends Do Not Track, and pressing "Don't measure me" also sets Umami's own off switch in your browser so it stops at once. A page view already counted on the page where you press the button cannot be recalled. The owner can delete the statistics on request, as with the measurement lines.
+
 ## Cookies
 
 This site sets at most two cookies, both only when you ask for them, and nothing else:
@@ -59,12 +65,12 @@ This site sets at most two cookies, both only when you ask for them, and nothing
 | `detomate_optout` | You press "Don't measure me". | `1` | One year |
 | `dlabel` | You press one of the "I'm a person on a …" buttons on [Help tune Detomate](/calibrate/). | `human-desktop`, `human-phone` or `human-tablet` | One day, or until you press "Clear my label" |
 
-Both are plain text, limited to this site and sent over HTTPS only. The first is the only way to remember your opt-out. The second tells the measurement service that a person on that kind of device made the visit, so that your lines carry that label. There are no tracking or advertising cookies, and the site does not use `localStorage` to identify you. The background check keeps two small values in your browser's `localStorage`: `detomate-measured`, the time a check last finished, so that a finished check runs at most once every 12 hours; and `detomate-tries`, how many times a check started in the current hour, so that a check cut short (for example because you moved on to another page) is retried at most three times an hour. Neither identifies you, neither is sent anywhere, and clearing your site data removes them.
+Both are plain text, limited to this site and sent over HTTPS only. The first is the only way to remember your opt-out. The second tells the measurement service that a person on that kind of device made the visit, so that your lines carry that label. There are no tracking or advertising cookies, and the site does not use `localStorage` to identify you. Umami uses no cookies. When you press "Don't measure me", the site also sets one `localStorage` value, `umami.disabled`, which is Umami's own off switch (it is removed if you remove the opt-out). The guided tour on [Help tune Detomate](/calibrate/) keeps its progress in `sessionStorage` (`detomate-tour`), for that one tab only; it is removed when the tour ends or the tab closes. The background check keeps two small values in your browser's `localStorage`: `detomate-measured`, the time a check last finished, so that a finished check runs at most once every 12 hours; and `detomate-tries`, how many times a check started in the current hour, so that a check cut short (for example because you moved on to another page) is retried at most three times an hour. Neither identifies you, neither is sent anywhere, and clearing your site data removes them.
 
 ## Who else is involved
 
 - **Cloudflare** sits in front of this site and delivers pages. It necessarily sees your IP address and requests, under its own terms.
-- **The hosting** is the owner's own server. There is no other processor, and no data is sent to advertisers, analytics companies or other third parties.
+- **The hosting** is the owner's own server, which also runs the Umami statistics server. There is no other processor, and no data is sent to advertisers, analytics companies or other third parties.
 - The owner's web server and proxy may also write ordinary operational logs, which can contain IP addresses. These are not used for the measurement and are not joined to the stored lines.
 
 ## How long it is kept
