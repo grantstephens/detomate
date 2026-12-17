@@ -23,11 +23,24 @@ The site runs as one Portainer stack of two images that CI publishes to ghcr.io 
      ```
      location ~ ^/__detomate/api/up/ {
          proxy_request_buffering off;
+         proxy_buffering off;
          proxy_http_version 1.1;
+         proxy_set_header Connection "";
+         proxy_set_header Host $host;
+         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+         proxy_set_header X-Forwarded-Proto $scheme;
          proxy_pass $forward_scheme://$server:$port;
      }
      ```
-     Cloudflare itself streams small request bodies without noticeably distorting the timing; if the recorded upload rates look suspiciously uniform, look here first.
+     A regex location written in the Advanced tab does not inherit the headers NPM puts on its normal `location /`, so the snippet sets them itself. **Check it works** (do not assume): from a machine on the LAN run
+     ```
+     node demo/harness/lan/upload-path.mjs http://<SITE_BIND>:<SITE_PORT> test-upload-site                       # control: straight to the site
+     node demo/harness/lan/upload-path.mjs https://detomate.hub13.xyz test-upload-npm --npm-ip <NPM LAN address>  # through NPM, not Cloudflare
+     node demo/harness/lan/upload-path.mjs https://detomate.hub13.xyz test-upload-cf                              # through Cloudflare too
+     ```
+     then read the three new heavy lines in the record volume. `upload_vs_network.ms` is the time the service saw the body take: about 1200 for a path that streams, **0 or 1 for one that buffers**. Until all three read about 1200, every upload reading on this site is meaningless. (Each run adds a test visit, labelled `test-upload-*`, to the data.)
+
+     Whether Cloudflare itself passes a request body through as it arrives is not established: on this deployment NPM was found buffering, which hides anything upstream of it. The third command is the test; if only that one reads near 0, Cloudflare is the buffer and the server-side upload timing cannot be used behind it (the client-side figure still can, as an unverified claim).
 
 ## Checks after a deploy
 
