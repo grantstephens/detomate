@@ -58,7 +58,7 @@ jobs:
       - run: command -v wasm-pack || cargo install wasm-pack --locked
       - run: ./client/install-binaryen.sh "$HOME/binaryen" && echo "$HOME/binaryen/bin" >> "$GITHUB_PATH"
       - run: ./client/build.sh
-      - run: node --test client/test/
+      - run: node --test "client/test/*.test.mjs"
 
   site:
     runs-on: ubuntu-latest
