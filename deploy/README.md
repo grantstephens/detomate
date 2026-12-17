@@ -40,7 +40,7 @@ The site runs as one Portainer stack of two images that CI publishes to ghcr.io 
      ```
      then read the three new heavy lines in the record volume. `upload_vs_network.ms` is the time the service saw the body take: about 1200 for a path that streams, **0 or 1 for one that buffers**. Until all three read about 1200, every upload reading on this site is meaningless. (Each run adds a test visit, labelled `test-upload-*`, to the data.)
 
-     Whether Cloudflare itself passes a request body through as it arrives is not established: on this deployment NPM was found buffering, which hides anything upstream of it. The third command is the test; if only that one reads near 0, Cloudflare is the buffer and the server-side upload timing cannot be used behind it (the client-side figure still can, as an unverified claim).
+     Measured here (2026-12-17) with the Advanced block in place: site 1194 ms, NPM 1192 ms, **Cloudflare 19 ms** for a body that took 1243 ms to send. So NPM can be made to stream, but **Cloudflare buffers request bodies and cannot be told not to**: behind it the service's own upload timing (`upload_vs_network.ms`) is not the visitor's upload speed and must not be used for judging. Only the client-side figure (`cli_ms`, unverified) reflects the visitor's line. A deployment that needs the server-side figure has to keep the upload path off Cloudflare's proxy (a DNS-only hostname straight to the origin).
 
 ## Checks after a deploy
 
