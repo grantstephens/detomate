@@ -372,6 +372,19 @@ test('configFromScript: defaults come from the script URL, attributes override',
   assert.equal(a.field, 'tok');
 
   assert.equal(configFromScript(el({ mode: 'interstitial' }), url, 'widget', doc).mode, 'widget');
+
+  assert.equal(d.credentials, 'omit');
+  assert.equal(configFromScript(el({ credentials: 'same-origin' }), url, undefined, doc).credentials, 'same-origin');
+  assert.equal(configFromScript(el({ credentials: 'include' }), url, undefined, doc).credentials, 'omit', 'only same-origin can be asked for');
+});
+
+test('widget with data-credentials=same-origin sends cookies on start and answer, never on the hidden fetch', async () => {
+  const { env, server, script } = widget({}, {});
+  assert.equal(await run({ ...widgetCfg(script), credentials: 'same-origin' }, env), 'pass');
+  const by = (suffix) => server.log.find((e) => e.path.endsWith(suffix));
+  assert.equal(by('/api/start').init.credentials, 'same-origin');
+  assert.equal(by('/api/answer').init.credentials, 'same-origin');
+  assert.equal(server.log.find((e) => e.path.includes('/h/')).init.credentials, 'omit');
 });
 
 const s0Of = (t) => JSON.parse(b64uDecode(t.server.answers()[0].body.s0).toString());

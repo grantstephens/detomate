@@ -8,7 +8,7 @@ hidden: true
 slide: true
 ---
 
-<p class="slide-count" data-slide-ms="11000">Slide 5 of 6</p>
+<p class="slide-count" data-slide-ms="7000">Slide 5 of 6</p>
 
 # What is written down
 
