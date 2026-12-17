@@ -1,5 +1,8 @@
 # syntax=docker/dockerfile:1
 
+# Cache mounts have one id per stage: BuildKit runs the client and service stages in parallel,
+# and two stages sharing one cargo registry or target cache corrupt it ("failed to unpack package").
+
 # Stage 1: the browser client (client/dist), built with wasm-pack and binaryen via client/build.sh.
 FROM rust:1-bookworm AS client
 # binaryen is pinned (not apt): Debian's v111 breaks the wasm-bindgen externref table, see
@@ -8,14 +11,14 @@ COPY client/install-binaryen.sh /usr/local/bin/install-binaryen.sh
 RUN install-binaryen.sh /opt/binaryen
 ENV PATH=/opt/binaryen/bin:$PATH
 RUN rustup target add wasm32-unknown-unknown
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,id=client-registry,target=/usr/local/cargo/registry \
     cargo install wasm-pack --locked
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY client ./client
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
+RUN --mount=type=cache,id=client-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=client-target,target=/src/target \
     ./client/build.sh
 
 # Stage 2: the service binary.
@@ -23,8 +26,8 @@ FROM rust:1-bookworm AS service
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
+RUN --mount=type=cache,id=service-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=service-target,target=/src/target \
     cargo build --release --locked -p detomate-service \
     && cp target/release/detomate-service /detomate-service
 
