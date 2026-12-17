@@ -21,7 +21,7 @@ It is not used for advertising, analytics about you, profiling, or tracking you 
 
 ## What is collected, briefly
 
-For each page view, and for a short background check that runs once per browser per 12 hours, one line is stored: your browser's user agent, the network and country of your address, some timings and hardware facts your browser reports (such as your processor type, graphics renderer and time zone), and the scores the system gave. **Your IP address is not stored.** Nor is the page you looked at, anything you typed, or any identifier. The full list is on [What is stored](/data/).
+For each page view, and for a short background check that runs once per browser per 12 hours, one line is stored (pages your browser or Cloudflare fetches in advance in case you click them are not page views and are not counted): your browser's user agent, the network and country of your address, some timings and hardware facts your browser reports (such as your processor type, graphics renderer and time zone), and the scores the system gave. **Your IP address is not stored.** Nor is the page you looked at, anything you typed, or any identifier. The full list is on [What is stored](/data/).
 
 ## Why this is allowed: legitimate interests
 
@@ -59,7 +59,7 @@ This site sets at most two cookies, both only when you ask for them, and nothing
 | `detomate_optout` | You press "Don't measure me". | `1` | One year |
 | `dlabel` | You press one of the "I'm a person on a …" buttons on [Help tune Detomate](/calibrate/). | `human-desktop`, `human-phone` or `human-tablet` | One day, or until you press "Clear my label" |
 
-Both are plain text, limited to this site and sent over HTTPS only. The first is the only way to remember your opt-out. The second tells the measurement service that a person on that kind of device made the visit, so that your lines carry that label. There are no tracking or advertising cookies, and the site does not use `localStorage` to identify you. The background check stores one timestamp in your browser's `localStorage` (`detomate-measured`), so it runs at most once every 12 hours. It identifies nothing, and clearing your site data removes it.
+Both are plain text, limited to this site and sent over HTTPS only. The first is the only way to remember your opt-out. The second tells the measurement service that a person on that kind of device made the visit, so that your lines carry that label. There are no tracking or advertising cookies, and the site does not use `localStorage` to identify you. The background check keeps two small values in your browser's `localStorage`: `detomate-measured`, the time a check last finished, so that a finished check runs at most once every 12 hours; and `detomate-tries`, how many times a check started in the current hour, so that a check cut short (for example because you moved on to another page) is retried at most three times an hour. Neither identifies you, neither is sent anywhere, and clearing your site data removes them.
 
 ## Who else is involved
 

@@ -14,7 +14,7 @@ order: 4
 This site runs Detomate in record mode. It never blocks, delays or changes what you see.
 
 - Each page view is passively logged by the server, including from crawlers and visitors without JavaScript.
-- If you have JavaScript on, a script loads in the background after the page has finished loading, at most once per browser per 12 hours. It runs the checks described in [how it works](/how-it-works/): round-trip pings, a few hardware probes, a small puzzle, a heavy puzzle and an upload test of up to 512 KiB. You see nothing, and its outcome is ignored.
+- If you have JavaScript on, a script loads in the background after the page has finished loading, once per browser per 12 hours (a check that is cut short, for example because you click to another page quickly, is retried, at most three times an hour). It runs the checks described in [how it works](/how-it-works/): round-trip pings, a few hardware probes, a small puzzle, a heavy puzzle and an upload test of up to 512 KiB. You see nothing, and its outcome is ignored.
 - Nothing is measured if you have opted out, or if your browser sends Global Privacy Control or Do Not Track.
 
 [What is stored](/data/) lists every field, and the [privacy notice](/privacy/) explains purposes and your rights. Your IP address is used for network lookups and is never written to disk.
