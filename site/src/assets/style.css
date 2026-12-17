@@ -422,8 +422,8 @@ svg {
   filter: brightness(1.08);
 }
 
-/* the one-press guided tour on /calibrate/ */
-.content button.tour-start {
+/* the one-press calibration run on /calibrate/ */
+.content button.calibrate-start {
   display: block;
   margin: 0.75rem 0;
   padding: 0.85rem 1.25rem;
@@ -431,8 +431,8 @@ svg {
   font-weight: 600;
 }
 
-/* shown on every page while a tour is running; keeps the way out in reach */
-.tour-bar {
+/* shown on every page while calibration is running; keeps the way out in reach */
+.calibrate-bar {
   position: fixed;
   left: 0;
   right: 0;
@@ -445,7 +445,7 @@ svg {
   text-align: center;
 }
 
-.tour-bar button {
+.calibrate-bar button {
   font: inherit;
   margin-left: 0.5rem;
   padding: 0.3rem 0.8rem;
@@ -464,7 +464,7 @@ svg {
 }
 
 /* Buttons only do something with JavaScript; without it they stay out of the way. */
-html:not(.js) button[data-tour],
+html:not(.js) button[data-calibrate],
 html:not(.js) button[data-dlabel],
 html:not(.js) button[data-optout],
 html:not(.js) [data-status] {
@@ -537,7 +537,7 @@ html.js .no-js-note {
   .copy,
   .skip,
   button,
-  .tour-bar,
+  .calibrate-bar,
   [data-status] {
     display: none !important;
   }

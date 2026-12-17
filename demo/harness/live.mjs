@@ -8,12 +8,12 @@
 //                Cloudflare's own Early Hints / edge fetches look like "hosting, no UA" visits but are
 //                not visitors. Excluded from every other count. A UA-less client from any other
 //                network is NOT infra: that is exactly the kind of visitor this site collects.
-//   human        carries a human-* label (a /calibrate/ button, or a real tap/click/key seen during the tour).
-//   tour         carries a tour-* label: followed the /tour/ link, presumed human but NOT verified (no
+//   human        carries a human-* label (a /calibrate/ button, or a real tap/click/key seen during calibration).
+//   calibrate    carries a calibrate-* label: followed the /calibrate/start/ link, presumed human but NOT verified (no
 //                gesture seen). Kept apart so it is never counted as a confirmed person.
 //   bot-ish      no UA, a UA naming a tool (curl, python, go-http, wget, scrapy, headless, ...),
 //                a bare "(compatible)" UA, or any other UA from a hosting/VPN network (labelled lines
-//                are never bot-ish: human and tour come first).
+//                are never bot-ish: human and calibrate come first).
 //   browser      everything else: a browser-looking UA from a residential/mobile/unknown network.
 // --drop-ua removes lines whose UA matches (use it for your own test traffic) before bucketing.
 // Lines carry no IP address; networks come from the ASN fields only.
@@ -29,7 +29,7 @@ export function bucket(line, { infraAsn = new Set([13335, 132892]) } = {}) {
   const ua = typeof sig.ua === 'string' ? sig.ua : '';
   if (ua === '' && infraAsn.has(sig.asn)) return 'infra';
   if (typeof line.label === 'string' && line.label.startsWith('human-')) return 'human';
-  if (typeof line.label === 'string' && line.label.startsWith('tour-')) return 'tour';
+  if (typeof line.label === 'string' && line.label.startsWith('calibrate-')) return 'calibrate';
   if (ua === '' || TOOL.test(ua) || /^Mozilla\/5\.0 \(compatible\)$/.test(ua)) return 'bot-ish';
   if (sig.asn_class === 'hosting' || sig.asn_class === 'vpn') return 'bot-ish';
   return 'browser';
@@ -102,7 +102,7 @@ function main(argv) {
   const dropped = total - lines.length;
   const by = summarise(lines, opts);
   console.log(`${total} lines${dropped ? `, ${dropped} dropped by --drop-ua` : ''}; ${by.get('infra')?.lines ?? 0} excluded as infrastructure`);
-  for (const name of ['human', 'tour', 'bot-ish', 'browser', 'infra']) {
+  for (const name of ['human', 'calibrate', 'bot-ish', 'browser', 'infra']) {
     const e = by.get(name);
     if (!e) continue;
     console.log(`\n${name}${name === 'infra' ? ' (excluded)' : ''}: ${e.lines} lines  [passive ${e.stages.passive}, probe ${e.stages.probe}, heavy ${e.stages.heavy}]`);
@@ -129,9 +129,9 @@ function selftest() {
   assert.equal(bucket(L({ ua: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/159.0', asn: 13037, asn_class: 'residential' })), 'browser');
   assert.equal(bucket(L({ ua: 'Mozilla/5.0 (X11) Chrome/159.0', asn: 13335 }, 'human-desktop')), 'human', 'a labelled human is never infra when it has a UA');
   assert.equal(bucket(L({ ua: null, asn: 13335 }, 'human-phone')), 'infra', 'no UA from Cloudflare is infra even with a label');
-  assert.equal(bucket(L({ ua: 'Mozilla/5.0 (Linux; Android 10) Chrome/159.0 Mobile', asn: 51265, asn_class: 'residential' }, 'tour-phone')), 'tour');
-  assert.equal(bucket(L({ ua: 'Mozilla/5.0 (X11) Chrome/159.0', asn: 15169, asn_class: 'hosting' }, 'tour-desktop')), 'tour', 'a tour label is not overridden by a datacenter network: it is its own bucket, to be inspected');
-  assert.equal(bucket(L({ ua: null, asn: 13335 }, 'tour-phone')), 'infra', 'Cloudflare infrastructure is still excluded');
+  assert.equal(bucket(L({ ua: 'Mozilla/5.0 (Linux; Android 10) Chrome/159.0 Mobile', asn: 51265, asn_class: 'residential' }, 'calibrate-phone')), 'calibrate');
+  assert.equal(bucket(L({ ua: 'Mozilla/5.0 (X11) Chrome/159.0', asn: 15169, asn_class: 'hosting' }, 'calibrate-desktop')), 'calibrate', 'a calibrate label is not overridden by a datacenter network: it is its own bucket, to be inspected');
+  assert.equal(bucket(L({ ua: null, asn: 13335 }, 'calibrate-phone')), 'infra', 'Cloudflare infrastructure is still excluded');
   assert.equal(bucket(L({ ua: null, asn: 99 })), 'bot-ish');
   assert.equal(bucket(L({ ua: null, asn: 99 }), { infraAsn: new Set([99]) }), 'infra', '--infra-asn overrides the default list');
   assert.equal(bucket(L({ ua: null, asn: 13335 }), { infraAsn: new Set([99]) }), 'bot-ish', 'and replaces it');
