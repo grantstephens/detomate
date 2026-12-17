@@ -144,6 +144,7 @@ for (const relFile of await walk(contentDir)) {
   if (!SECTIONS.includes(data.section)) fail(`${where}: "section" must be one of ${SECTIONS.join('|')}`);
   if (typeof data.order !== 'number') fail(`${where}: "order" must be a number`);
   if (data.hidden !== undefined && typeof data.hidden !== 'boolean') fail(`${where}: "hidden" must be true or false`);
+  if (data.slide !== undefined && typeof data.slide !== 'boolean') fail(`${where}: "slide" must be true or false`);
   const placeholder = relFile.split('/').some((part) => part.startsWith('_'));
   const url = urlFor(relFile, data.slug);
   if (seenUrls.has(url)) fail(`${where}: URL ${url} is already used by ${seenUrls.get(url)}`);
@@ -159,6 +160,8 @@ for (const relFile of await walk(contentDir)) {
     order: data.order,
     // A hidden page is reachable by its link only: not in the menu, not in the sitemap, noindex.
     hidden: data.hidden === true,
+    // A slide page drops the menu, the sidebar and the page contents and shows large centred text.
+    slide: data.slide === true,
     ...rendered,
   });
 }
@@ -227,7 +230,7 @@ function pageHtml(page) {
     description: escapeHtml(page.description),
     canonical: `${site.url}${page.url}`,
     asset_version: assetVersion,
-    body_class: `section-${page.section}${page.url === '/' ? ' home' : ''}`,
+    body_class: `section-${page.section}${page.url === '/' ? ' home' : ''}${page.slide ? ' slide' : ''}`,
     logo: logoInline,
     nav: navHtml(page),
     sidebar: sidebarHtml(page),

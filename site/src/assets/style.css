@@ -422,6 +422,46 @@ svg {
   filter: brightness(1.08);
 }
 
+/* slide pages of the calibration run: one idea per page, large and centred, nothing to click away to */
+.slide .site-header nav,
+.slide .sidebar,
+.slide .toc {
+  display: none;
+}
+
+.slide .layout {
+  display: block;
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: 0 1.25rem;
+}
+
+.slide .content {
+  max-width: none;
+  margin: 3rem auto 6rem;
+  font-size: 1.3rem;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.slide .content h1 {
+  font-size: 2.2rem;
+  margin-bottom: 1.5rem;
+}
+
+.slide .content .slide-count {
+  color: var(--muted);
+  font-size: 0.95rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.slide [data-calibrate-status] {
+  min-height: 1.6em;
+  font-weight: 600;
+  color: var(--accent);
+}
+
 /* the one-press calibration run on /calibrate/ */
 .content button.calibrate-start {
   display: block;
@@ -443,6 +483,22 @@ svg {
   color: var(--text);
   border-top: 2px solid var(--accent);
   text-align: center;
+}
+
+.calibrate-bar .calibrate-progress {
+  height: 4px;
+  margin: 0.45rem auto 0;
+  max-width: 24rem;
+  background: var(--line);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.calibrate-bar .calibrate-progress > span {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--accent);
 }
 
 .calibrate-bar button {

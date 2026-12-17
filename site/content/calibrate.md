@@ -11,7 +11,7 @@ order: 4
 
 ## Calibrate in one press
 
-One press, and it does the rest. Calibration labels this browser as a person (the device type is detected and shown on the button), then moves this tab through six pages of the site by itself, about thirty seconds in all, and brings you back here with a thank-you. On the first page it waits for the background measurement to finish, because leaving early would cut it short. A bar at the bottom of every page during calibration has a "Stop calibration" button.
+One press, and it does the rest. Calibration labels this browser as a person (the device type is detected and shown on the button), then plays six short slides by itself, about a minute in all, explaining what is being measured while it is measured, and ends back here with a thank-you. On the first slide it waits for the background measurement to finish, because leaving early would cut it short. A bar at the bottom of every slide shows progress and has a "Stop calibration" button.
 
 <p>
 <button type="button" class="calibrate-start" data-calibrate="start">Start calibration</button>
