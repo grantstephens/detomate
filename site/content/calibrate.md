@@ -9,18 +9,18 @@ order: 4
 
 {{name}} sets its thresholds and weights from measurements. Most of the data so far comes from bots we ran ourselves and a handful of human sessions. What we most need is real visits from real people on a range of devices and networks.
 
-## The quickest way to help
+## Calibrate in one press
 
-One press, and it does the rest. The tour labels this browser as a person (the device type is detected and shown on the button), then moves this tab through six pages of the site by itself, about thirty seconds in all, and brings you back here. On the first page it waits for the background measurement to finish, because leaving early would cut it short. A bar at the bottom of every page during the tour has a "Stop the tour" button.
+One press, and it does the rest. Calibration labels this browser as a person (the device type is detected and shown on the button), then moves this tab through six pages of the site by itself, about thirty seconds in all, and brings you back here with a thank-you. On the first page it waits for the background measurement to finish, because leaving early would cut it short. A bar at the bottom of every page during calibration has a "Stop calibration" button.
 
 <p>
-<button type="button" class="tour-start" data-tour="start">Start the tour</button>
+<button type="button" class="calibrate-start" data-calibrate="start">Start calibration</button>
 <span data-status role="status"></span>
 </p>
 
 Opening this page on its own does not label you, on purpose: a `human-…` label means "a person pressed or touched something", so a crawler that follows the link is not recorded as one. The label lasts 24 hours and you can clear it below.
 
-To send this to someone without asking them to click anything, give them [the tour link](/tour/). It starts the same tour by itself after a five-second countdown, and labels their visits `tour-…` (they followed the link; no claim that they are a person), changing to `human-…` if their device sees a real tap, click or key press.
+To send this to someone without asking them to click anything, give them [the calibration link](/calibrate/start/). It starts the same calibration by itself after a five-second countdown, and labels their visits `calibrate-…` (they followed the link; no claim that they are a person), changing to `human-…` if their device sees a real tap, click or key press.
 
 ## What happens when you visit
 

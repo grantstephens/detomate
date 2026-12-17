@@ -37,7 +37,7 @@ A line is one JSON object with these top-level keys. All times are Unix millisec
 | `sig` | What the service learned from the request itself (below). |
 | `cli` | What your browser reported or the service measured for the check (below). Empty for `passive` lines. |
 | `scores` | The system's scores and the reasons for them (below). |
-| `label` | Only if you pressed a button on [Help tune Detomate](/calibrate/) or took the tour: `human-phone`, `human-tablet` or `human-desktop` (you pressed a button, or the tour saw a real tap, click, key press or scroll-wheel turn), or `tour-phone`, `tour-tablet` or `tour-desktop` (you followed the [tour link](/tour/); no claim that you are a person). Otherwise absent. |
+| `label` | Only if you pressed a button on [Help tune Detomate](/calibrate/) or ran calibration: `human-phone`, `human-tablet` or `human-desktop` (you pressed a button, or calibration saw a real tap, click, key press or scroll-wheel turn), or `calibrate-phone`, `calibrate-tablet` or `calibrate-desktop` (you followed the [calibration link](/calibrate/start/); no claim that you are a person). Otherwise absent. |
 
 ### `sig`: the request
 

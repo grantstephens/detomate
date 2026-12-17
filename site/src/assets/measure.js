@@ -9,17 +9,17 @@
  *    clears the `dlabel` cookie, <button data-optout="on|off"> sets or clears `detomate_optout`.
  *    A <span data-status> near the button gets a short confirmation.
  * 3. Copy buttons on code blocks (added here, so they only exist when JavaScript runs).
- * 4. The guided tour (/calibrate/): ONE press of <button data-tour="start"> sets the self-label
+ * 4. Calibration in one press (/calibrate/): ONE press of <button data-calibrate="start"> sets the self-label
  *    (device class detected, shown on the button) and then walks this tab through a fixed list of
  *    pages by itself, waiting on the first page for the background measurement to finish. The press
  *    is the human gesture: opening the link alone never labels anyone, so a crawler that follows
- *    the link is not recorded as a person. Progress lives in sessionStorage (`detomate-tour`, one
- *    tab, gone when the tab closes); the tour stops if the visitor leaves the planned path, opts
+ *    the link is not recorded as a person. Progress lives in sessionStorage (`detomate-calibration`, one
+ *    tab, gone when the tab closes); calibration stops if the visitor leaves the planned path, opts
  *    out, or presses Stop.
- *    /tour/ starts the same tour with no press: a short visible countdown (Stop cancels it), then it
- *    moves on by itself. With no human gesture there the label is `tour-<device>` (followed the
+ *    /calibrate/start/ starts the same calibration with no press: a short visible countdown (Stop cancels it), then it
+ *    moves on by itself. With no human gesture there the label is `calibrate-<device>` (followed the
  *    link; NOT claimed to be a person), and it is upgraded to `human-<device>` when a real
- *    (trusted) tap, click, key press or wheel event is seen while the tour runs. The button
+ *    (trusted) tap, click, key press or wheel event is seen while calibration runs. The button
  *    press on /calibrate/ is itself that gesture and labels `human-<device>` at once.
  * 5. Visitor statistics: the owner's own Umami server (a7s.hub13.xyz, same domain, no third party)
  *    is loaded here, not as a static tag, so that it obeys exactly the same opt-out rules as the
@@ -41,20 +41,20 @@
   var MEASURE_EVERY_MS = 12 * 60 * 60 * 1000;
   var TRIES_WINDOW_MS = 60 * 60 * 1000;
   var MAX_TRIES = 3;
-  var TOUR_KEY = 'detomate-tour'; // sessionStorage: {"n": next stop index, "t": started ms}
-  var TOUR_STOPS = ['/', '/how-it-works/', '/docs/', '/field-notes/', '/research/', '/roadmap/'];
-  var TOUR_END = '/calibrate/?tour=done';
-  var TOUR_DONE_KEY = 'detomate-tour-done'; // sessionStorage: this tab already took the tour
-  var TOUR_AUTO_DELAY_MS = 5000; // visible countdown on /tour/ before it starts by itself
-  var TOUR_LABELS = {
-    'tour-desktop': 'a visitor on a desktop or laptop who followed the tour link',
-    'tour-phone': 'a visitor on a phone who followed the tour link',
-    'tour-tablet': 'a visitor on a tablet who followed the tour link',
+  var CALIBRATION_KEY = 'detomate-calibration'; // sessionStorage: {"n": next stop index, "t": started ms}
+  var CALIBRATION_STOPS = ['/', '/how-it-works/', '/docs/', '/field-notes/', '/research/', '/roadmap/'];
+  var CALIBRATION_END = '/calibrate/?calibration=done';
+  var CALIBRATION_DONE_KEY = 'detomate-calibration-done'; // sessionStorage: this tab already ran calibration
+  var CALIBRATION_AUTO_DELAY_MS = 5000; // visible countdown on /calibrate/start/ before it starts by itself
+  var CALIBRATION_LABELS = {
+    'calibrate-desktop': 'a visitor on a desktop or laptop who followed the calibration link',
+    'calibrate-phone': 'a visitor on a phone who followed the calibration link',
+    'calibrate-tablet': 'a visitor on a tablet who followed the calibration link',
   };
-  var TOUR_MAX_AGE_MS = 15 * 60 * 1000;
-  var TOUR_FIRST_WAIT_MS = 25000; // longest wait on the first stop for the measurement to finish
-  var TOUR_AFTER_DONE_MS = 2500; // dwell after the measurement finished
-  var TOUR_DWELL_MS = 3000; // plain dwell on a page (plus up to 1.5 s of jitter)
+  var CALIBRATION_MAX_AGE_MS = 15 * 60 * 1000;
+  var CALIBRATION_FIRST_WAIT_MS = 25000; // longest wait on the first stop for the measurement to finish
+  var CALIBRATION_AFTER_DONE_MS = 2500; // dwell after the measurement finished
+  var CALIBRATION_DWELL_MS = 3000; // plain dwell on a page (plus up to 1.5 s of jitter)
   var UMAMI_SRC = 'https://a7s.hub13.xyz/script.js';
   var UMAMI_ID = 'a58bfa8e-5c6a-49b7-b2b9-81e478658664';
   var UMAMI_OFF_KEY = 'umami.disabled'; // Umami's documented switch: while set, its tracker sends nothing
@@ -182,7 +182,7 @@
     doc.head.appendChild(script);
   }
 
-  // ---- guided tour -------------------------------------------------------------------
+  // ---- calibration run -------------------------------------------------------------------
   // phone / tablet / desktop from the primary pointer and the short screen side (CSS pixels).
   function deviceClass() {
     var coarse = false;
@@ -197,42 +197,42 @@
     return 'human-desktop';
   }
 
-  function tourRead() {
+  function calibrationRead() {
     try {
-      var s = JSON.parse(win.sessionStorage.getItem(TOUR_KEY) || 'null');
-      if (s && Number.isInteger(s.n) && s.n >= 0 && s.n < TOUR_STOPS.length && Date.now() - s.t < TOUR_MAX_AGE_MS && Date.now() >= s.t) return s;
+      var s = JSON.parse(win.sessionStorage.getItem(CALIBRATION_KEY) || 'null');
+      if (s && Number.isInteger(s.n) && s.n >= 0 && s.n < CALIBRATION_STOPS.length && Date.now() - s.t < CALIBRATION_MAX_AGE_MS && Date.now() >= s.t) return s;
     } catch (e) {
-      /* blocked or malformed: no tour */
+      /* blocked or malformed: no calibration run */
     }
     return null;
   }
 
-  function tourWrite(state) {
+  function calibrationWrite(state) {
     try {
-      if (state) win.sessionStorage.setItem(TOUR_KEY, JSON.stringify(state));
-      else win.sessionStorage.removeItem(TOUR_KEY);
+      if (state) win.sessionStorage.setItem(CALIBRATION_KEY, JSON.stringify(state));
+      else win.sessionStorage.removeItem(CALIBRATION_KEY);
       return true;
     } catch (e) {
       return false;
     }
   }
 
-  // `verified`: a human gesture was seen, so the label is human-<device>, else tour-<device>.
-  function beginTour(verified) {
+  // `verified`: a human gesture was seen, so the label is human-<device>, else calibrate-<device>.
+  function beginCalibration(verified) {
     var human = deviceClass();
-    if (!tourWrite({ n: 0, t: Date.now(), g: verified })) return false;
-    writeCookie(LABEL_COOKIE, verified ? human : human.replace(/^human-/, 'tour-'), LABEL_MAX_AGE);
-    win.location.assign(TOUR_STOPS[0]);
+    if (!calibrationWrite({ n: 0, t: Date.now(), g: verified })) return false;
+    writeCookie(LABEL_COOKIE, verified ? human : human.replace(/^human-/, 'calibrate-'), LABEL_MAX_AGE);
+    win.location.assign(CALIBRATION_STOPS[0]);
     return true;
   }
 
-  function startTour(button) {
+  function startCalibration(button) {
     if (optOutReason()) {
-      say(button, 'Your browser asks not to be measured (or you opted out), so a tour would measure nothing. Remove the opt-out below if you want to help.');
+      say(button, 'Your browser asks not to be measured (or you opted out), so calibration would measure nothing. Remove the opt-out below if you want to help.');
       return;
     }
     // Pressing the button is the human gesture.
-    if (!beginTour(true)) say(button, 'Your browser blocks the storage the tour needs. Browse a few pages yourself instead, or use the buttons below.');
+    if (!beginCalibration(true)) say(button, 'Your browser blocks the storage calibration needs. Browse a few pages yourself instead, or use the buttons below.');
   }
 
   // Calls `onGesture` once, at the first trusted tap, click, key press or wheel turn. Scripted
@@ -248,26 +248,26 @@
     for (var i = 0; i < events.length; i++) doc.addEventListener(events[i], handler, { capture: true, passive: true });
   }
 
-  function tourBanner(state) {
+  function calibrationBanner(state) {
     var bar = doc.createElement('div');
-    bar.className = 'tour-bar';
+    bar.className = 'calibrate-bar';
     bar.setAttribute('role', 'status');
     bar.setAttribute('aria-live', 'polite');
     var text = doc.createElement('span');
-    text.textContent = 'Tour in progress, page ' + (state.n + 1) + ' of ' + TOUR_STOPS.length + '. It moves on by itself. ';
+    text.textContent = 'Calibrating, page ' + (state.n + 1) + ' of ' + CALIBRATION_STOPS.length + '. It moves on by itself. ';
     var stop = doc.createElement('button');
     stop.type = 'button';
-    stop.setAttribute('data-tour-stop', '');
-    stop.textContent = 'Stop the tour';
+    stop.setAttribute('data-calibrate-stop', '');
+    stop.textContent = 'Stop calibration';
     bar.appendChild(text);
     bar.appendChild(stop);
     doc.body.appendChild(bar);
     return bar;
   }
 
-  function stopTour() {
-    tourWrite(null);
-    var bar = doc.querySelector('.tour-bar');
+  function stopCalibration() {
+    calibrationWrite(null);
+    var bar = doc.querySelector('.calibrate-bar');
     if (bar) bar.remove();
   }
 
@@ -275,91 +275,91 @@
     return stop.split('?')[0];
   }
 
-  // Runs on every page: when a tour is active and this is the page it expects, wait, then move on.
-  function resumeTour() {
-    var state = tourRead();
+  // Runs on every page: when calibration is running and this is the page it expects, wait, then move on.
+  function resumeCalibration() {
+    var state = calibrationRead();
     if (!state) {
-      tourWrite(null); // a stale or malformed record must not linger
+      calibrationWrite(null); // a stale or malformed record must not linger
       return;
     }
-    if (optOutReason() || win.location.pathname !== pathOf(TOUR_STOPS[state.n])) {
-      tourWrite(null); // opted out, or the visitor left the planned path: the tour is over
+    if (optOutReason() || win.location.pathname !== pathOf(CALIBRATION_STOPS[state.n])) {
+      calibrationWrite(null); // opted out, or the visitor left the planned path: calibration is over
       return;
     }
-    tourBanner(state);
+    calibrationBanner(state);
     var verified = state.g === true;
     if (!verified) {
       watchGesture(function () {
         verified = true;
-        writeCookie(LABEL_COOKIE, deviceClass(), LABEL_MAX_AGE); // tour-<device> becomes human-<device>
-        tourWrite({ n: state.n, t: state.t, g: true });
+        writeCookie(LABEL_COOKIE, deviceClass(), LABEL_MAX_AGE); // calibrate-<device> becomes human-<device>
+        calibrationWrite({ n: state.n, t: state.t, g: true });
       });
     }
     var firstWait = state.n === 0 && dueForMeasurement(); // the widget is about to run on this page
     var moved = false;
     function advance() {
-      if (moved || !tourRead()) return;
+      if (moved || !calibrationRead()) return;
       moved = true;
       var next = state.n + 1;
-      if (next >= TOUR_STOPS.length) {
-        tourWrite(null);
+      if (next >= CALIBRATION_STOPS.length) {
+        calibrationWrite(null);
         try {
-          win.sessionStorage.setItem(TOUR_DONE_KEY, '1');
+          win.sessionStorage.setItem(CALIBRATION_DONE_KEY, '1');
         } catch (e) {
-          /* no storage: /tour/ could start again, harmless */
+          /* no storage: /calibrate/start/ could start again, harmless */
         }
-        win.location.assign(TOUR_END);
+        win.location.assign(CALIBRATION_END);
       } else {
-        tourWrite({ n: next, t: state.t, g: verified });
-        win.location.assign(TOUR_STOPS[next]);
+        calibrationWrite({ n: next, t: state.t, g: verified });
+        win.location.assign(CALIBRATION_STOPS[next]);
       }
     }
-    var dwell = TOUR_DWELL_MS + Math.floor(Math.random() * 1500);
+    var dwell = CALIBRATION_DWELL_MS + Math.floor(Math.random() * 1500);
     if (firstWait) {
       // The measurement is what this page is for: leaving early aborts it. Wait for it to finish
-      // (the widget announces that), then linger a moment; give up after TOUR_FIRST_WAIT_MS.
+      // (the widget announces that), then linger a moment; give up after CALIBRATION_FIRST_WAIT_MS.
       doc.addEventListener('detomate:pass', function () {
-        win.setTimeout(advance, TOUR_AFTER_DONE_MS);
+        win.setTimeout(advance, CALIBRATION_AFTER_DONE_MS);
       }, { once: true });
-      win.setTimeout(advance, TOUR_FIRST_WAIT_MS);
+      win.setTimeout(advance, CALIBRATION_FIRST_WAIT_MS);
     } else {
       win.setTimeout(advance, dwell);
     }
   }
 
-  function showTourEnd() {
-    if (!/(^|[?&])tour=done($|&)/.test(win.location.search)) return;
-    var button = doc.querySelector('button[data-tour]');
+  function showCalibrationEnd() {
+    if (!/(^|[?&])calibration=done($|&)/.test(win.location.search)) return;
+    var button = doc.querySelector('button[data-calibrate]');
     var cookie = readCookie(LABEL_COOKIE);
-    if (button) say(button, 'Thanks, that is the tour done. For the next 24 hours your visits are labelled as ' + (LABELS[cookie] || TOUR_LABELS[cookie] || 'a visitor') + '. Press "Clear my label" below to remove it.');
+    if (button) say(button, 'Thanks, that is calibration done. For the next 24 hours your visits are labelled as ' + (LABELS[cookie] || CALIBRATION_LABELS[cookie] || 'a visitor') + '. Press "Clear my label" below to remove it.');
   }
 
-  // /tour/: no press needed. A visible countdown, then the tour starts by itself.
-  function autoTour() {
-    var box = doc.querySelector('[data-tour-auto]');
+  // /calibrate/start/: no press needed. A visible countdown, then calibration starts by itself.
+  function autoCalibration() {
+    var box = doc.querySelector('[data-calibrate-auto]');
     if (!box) return;
     if (doc.prerendering) {
-      doc.addEventListener('prerenderingchange', autoTour, { once: true });
+      doc.addEventListener('prerenderingchange', autoCalibration, { once: true });
       return;
     }
     function say2(text) {
       box.textContent = text;
     }
     if (optOutReason()) {
-      say2('Your browser asks not to be measured (or you opted out), so a tour would measure nothing. Nothing was started.');
+      say2('Your browser asks not to be measured (or you opted out), so calibration would measure nothing. Nothing was started.');
       return;
     }
     try {
-      if (win.sessionStorage.getItem(TOUR_DONE_KEY)) {
-        say2('You already took the tour in this tab. Thank you. Open the link in a new tab to do it again.');
+      if (win.sessionStorage.getItem(CALIBRATION_DONE_KEY)) {
+        say2('You already ran calibration in this tab. Thank you. Open the link in a new tab to do it again.');
         return;
       }
     } catch (e) {
-      say2('Your browser blocks the storage the tour needs, so it was not started.');
+      say2('Your browser blocks the storage calibration needs, so it was not started.');
       return;
     }
-    if (tourRead()) return; // already running
-    var left = Math.round(TOUR_AUTO_DELAY_MS / 1000);
+    if (calibrationRead()) return; // already running
+    var left = Math.round(CALIBRATION_AUTO_DELAY_MS / 1000);
     var gesture = false;
     var timer = 0;
     watchGesture(function () {
@@ -371,27 +371,27 @@
     stop.textContent = 'Stop';
     stop.addEventListener('click', function () {
       win.clearTimeout(timer);
-      say2('Stopped. Nothing was started or labelled. Reload this page to start the tour, or browse normally.');
+      say2('Stopped. Nothing was started or labelled. Reload this page to start calibration, or browse normally.');
     });
     box.textContent = '';
     box.appendChild(text);
     box.appendChild(stop);
     function tick() {
       if (left <= 0) {
-        if (!beginTour(gesture)) say2('Your browser blocks the storage the tour needs, so it was not started.');
+        if (!beginCalibration(gesture)) say2('Your browser blocks the storage calibration needs, so it was not started.');
         return;
       }
-      text.textContent = 'The tour starts by itself in ' + left + (left === 1 ? ' second. ' : ' seconds. ');
+      text.textContent = 'Calibration starts by itself in ' + left + (left === 1 ? ' second. ' : ' seconds. ');
       left--;
       timer = win.setTimeout(tick, 1000);
     }
     tick();
   }
 
-  function tourButtons() {
-    var buttons = doc.querySelectorAll('button[data-tour="start"]');
+  function calibrationButtons() {
+    var buttons = doc.querySelectorAll('button[data-calibrate="start"]');
     for (var i = 0; i < buttons.length; i++) {
-      buttons[i].textContent = 'Start the 30-second tour (you will be labelled as ' + LABELS[deviceClass()] + ')';
+      buttons[i].textContent = 'Start calibration (you will be labelled as ' + LABELS[deviceClass()] + ')';
     }
   }
 
@@ -431,7 +431,7 @@
       } catch (e) {
         /* nothing stored, nothing to remove */
       }
-      stopTour();
+      stopCalibration();
       say(button, 'Done. This browser will not be measured.');
     } else if (value === 'off') {
       writeCookie(OPTOUT_COOKIE, '', 0);
@@ -447,9 +447,9 @@
   doc.addEventListener('click', function (event) {
     var target = event.target instanceof Element ? event.target : null;
     if (!target) return;
-    var tourStart = target.closest('button[data-tour="start"]');
-    if (tourStart) return startTour(tourStart);
-    if (target.closest('button[data-tour-stop]')) return stopTour();
+    var calibrationStart = target.closest('button[data-calibrate="start"]');
+    if (calibrationStart) return startCalibration(calibrationStart);
+    if (target.closest('button[data-calibrate-stop]')) return stopCalibration();
     var label = target.closest('button[data-dlabel]');
     if (label) return onLabel(label);
     var optout = target.closest('button[data-optout]');
@@ -478,8 +478,8 @@
       el = statusFor(optButtons[i]);
       if (el && !el.textContent && text) el.textContent = text;
     }
-    tourButtons();
-    showTourEnd();
+    calibrationButtons();
+    showCalibrationEnd();
     var statuses = doc.querySelectorAll('[data-status]');
     for (i = 0; i < statuses.length; i++) {
       statuses[i].setAttribute('role', 'status');
@@ -544,8 +544,8 @@
   function init() {
     showCurrentState();
     addCopyButtons();
-    resumeTour();
-    autoTour();
+    resumeCalibration();
+    autoCalibration();
   }
 
   if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', init, { once: true });
