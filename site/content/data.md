@@ -24,7 +24,7 @@ A line is written each time the service evaluates a visit:
 - **`probe`**: when your browser runs the small background check (unless you opted out), after the page has loaded.
 - **`heavy`**: when that check goes on to the second, larger puzzle and the upload test.
 
-Nothing you see is delayed by this, and the result of the check is ignored: nobody is blocked or shown a challenge.
+Nothing you see is delayed by this, and the result of the check is ignored: nobody is blocked or shown a challenge. The one exception is the [block test](/block-test/) page, which has its own guard instance. It evaluates visits to that page in the same way and writes the same kinds of line (`passive`, `probe`, `heavy`, from the same fields) to a separate record, and what it decides is acted on there. A visitor who is challenged first is evaluated more than once, so can leave two or three lines.
 
 ## The fields of a line
 

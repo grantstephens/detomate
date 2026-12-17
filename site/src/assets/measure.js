@@ -610,8 +610,45 @@
     });
   }
 
+  // ---- the guarded test page ---------------------------------------------------------
+  // /block-test/ is served only after the guard (a second service instance that enforces) let the
+  // visitor in. nginx puts what the guard said in X-Detomate-* response headers; one more request
+  // to the same page reads them back. Nothing is sent anywhere else.
+  function guardResult() {
+    var box = doc.querySelector('[data-guard-result]');
+    if (!box || typeof win.fetch !== 'function') return;
+    function say(text) {
+      box.textContent = text;
+    }
+    win
+      .fetch(win.location.pathname, { method: 'HEAD', cache: 'no-store', credentials: 'same-origin' })
+      .then(function (res) {
+        var h = function (name) {
+          return res.headers.get(name) || '';
+        };
+        if (res.status !== 200) {
+          say('Could not read the result (the page answered ' + res.status + ').');
+        } else if (h('x-detomate-trust')) {
+          var reasons = h('x-detomate-reasons');
+          say(
+            'Cleared at the first look, no challenge needed. Trust ' + h('x-detomate-trust') + ', automation score ' + h('x-detomate-auto') +
+              ', bot ' + h('x-detomate-bot') + ', proxy ' + h('x-detomate-proxy') + '. ' +
+              (reasons ? 'What moved it: ' + reasons.split(',').join(', ') + '.' : 'Nothing moved it.'),
+          );
+        } else if (h('x-detomate-pass')) {
+          say('Passed. You were challenged first and cleared it; the pass cookie is valid for an hour (trust band ' + h('x-detomate-band') + ' of 3).');
+        } else {
+          say('Not checked. Your browser asks not to be measured (or you opted out), so the guard was not asked and you came straight in.');
+        }
+      })
+      .then(null, function () {
+        say('Could not read the result.');
+      });
+  }
+
   function init() {
     showCurrentState();
+    guardResult();
     addCopyButtons();
     resumeCalibration();
     autoCalibration();

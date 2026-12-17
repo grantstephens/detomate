@@ -346,5 +346,65 @@ const denied = [
   check('HEAD / works', head.status === 200);
 }
 
+// ---------------------------------------------------------------- (g) the guard: /block-test/ enforces, nothing else does
+{
+  const guard = (answer, extra = {}) => ({ path: '/block-test/', headers: { 'X-Test-Guard': answer, ...extra } });
+  const upUrls = (log) => log.map((l) => l.url);
+
+  const clear = await upstreamAfter(() => site(guard('clear', { Cookie: 'dlabel=human-phone; other=secret' })));
+  const ch = clear.res.headers;
+  check('(g) cleared: the page is served with no-store and the guard\'s verdict in X-Detomate-* headers', clear.res.status === 200 && /Block test/.test(clear.res.body.toString()) && ch['cache-control'] === 'no-store' && ch['x-detomate-trust'] === 'full' && ch['x-detomate-auto'] === '0.312' && ch['x-detomate-reasons'] === 'asn_geo_rdns:-0.12' && !('x-detomate-pass' in ch), JSON.stringify(ch));
+  check('(g) one guard call per request, none to the main service (the page is not mirrored)', JSON.stringify(upUrls(clear.log)) === '["/__guard/check"]', JSON.stringify(upUrls(clear.log)));
+  const gh = clear.log[0]?.headers || {};
+  check('(g) the guard call carries the original URI, the label, and no cookie', gh['x-forwarded-uri'] === '/block-test/' && gh['x-detomate-label'] === 'human-phone' && !('cookie' in gh), JSON.stringify(gh));
+  check('(g) security headers on the guarded page are the site\'s', /default-src 'none'/.test(ch['content-security-policy'] || '') && ch['x-content-type-options'] === 'nosniff', JSON.stringify(ch));
+
+  const pass = await upstreamAfter(() => site(guard('pass', { Cookie: 'detomate_pass=NOTE.abc_-123; dlabel=x; other=secret' })));
+  check('(g) pass cookie: only detomate_pass is forwarded to the guard, and its band is exposed', pass.res.status === 200 && pass.log[0]?.headers.cookie === 'detomate_pass=NOTE.abc_-123' && pass.res.headers['x-detomate-pass'] === '1' && pass.res.headers['x-detomate-band'] === '2' && !('x-detomate-trust' in pass.res.headers), JSON.stringify([pass.log[0]?.headers, pass.res.headers]));
+
+  const chal = await upstreamAfter(() => site(guard('challenge')));
+  check('(g) challenged: 401 with the guard\'s check page, not the block-test page', chal.res.status === 401 && chal.res.body.toString() === 'stub challenge' && !/Block test/.test(chal.res.body.toString()), `${chal.res.status} ${chal.res.body}`);
+  check('(g) the challenge is fetched from the guard again, never from the main service', JSON.stringify(upUrls(chal.log)) === '["/__guard/check","/__guard/check"]', JSON.stringify(upUrls(chal.log)));
+  const chh = chal.res.raw.map((x, i, a) => (i % 2 === 0 ? a[i].toLowerCase() : null)).filter(Boolean);
+  check('(g) the challenge has exactly one Cache-Control and the site\'s CSP', chh.filter((x) => x === 'cache-control').length === 1 && chh.filter((x) => x === 'content-security-policy').length === 1 && /default-src 'none'/.test(chal.res.headers['content-security-policy']), chal.res.raw.join(' | '));
+
+  const ref = await upstreamAfter(() => site(guard('refuse')));
+  check('(g) refused: 403 with the guard\'s refusal, and the page content is not sent', ref.res.status === 403 && ref.res.body.toString() === 'stub refused', `${ref.res.status} ${ref.res.body}`);
+
+  for (const [name, headers] of [
+    ['opt-out cookie', { Cookie: 'detomate_optout=1' }],
+    ['Sec-GPC', { 'Sec-GPC': '1' }],
+    ['DNT', { DNT: '1' }],
+  ]) {
+    const o = await upstreamAfter(() => site(guard('refuse', headers)));
+    check(`(g) ${name}: not measured, so the guard is not asked and the page is served`, o.res.status === 200 && /Block test/.test(o.res.body.toString()) && o.log.length === 0 && !('x-detomate-pass' in o.res.headers) && !('x-detomate-trust' in o.res.headers), `${o.res.status} ${JSON.stringify(upUrls(o.log))}`);
+  }
+
+  const spec = await upstreamAfter(() => site(guard('clear', { 'Sec-Purpose': 'prefetch' })));
+  check('(g) a prefetch of the guarded page is refused without asking anyone (no usable copy to skip the check)', spec.res.status === 503 && spec.log.length === 0 && !/Block test/.test(spec.res.body.toString()), `${spec.res.status} ${JSON.stringify(upUrls(spec.log))}`);
+
+  const other = await upstreamAfter(() => site({ path: '/docs/', headers: { 'X-Test-Guard': 'refuse' } }));
+  check('(g) every other page is untouched by the guard (still mirrored, never refused)', other.res.status === 200 && JSON.stringify(upUrls(other.log)) === '["/__detomate/check"]', `${other.res.status} ${JSON.stringify(upUrls(other.log))}`);
+
+  const slashless = await site({ path: '/block-test', headers: { 'X-Test-Guard': 'refuse' } });
+  check('(g) /block-test (no slash) is only a redirect to the guarded URL', slashless.status === 301 && slashless.headers.location === '/block-test/' && slashless.body.length < 400, `${slashless.status} ${slashless.headers.location}`);
+
+  // The guard's own endpoints: an allow-list, like the main service's.
+  for (const [method, path] of [['GET', '/__guard/check'], ['GET', '/__guard/healthz'], ['GET', '/__guard/admin/mix'], ['POST', '/__guard/api/verify'], ['POST', '/__guard/api/start'], ['GET', '/__guard/a/../check']]) {
+    const r = await upstreamAfter(() => site({ method, path }));
+    check(`(g) ${method} ${path} is not exposed (404, nothing reaches the guard)`, r.res.status === 404 && r.log.length === 0, `${r.res.status} ${JSON.stringify(upUrls(r.log))}`);
+  }
+  const asset = await upstreamAfter(() => site({ path: '/__guard/a/loader.js', headers: { Cookie: 'detomate_pass=N; other=secret' } }));
+  check('(g) the guard\'s files are proxied, without the visitor\'s cookies', asset.res.status === 200 && asset.log[0]?.url === '/__guard/a/loader.js' && !('cookie' in (asset.log[0]?.headers || {})), JSON.stringify(asset.log[0]?.headers));
+  const ans = await upstreamAfter(() => site({ method: 'POST', path: '/__guard/api/answer', headers: { 'Content-Type': 'application/json', Cookie: 'dlabel=human-phone; other=secret', 'X-Detomate-Label': 'evil' }, body: '{}' }));
+  check('(g) POST /__guard/api/answer is proxied with the validated label only', ans.res.status === 200 && ans.log[0]?.url === '/__guard/api/answer' && ans.log[0]?.headers['x-detomate-label'] === 'human-phone' && !('cookie' in ans.log[0].headers), JSON.stringify(ans.log[0]?.headers));
+  const wrong = await upstreamAfter(() => site({ method: 'GET', path: '/__guard/api/answer' }));
+  check('(g) GET on a POST endpoint is 405', wrong.res.status === 405 && wrong.log.length === 0, String(wrong.res.status));
+  const up = await upstreamAfter(() => site({ method: 'POST', path: '/__guard/api/up/abc_DEF-123', headers: { 'Content-Type': 'application/octet-stream' }, body: Buffer.alloc(2048) }));
+  check('(g) the guard\'s upload test is proxied', up.res.status === 204 && up.log[0]?.url === '/__guard/api/up/abc_DEF-123', `${up.res.status} ${JSON.stringify(upUrls(up.log))}`);
+  const cont = await upstreamAfter(() => site({ path: '/__guard/continue?l=abc&r=%2Fblock-test%2F', headers: { Cookie: 'detomate_pass=N; other=secret' } }));
+  check('(g) the no-script continuation is proxied with its query and the pass cookie only', cont.res.status === 200 && cont.log[0]?.url === '/__guard/continue?l=abc&r=%2Fblock-test%2F' && cont.log[0]?.headers.cookie === 'detomate_pass=N', JSON.stringify(cont.log[0]));
+}
+
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);
