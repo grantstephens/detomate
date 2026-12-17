@@ -16,6 +16,11 @@
  *    the link is not recorded as a person. Progress lives in sessionStorage (`detomate-tour`, one
  *    tab, gone when the tab closes); the tour stops if the visitor leaves the planned path, opts
  *    out, or presses Stop.
+ *    /tour/ starts the same tour with no press: a short visible countdown (Stop cancels it), then it
+ *    moves on by itself. With no human gesture there the label is `tour-<device>` (followed the
+ *    link; NOT claimed to be a person), and it is upgraded to `human-<device>` when a real
+ *    (trusted) tap, click, key press or wheel event is seen while the tour runs. The button
+ *    press on /calibrate/ is itself that gesture and labels `human-<device>` at once.
  * 5. Visitor statistics: the owner's own Umami server (a7s.hub13.xyz, same domain, no third party)
  *    is loaded here, not as a static tag, so that it obeys exactly the same opt-out rules as the
  *    measurement: the opt-out cookie, Global Privacy Control and Do Not Track. Pressing "Don't
@@ -39,6 +44,13 @@
   var TOUR_KEY = 'detomate-tour'; // sessionStorage: {"n": next stop index, "t": started ms}
   var TOUR_STOPS = ['/', '/how-it-works/', '/docs/', '/field-notes/', '/research/', '/roadmap/'];
   var TOUR_END = '/calibrate/?tour=done';
+  var TOUR_DONE_KEY = 'detomate-tour-done'; // sessionStorage: this tab already took the tour
+  var TOUR_AUTO_DELAY_MS = 5000; // visible countdown on /tour/ before it starts by itself
+  var TOUR_LABELS = {
+    'tour-desktop': 'a visitor on a desktop or laptop who followed the tour link',
+    'tour-phone': 'a visitor on a phone who followed the tour link',
+    'tour-tablet': 'a visitor on a tablet who followed the tour link',
+  };
   var TOUR_MAX_AGE_MS = 15 * 60 * 1000;
   var TOUR_FIRST_WAIT_MS = 25000; // longest wait on the first stop for the measurement to finish
   var TOUR_AFTER_DONE_MS = 2500; // dwell after the measurement finished
@@ -205,18 +217,35 @@
     }
   }
 
+  // `verified`: a human gesture was seen, so the label is human-<device>, else tour-<device>.
+  function beginTour(verified) {
+    var human = deviceClass();
+    if (!tourWrite({ n: 0, t: Date.now(), g: verified })) return false;
+    writeCookie(LABEL_COOKIE, verified ? human : human.replace(/^human-/, 'tour-'), LABEL_MAX_AGE);
+    win.location.assign(TOUR_STOPS[0]);
+    return true;
+  }
+
   function startTour(button) {
     if (optOutReason()) {
       say(button, 'Your browser asks not to be measured (or you opted out), so a tour would measure nothing. Remove the opt-out below if you want to help.');
       return;
     }
-    var label = deviceClass();
-    if (!tourWrite({ n: 0, t: Date.now() })) {
-      say(button, 'Your browser blocks the storage the tour needs. Browse a few pages yourself instead, or use the buttons below.');
-      return;
+    // Pressing the button is the human gesture.
+    if (!beginTour(true)) say(button, 'Your browser blocks the storage the tour needs. Browse a few pages yourself instead, or use the buttons below.');
+  }
+
+  // Calls `onGesture` once, at the first trusted tap, click, key press or wheel turn. Scripted
+  // dispatch (isTrusted false) never counts; tools that drive a real browser can still fake one,
+  // which is why the label is only ever a self-declaration.
+  function watchGesture(onGesture) {
+    var events = ['pointerdown', 'touchstart', 'keydown', 'wheel'];
+    function handler(event) {
+      if (!event.isTrusted) return;
+      for (var i = 0; i < events.length; i++) doc.removeEventListener(events[i], handler, true);
+      onGesture();
     }
-    writeCookie(LABEL_COOKIE, label, LABEL_MAX_AGE);
-    win.location.assign(TOUR_STOPS[0]);
+    for (var i = 0; i < events.length; i++) doc.addEventListener(events[i], handler, { capture: true, passive: true });
   }
 
   function tourBanner(state) {
@@ -258,6 +287,14 @@
       return;
     }
     tourBanner(state);
+    var verified = state.g === true;
+    if (!verified) {
+      watchGesture(function () {
+        verified = true;
+        writeCookie(LABEL_COOKIE, deviceClass(), LABEL_MAX_AGE); // tour-<device> becomes human-<device>
+        tourWrite({ n: state.n, t: state.t, g: true });
+      });
+    }
     var firstWait = state.n === 0 && dueForMeasurement(); // the widget is about to run on this page
     var moved = false;
     function advance() {
@@ -266,9 +303,14 @@
       var next = state.n + 1;
       if (next >= TOUR_STOPS.length) {
         tourWrite(null);
+        try {
+          win.sessionStorage.setItem(TOUR_DONE_KEY, '1');
+        } catch (e) {
+          /* no storage: /tour/ could start again, harmless */
+        }
         win.location.assign(TOUR_END);
       } else {
-        tourWrite({ n: next, t: state.t });
+        tourWrite({ n: next, t: state.t, g: verified });
         win.location.assign(TOUR_STOPS[next]);
       }
     }
@@ -288,7 +330,62 @@
   function showTourEnd() {
     if (!/(^|[?&])tour=done($|&)/.test(win.location.search)) return;
     var button = doc.querySelector('button[data-tour]');
-    if (button) say(button, 'Thanks, that is the tour done. For the next 24 hours your visits are labelled as ' + (LABELS[readCookie(LABEL_COOKIE)] || 'a person') + '. Press "Clear my label" below to remove it.');
+    var cookie = readCookie(LABEL_COOKIE);
+    if (button) say(button, 'Thanks, that is the tour done. For the next 24 hours your visits are labelled as ' + (LABELS[cookie] || TOUR_LABELS[cookie] || 'a visitor') + '. Press "Clear my label" below to remove it.');
+  }
+
+  // /tour/: no press needed. A visible countdown, then the tour starts by itself.
+  function autoTour() {
+    var box = doc.querySelector('[data-tour-auto]');
+    if (!box) return;
+    if (doc.prerendering) {
+      doc.addEventListener('prerenderingchange', autoTour, { once: true });
+      return;
+    }
+    function say2(text) {
+      box.textContent = text;
+    }
+    if (optOutReason()) {
+      say2('Your browser asks not to be measured (or you opted out), so a tour would measure nothing. Nothing was started.');
+      return;
+    }
+    try {
+      if (win.sessionStorage.getItem(TOUR_DONE_KEY)) {
+        say2('You already took the tour in this tab. Thank you. Open the link in a new tab to do it again.');
+        return;
+      }
+    } catch (e) {
+      say2('Your browser blocks the storage the tour needs, so it was not started.');
+      return;
+    }
+    if (tourRead()) return; // already running
+    var left = Math.round(TOUR_AUTO_DELAY_MS / 1000);
+    var gesture = false;
+    var timer = 0;
+    watchGesture(function () {
+      gesture = true;
+    });
+    var text = doc.createElement('span');
+    var stop = doc.createElement('button');
+    stop.type = 'button';
+    stop.textContent = 'Stop';
+    stop.addEventListener('click', function () {
+      win.clearTimeout(timer);
+      say2('Stopped. Nothing was started or labelled. Reload this page to start the tour, or browse normally.');
+    });
+    box.textContent = '';
+    box.appendChild(text);
+    box.appendChild(stop);
+    function tick() {
+      if (left <= 0) {
+        if (!beginTour(gesture)) say2('Your browser blocks the storage the tour needs, so it was not started.');
+        return;
+      }
+      text.textContent = 'The tour starts by itself in ' + left + (left === 1 ? ' second. ' : ' seconds. ');
+      left--;
+      timer = win.setTimeout(tick, 1000);
+    }
+    tick();
   }
 
   function tourButtons() {
@@ -448,6 +545,7 @@
     showCurrentState();
     addCopyButtons();
     resumeTour();
+    autoTour();
   }
 
   if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', init, { once: true });
