@@ -151,6 +151,9 @@ pub struct HeavyCfg {
     /// Size of the upload test that runs next to the heavy solve (`POST P/api/up/<load>`), in
     /// bytes. 0 disables it; otherwise 4096..=4194304.
     pub upload_bytes: u32,
+    /// Time budget of the upload test in ms, handed to the client (`up.budget_ms`); the client
+    /// stops sending chunks once it is spent. 100..=10000.
+    pub upload_budget_ms: u32,
 }
 
 impl Default for HeavyCfg {
@@ -168,6 +171,7 @@ impl Default for HeavyCfg {
             proxy_bits_per_nat: 3.0,
             proxy_max_extra_bits: 4,
             upload_bytes: 524_288,
+            upload_budget_ms: 1500,
         }
     }
 }
@@ -246,6 +250,9 @@ impl Config {
         }
         if h.upload_bytes != 0 && !(4096..=4_194_304).contains(&h.upload_bytes) {
             return bad("heavy.upload_bytes must be 0 or 4096..=4194304");
+        }
+        if !(100..=10_000).contains(&h.upload_budget_ms) {
+            return bad("heavy.upload_budget_ms must be 100..=10000");
         }
         if ![
             h.floor_hps_desktop,
@@ -352,6 +359,8 @@ mod tests {
             "[heavy]\nproxy_max_extra_bits = 13",
             "[heavy]\nupload_bytes = 100",
             "[heavy]\nupload_bytes = 4194305",
+            "[heavy]\nupload_budget_ms = 99",
+            "[heavy]\nupload_budget_ms = 10001",
             "[heavy]\nbogus = 1",
             "[net]\nheader_allowlist = [\"bad header\"]",
         ] {

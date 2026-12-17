@@ -25,7 +25,7 @@ use crate::flow::{
     Answered, ApiError, BuildError, COOKIE_NAME, Checked, Clock, Continued, Flow, PeerInfo,
     parse_body,
 };
-use crate::observe::{HiddenVariant, UploadObs};
+use crate::observe::HiddenVariant;
 use crate::signals;
 
 const MAX_ANSWER_BYTES: usize = 16 * 1024;
@@ -379,7 +379,9 @@ async fn ping(State(f): State<Arc<Flow>>, Path(load): Path<String>) -> Response 
 }
 
 /// Upload test: the body is read as a stream and discarded; only its size and the service-clock
-/// time of its first and last chunk are kept.
+/// time from the moment the headers were handled to the last body chunk are kept. Starting at the
+/// headers (not at the first body chunk) matters: a small body often arrives in one read, and
+/// timing only from that read would count its bytes for free.
 async fn upload(
     State(f): State<Arc<Flow>>,
     Path(load): Path<String>,
@@ -398,7 +400,8 @@ async fn upload(
         if declared.is_some_and(|n| n > limit) {
             return Err(ApiError::TooLarge);
         }
-        let (mut bytes, mut first, mut last) = (0usize, None, 0);
+        let start = f.now_ms();
+        let (mut bytes, mut last) = (0usize, start);
         // A broken stream still keeps what arrived.
         while let Some(Ok(frame)) = body.frame().await {
             let Ok(data) = frame.into_data() else {
@@ -412,21 +415,9 @@ async fn upload(
             if bytes > limit {
                 return Err(ApiError::TooLarge);
             }
-            first.get_or_insert(now);
             last = now;
         }
-        let now = f.now_ms();
-        let first = first.unwrap_or(now);
-        let last = last.max(first);
-        f.record_upload(
-            &load,
-            UploadObs {
-                bytes: bytes as u64,
-                first_ms: first,
-                last_ms: last,
-            },
-            now,
-        )
+        f.record_upload(&load, bytes as u64, last.saturating_sub(start), f.now_ms())
     };
     match run.await {
         Ok(()) => reply(

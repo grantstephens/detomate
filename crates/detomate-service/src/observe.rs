@@ -7,15 +7,15 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use detomate_proto::{Fetch, FetchKind, Hidden, Signals};
 use sha2::{Digest, Sha256};
 
-/// What the upload test of a heavy challenge observed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What the upload test of a heavy challenge observed, summed over its chunk requests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UploadObs {
     /// Bytes actually received.
     pub bytes: u64,
-    /// Service clock (unix ms) at the first non-empty chunk.
-    pub first_ms: u64,
-    /// Service clock (unix ms) at the last chunk.
-    pub last_ms: u64,
+    /// Sum of the body transfer times (service clock, first to last body chunk of each request).
+    pub ms: u64,
+    /// Accepted chunk requests.
+    pub chunks: u32,
 }
 
 /// Why [`LoadStore::record_upload`] did not record.
@@ -23,7 +23,7 @@ pub struct UploadObs {
 pub enum UploadRefused {
     /// No such live load, or it has no heavy attachment.
     Unknown,
-    /// One upload per load.
+    /// [`LoadStore::UP_CHUNKS_MAX`] chunks were already recorded.
     Replayed,
 }
 
@@ -38,7 +38,7 @@ pub struct HeavyAttach {
     pub probe_hps: f64,
     /// When the heavy challenge was issued, unix ms.
     pub issued_ms: u64,
-    /// The upload test, once it arrived. Never overwritten.
+    /// The upload test so far; chunks accumulate.
     pub up: Option<UploadObs>,
 }
 
@@ -153,6 +153,8 @@ impl LoadStore {
     pub const TTL_MS: u64 = 300_000;
     pub const MAX_FETCHES: usize = 32;
     pub const PING_KEEP: usize = 16;
+    /// Most upload chunk requests accepted per load.
+    pub const UP_CHUNKS_MAX: u32 = 16;
 
     /// A store holding at most `max_entries` loads (at least one); the oldest is evicted when full.
     pub fn new(max_entries: usize) -> Self {
@@ -235,20 +237,27 @@ impl LoadStore {
         true
     }
 
-    /// Record the upload test of a load with a heavy attachment; the first one wins.
+    /// Add one upload chunk (`bytes` received in `ms` of body transfer) to a load with a heavy
+    /// attachment; at most [`Self::UP_CHUNKS_MAX`] per load.
     pub fn record_upload(
         &self,
         load: &str,
-        up: UploadObs,
+        bytes: u64,
+        ms: u64,
         now_ms: u64,
     ) -> Result<(), UploadRefused> {
         let mut inner = self.lock();
         let obs = inner.live_mut(load, now_ms).ok_or(UploadRefused::Unknown)?;
         let heavy = obs.heavy.as_mut().ok_or(UploadRefused::Unknown)?;
-        if heavy.up.is_some() {
+        let up = heavy.up.unwrap_or_default();
+        if up.chunks >= Self::UP_CHUNKS_MAX {
             return Err(UploadRefused::Replayed);
         }
-        Arc::make_mut(heavy).up = Some(up);
+        Arc::make_mut(heavy).up = Some(UploadObs {
+            bytes: up.bytes + bytes,
+            ms: up.ms + ms,
+            chunks: up.chunks + 1,
+        });
         Ok(())
     }
 
@@ -582,21 +591,26 @@ mod tests {
     }
 
     #[test]
-    fn one_upload_per_heavy_load_and_it_is_never_overwritten() {
+    fn upload_chunks_accumulate_up_to_the_chunk_cap() {
         let s = LoadStore::new(10);
         let id = s.create(0);
-        let up = |bytes| UploadObs {
-            bytes,
-            first_ms: 10,
-            last_ms: 20,
-        };
-        assert_eq!(s.record_upload(&id, up(1), 5), Err(UploadRefused::Unknown));
+        assert_eq!(s.record_upload(&id, 1, 1, 5), Err(UploadRefused::Unknown));
         assert!(s.attach_heavy(&id, attach(5), 5));
-        assert_eq!(s.record_upload(&id, up(7), 6), Ok(()));
-        assert_eq!(s.record_upload(&id, up(9), 7), Err(UploadRefused::Replayed));
-        assert_eq!(s.get(&id, 8).unwrap().heavy.unwrap().up, Some(up(7)));
+        for i in 0..LoadStore::UP_CHUNKS_MAX {
+            assert_eq!(s.record_upload(&id, 7, 3, 6 + u64::from(i)), Ok(()));
+        }
+        assert_eq!(s.record_upload(&id, 9, 9, 30), Err(UploadRefused::Replayed));
+        let n = u64::from(LoadStore::UP_CHUNKS_MAX);
         assert_eq!(
-            s.record_upload("nope", up(1), 0),
+            s.get(&id, 31).unwrap().heavy.unwrap().up,
+            Some(UploadObs {
+                bytes: 7 * n,
+                ms: 3 * n,
+                chunks: LoadStore::UP_CHUNKS_MAX
+            })
+        );
+        assert_eq!(
+            s.record_upload("nope", 1, 1, 0),
             Err(UploadRefused::Unknown)
         );
     }

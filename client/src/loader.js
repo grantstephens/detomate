@@ -11,7 +11,11 @@ const DEADLINE_MS = 30000; // overall limit for solving
 const REQUEST_TIMEOUT_MS = 15000;
 const PING_MAX = 6; // latency pings before the solve
 const PING_BUDGET_MS = 1200; // wall time after which no further ping starts
-const UP_MAX = 4194304; // largest upload the loader will send
+const UP_MAX = 4194304; // most bytes the upload test may send in total
+const UP_RAMP = [32768, 65536, 131072, 262144]; // planned chunk sizes; the last repeats
+const UP_MIN = 16384; // a chunk that would be smaller ends the upload
+const UP_CHUNKS_MAX = 16;
+const UP_BUDGET_MS = 1500; // when the server names no budget
 const MAX_RESTARTS = 2;
 const RESTARTABLE = ['bad_solution', 'expired', 'replayed'];
 
@@ -125,8 +129,8 @@ async function pingRtts(env, url) {
   return rtts;
 }
 
-/** POST random bytes; resolves to the duration in ms, or null when it failed. Never rejects. */
-async function upload(env, url, bytes, credentials) {
+/** POST one chunk of random bytes; resolves to the fetch duration in ms, or null when it failed. Never rejects. */
+async function uploadChunk(env, url, bytes, credentials) {
   const ctl = new AbortController();
   const timer = env.setTimeout(() => ctl.abort(), REQUEST_TIMEOUT_MS);
   try {
@@ -140,6 +144,34 @@ async function upload(env, url, bytes, credentials) {
   } finally {
     env.clearTimeout(timer);
   }
+}
+
+/**
+ * Time-boxed upload: growing chunks, one after another, until `total` bytes, `UP_CHUNKS_MAX`
+ * chunks or `budget` ms; later chunks shrink to what the measured rate can send in the time left.
+ * Resolves to the wall time from the first chunk's start to the last successful chunk's end, or
+ * null when no chunk succeeded. A failed chunk ends the loop. Never rejects.
+ */
+async function upload(env, url, total, budget, credentials) {
+  const t0 = env.perfNow();
+  let sent = 0;
+  let rate = 0; // bytes per ms of the previous chunk
+  let end = null;
+  for (let n = 0; n < UP_CHUNKS_MAX && sent < total; n++) {
+    let size = Math.min(UP_RAMP[Math.min(n, UP_RAMP.length - 1)], total - sent);
+    if (n > 0) {
+      const left = budget - (env.perfNow() - t0);
+      if (left <= 0) break;
+      size = Math.min(size, Math.floor(rate * left));
+      if (size < UP_MIN) break;
+    }
+    const ms = await uploadChunk(env, url, size, credentials);
+    if (ms === null) break;
+    sent += size;
+    rate = size / ms;
+    end = env.perfNow();
+  }
+  return end === null ? null : end - t0;
 }
 
 /** `heavy` is only valid as the reply to a probe answer (`allowHeavy`). */
@@ -257,7 +289,7 @@ async function attempt(cfg, env) {
   const up = next.up;
   // The upload runs on the main thread while the worker solves.
   const uploading = up && isPath(up.api) && Number.isInteger(up.bytes) && up.bytes > 0 && up.bytes <= UP_MAX
-    ? upload(env, cfg.origin + up.api, up.bytes, creds)
+    ? upload(env, cfg.origin + up.api, up.bytes, Number.isFinite(up.budget_ms) && up.budget_ms > 0 ? up.budget_ms : UP_BUDGET_MS, creds)
     : Promise.resolve(null);
   const [heavyNonces, upMs] = await Promise.all([
     solveInWorker(env, { prefix: b64uDecode(next.prefix), bits: next.bits, count: next.count, mem: next.mem }),
