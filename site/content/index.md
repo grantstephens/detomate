@@ -30,7 +30,7 @@ A client leaves the funnel as soon as its score is low enough, and never moves b
 
 ## Status
 
-Detomate is early. The Rust core, the small and heavy puzzles, the standalone service, the browser client and a set of signal modules are built and tested. Thresholds and weights are not final. Every module on this site runs in record mode, which means it measures and never blocks. Humans are under-represented in the data so far, and field notes say where that limits what we can claim. The licence is to be announced and the repository is private for now. See the [roadmap](/roadmap/) and [field notes](/field-notes/).
+Detomate is early. The Rust core, the small and heavy puzzles, the standalone service, the browser client and a set of signal modules are built and tested. Thresholds and weights are not final. Every module on this site runs in record mode, which means it measures and never blocks. Humans are under-represented in the data so far, and field notes say where that limits what we can claim. The licence is to be announced; the [repository](https://github.com/grantstephens/detomate) is public. See the [roadmap](/roadmap/) and [field notes](/field-notes/).
 
 No signal is foolproof and a determined attacker can get round any of them. Detomate aims to make each request cost more, and the cheapest route past it as expensive as possible. It does not prove a client is human.
 

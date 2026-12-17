@@ -7,9 +7,13 @@ secret_file = "/data/secret"   # created on first start inside the volume
 cookie_secure = true
 
 [net]
-# The docker network and the Nginx Proxy Manager host; the client address is the rightmost
-# X-Forwarded-For entry not listed here. It is used for network lookups only and never stored.
-trusted_proxies = ["172.16.0.0/12", "192.0.2.10/32"]
+# Every private range: the compose network, the Nginx Proxy Manager host. The client address is the
+# rightmost X-Forwarded-For entry not listed here. It is used for network lookups only and never
+# stored. Docker hands out 172.16/12, 192.168/16 and 10/8 subnets depending on the host's address
+# pools (this stack landed on 10.99.0.0/20), and a peer outside this list has its forwarded
+# address ignored, so every visitor then reads as an unknown private address. This is safe: the
+# service publishes no port, so only the site container can reach it.
+trusted_proxies = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
 asn_tsv = "/app/net/ip2asn-combined.tsv"
 geo_dir = "/app/net/geo"
 asn_types = "/app/net/peeringdb-net.json"
