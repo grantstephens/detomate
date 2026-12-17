@@ -14,7 +14,7 @@ Detomate is early. This page separates what exists from what is planned. Planned
 - **Version:** {{version}}, published as container images at `ghcr.io/grantstephens/detomate` and `ghcr.io/grantstephens/detomate-site`.
 - **Licence:** to be announced. The design intends AGPL for the core with a written exception for plugins and wrappers that use its interface, but the wording needs a lawyer and nothing is decided.
 - **Repository:** [github.com/grantstephens/detomate](https://github.com/grantstephens/detomate), public.
-- **Contact:** {{contact}}.
+- **Contact:** [{{contact}}](mailto:{{contact}}).
 
 ## Built
 
