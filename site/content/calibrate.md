@@ -29,7 +29,7 @@ This site runs Detomate in record mode. It never blocks, delays or changes what 
 - Each page view is passively logged by the server, including from crawlers and visitors without JavaScript.
 - If you have JavaScript on, a script loads in the background after the page has finished loading, once per browser per 12 hours (a check that is cut short, for example because you click to another page quickly, is retried, at most three times an hour). It runs the checks described in [how it works](/how-it-works/): round-trip pings, a few hardware probes, a small puzzle, a heavy puzzle and an upload test of up to 512 KiB. You see nothing, and its outcome is ignored.
 - The site also keeps ordinary visitor statistics (which pages are viewed, the referrer, browser, device type, country) in an [Umami](https://umami.is) server the owner runs on a `hub13.xyz` address. It uses no cookies. See the [privacy notice](/privacy/#visitor-statistics-umami).
-- Nothing is measured, and no statistics are collected, if you have opted out, or if your browser sends Global Privacy Control or Do Not Track.
+- Nothing is measured, and no statistics are collected, if you have opted out, or if your browser sends Global Privacy Control or Do Not Track. The one exception is a calibration run you start from [the calibration link](/calibrate/start/): it pauses your opt-out for that run only, tells you so first, and "Stop" keeps it.
 
 [What is stored](/data/) lists every field, and the [privacy notice](/privacy/) explains purposes and your rights. Your IP address is used for network lookups and is never written to disk.
 
