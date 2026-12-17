@@ -1,0 +1,68 @@
+# Deploying the Detomate site
+
+The site runs as one Portainer stack of two images that CI publishes to ghcr.io when a `v*.*.*` tag is pushed:
+
+| Image | What it is |
+|---|---|
+| `ghcr.io/grantstephens/detomate-site` | nginx (unprivileged) serving the static pages; mirrors every page view to the service and proxies the widget's allow-listed endpoints |
+| `ghcr.io/grantstephens/detomate` | the Rust service in record mode with `deploy/detomate.prod.toml` baked in as its config, plus the client assets and the network data |
+
+`compose.example.yml` is the stack. Only `site` publishes a port, bound to the LAN address; `detomate` publishes none, so the admin and verify endpoints cannot be reached from outside.
+
+## First deploy
+
+1. Make the two packages pullable from the Docker host (public, or a `docker login ghcr.io` with a read-only token).
+2. In Portainer: Stacks, Add stack, Web editor, paste `compose.example.yml`. Set `SITE_BIND`, `SITE_PORT` in the environment section if the defaults (`192.0.2.56`, `8089`) are not right. Pin both image tags to the same version (for example `:0.1.0`).
+3. Deploy. `docker ps` should show both containers `healthy` within about a minute.
+4. In Nginx Proxy Manager add a proxy host:
+   - Domain `detomate.hub13.xyz`, scheme `http`, forward to `${SITE_BIND}:${SITE_PORT}`.
+   - Cache assets off, block common exploits on, **websockets off**.
+   - SSL: request or attach a certificate, force SSL. HTTP/2: leave it however the other hosts are set (this site has no websockets, so the NPM HTTP/2 gotcha in `home server/proxmox.md` does not apply).
+   - Cloudflare DNS: proxied (orange cloud) A/AAAA record for `detomate.hub13.xyz`. Real visitor addresses arrive in `CF-Connecting-IP`; NPM must pass them on as `X-Forwarded-For` (its default "real IP from Cloudflare" handling does this). The service treats `172.16.0.0/12` and `192.0.2.10` (NPM) as trusted proxies and takes the rightmost address that is not one of them; change `trusted_proxies` in `detomate.prod.toml` and rebuild if NPM moves.
+   - **Upload test:** the widget's `/__detomate/api/up/<load>` upload is timed by the service, so a proxy that buffers the request body hides the visitor's real upload speed. The site's nginx already passes it through unbuffered (`proxy_request_buffering off`). In NPM's Advanced tab add:
+     ```
+     location ~ ^/__detomate/api/up/ {
+         proxy_request_buffering off;
+         proxy_http_version 1.1;
+         proxy_pass $forward_scheme://$server:$port;
+     }
+     ```
+     Cloudflare itself streams small request bodies without noticeably distorting the timing; if the recorded upload rates look suspiciously uniform, look here first.
+
+## Checks after a deploy
+
+```
+curl -sI https://detomate.hub13.xyz/ | head -5            # 200, CSP and nosniff present
+curl -s -o /dev/null -w '%{http_code}\n' https://detomate.hub13.xyz/__detomate/admin/mix      # 404
+curl -s -o /dev/null -w '%{http_code}\n' https://detomate.hub13.xyz/__detomate/check         # 404
+docker exec <detomate container> ls /data/record                                              # record-YYYYMMDD.jsonl appears after the first visit
+```
+
+Browse the site once from a normal browser, then confirm that file has a passive line, and later probe and heavy lines (the widget runs after the page has loaded).
+
+## Pulling the data
+
+Records are JSON lines in the `detomate-data` volume, one file per UTC day, never containing an address.
+
+```
+docker cp <detomate container>:/data/record ./record        # everything
+docker cp <detomate container>:/data/record/record-20261216.jsonl .   # one day
+```
+
+Old days compress well. A weekly cron on the Docker host that gzips files older than 7 days is safe (the service only appends to today's file):
+
+```
+find /var/lib/docker/volumes/<stack>_detomate-data/_data/record -name 'record-*.jsonl' -mtime +7 -exec gzip {} +
+```
+
+**Delete everything:** stop the stack, `docker volume rm <stack>_detomate-data`, start it again. This also resets `/data/secret`, so passes issued before then stop verifying, which only matters for visitors holding one. The privacy page says retention is until deleted; keep that true.
+
+## Updating and rollback
+
+- Watchtower (scope `hourly`) updates both containers when a new `latest` or the pinned tag moves. For a controlled update, change the two image tags in the Portainer stack and redeploy through Portainer's stack API or UI. Never edit the compose file on the host by hand; Portainer will overwrite it.
+- Rollback: set both tags back to the previous version and redeploy. The volume is compatible across versions that share a record format; the service ignores unknown config keys' absence but not their presence, so keep `detomate.prod.toml` and the image in step (they are, since the config is baked into the image).
+- The network data (ASN, geolocation, hosting ranges) is fetched when the image is built, so refreshing it means releasing a new tag.
+
+## Opt-out and labels
+
+Visitors opt out at `/privacy/#opt-out` (cookie `detomate_optout`); the `Sec-GPC: 1` and `DNT: 1` headers are honoured too. Both skip the mirror and the widget. `/calibrate/` sets the `dlabel` cookie that ends up as the record's `label`, which is how known humans are tagged for tuning. Nothing else in the stack sets a cookie.

@@ -1,0 +1,90 @@
+---
+title: Privacy notice
+description: Plain-language privacy notice for this site - what the measurement is for, the legal basis, your opt-out, cookies, and your rights.
+section: legal
+order: 20
+---
+
+# Privacy notice
+
+This site is a documentation and demonstration site for {{name}}, a bot-detection system. It also runs that system on its own visitors, to collect the data needed to tune it. This notice explains that in plain language. [What is stored](/data/) gives the technical detail, field by field.
+
+## Who is responsible
+
+The person who runs this site is the controller of the measurement data. Contact: {{contact}}.
+
+## What this is for
+
+One purpose: calibrating a bot-detection system. To set its thresholds, the system needs to see what real people's browsers look like next to automated ones. This site is where that is measured.
+
+It is not used for advertising, analytics about you, profiling, or tracking you from one visit to the next. It does not block, slow down or change anything you see. There are no third-party scripts, fonts, analytics or trackers on this site.
+
+## What is collected, briefly
+
+For each page view, and for a short background check that runs once per browser per 12 hours, one line is stored: your browser's user agent, the network and country of your address, some timings and hardware facts your browser reports (such as your processor type, graphics renderer and time zone), and the scores the system gave. **Your IP address is not stored.** Nor is the page you looked at, anything you typed, or any identifier. The full list is on [What is stored](/data/).
+
+## Why this is allowed: legitimate interests
+
+The legal basis is legitimate interests. In plain terms:
+
+- **The interest.** The owner needs real-world measurements to build and tune bot detection that works and that does not wrongly challenge people. Test data from the owner's own machines is not enough, because real visitors' browsers, networks and phones differ.
+- **Why it is necessary.** The measurement has to come from real browsers on real networks. The data kept is the minimum that lets the owner tune the system. The address is dropped, nothing identifies a visitor, and the page content is not read.
+- **The balance.** A visit is not changed, delayed or blocked by this. No decision is made about you. The data cannot be used to follow you around, because lines are not linked to each other or to you. You are told on every page, in the footer, and you can stop it at any time with one click. Browser signals that mean "do not track me" are honoured automatically.
+- **The honest limits.** A user agent, a network, a time zone and some hardware facts together can be distinctive, in the way that browser fingerprints are. Nothing here tries to link lines to each other and no mechanism for doing so is built, but the data is not strictly anonymous. That is why it is kept private, why the address is dropped, and why you can opt out.
+
+If you disagree with this balance, you can object (see below) or opt out.
+
+## Opting out {#opt-out}
+
+Stop the measurement for this browser with one click. It sets a cookie called `detomate_optout`, which lasts a year. While it is set, the copy of the page request is not sent to the measurement service and the background check does not run.
+
+<p>
+<button type="button" data-optout="on">Don't measure me</button>
+<button type="button" data-optout="off">Measure me again</button>
+<span data-status role="status"></span>
+</p>
+
+If the buttons do not work (for instance, with scripts off), these links do the same: [opt out](/opt-out/on) and [opt back in](/opt-out/off). Each sets or clears the cookie and brings you back here.
+
+Opting out costs you nothing and changes nothing on the site. You can also opt out without a cookie: browsers that send **Global Privacy Control** (`Sec-GPC: 1`) or **Do Not Track** (`DNT: 1`), or report them to the page through `navigator.globalPrivacyControl` or `navigator.doNotTrack`, are treated as opted out automatically. In that case the copy of the page request is not sent to the measurement service either. This is done on the server, so it works even with scripts off.
+
+Opting out does not remove lines already stored. For that, see "Your rights" below.
+
+## Cookies
+
+This site sets at most two cookies, both only when you ask for them, and nothing else:
+
+| Cookie | Set when | Contents | Lasts |
+|---|---|---|---|
+| `detomate_optout` | You press "Don't measure me". | `1` | One year |
+| `dlabel` | You press one of the "I'm a person on a …" buttons on [Help tune Detomate](/calibrate/). | `human-desktop`, `human-phone` or `human-tablet` | One day, or until you press "Clear my label" |
+
+Both are plain text, limited to this site and sent over HTTPS only. The first is the only way to remember your opt-out. The second tells the measurement service that a person on that kind of device made the visit, so that your lines carry that label. There are no tracking or advertising cookies, and the site does not use `localStorage` to identify you. The background check stores one timestamp in your browser's `localStorage` (`detomate-measured`), so it runs at most once every 12 hours. It identifies nothing, and clearing your site data removes it.
+
+## Who else is involved
+
+- **Cloudflare** sits in front of this site and delivers pages. It necessarily sees your IP address and requests, under its own terms.
+- **The hosting** is the owner's own server. There is no other processor, and no data is sent to advertisers, analytics companies or other third parties.
+- The owner's web server and proxy may also write ordinary operational logs, which can contain IP addresses. These are not used for the measurement and are not joined to the stored lines.
+
+## How long it is kept
+
+Measurement lines are kept until they are deleted. There is no automatic expiry. The owner keeps them so the system can be re-tuned against old data, and deletes them on a valid request or if the project ends.
+
+## Your rights
+
+You can ask the owner to:
+
+- **tell you** what is held about you (access);
+- **delete** it (erasure);
+- **stop** using it, for this or future visits (objection). Opting out above does this for future visits.
+
+You can also ask about correction or restriction, though neither is likely to matter for this kind of data. If you are not satisfied with the answer you can complain to your data protection authority.
+
+**How to ask:** write to {{contact}}.
+
+**The honest note about finding your lines.** The stored lines carry no name, address, account or other identifier. That protects you, and it makes them hard to find. To locate yours, the owner needs the approximate time of your visit (a day and the hour are enough) and your browser's user agent string. A line can then be matched on those two. This will find lines that match, not proof that they are yours: another visitor with the same browser may have the same user agent. If you cannot give those details, the owner cannot reliably find your lines, and cannot honestly claim to have deleted them. The reliable way to avoid being measured is to opt out before visiting.
+
+## Changes to this notice
+
+This notice and [What is stored](/data/) are kept in step with what the code records. If the data changes, they change with it.

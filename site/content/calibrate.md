@@ -1,0 +1,50 @@
+---
+title: Help tune Detomate
+description: This site runs Detomate in record mode on its own visitors. See what happens when you visit, label your device so the data has ground truth, or opt out.
+section: project
+order: 4
+---
+
+# Help tune Detomate
+
+{{name}} sets its thresholds and weights from measurements. Most of the data so far comes from bots we ran ourselves and a handful of human sessions. What we most need is real visits from real people on a range of devices and networks.
+
+## What happens when you visit
+
+This site runs Detomate in record mode. It never blocks, delays or changes what you see.
+
+- Each page view is passively logged by the server, including from crawlers and visitors without JavaScript.
+- If you have JavaScript on, a script loads in the background after the page has finished loading, at most once per browser per 12 hours. It runs the checks described in [how it works](/how-it-works/): round-trip pings, a few hardware probes, a small puzzle, a heavy puzzle and an upload test of up to 512 KiB. You see nothing, and its outcome is ignored.
+- Nothing is measured if you have opted out, or if your browser sends Global Privacy Control or Do Not Track.
+
+[What is stored](/data/) lists every field, and the [privacy notice](/privacy/) explains purposes and your rights. Your IP address is used for network lookups and is never written to disk.
+
+## What we do with it
+
+The data is used to calibrate a bot-detection system: to see how real browsers, phones and networks behave, so that default weights and thresholds do not wrongly accuse people. It is not used to follow or profile individuals. So far the measurements have led to the fixes described in [field notes](/field-notes/).
+
+## Tell us what you are
+
+If you are a person using this device, a label gives the data ground truth. Pick the one that fits. It sets a cookie called `dlabel` for 24 hours, and it is attached to records made while it is set. It is only used for this.
+
+<p>
+<button type="button" data-dlabel="human-desktop">I'm a person on a desktop or laptop</button>
+<button type="button" data-dlabel="human-phone">I'm a person on a phone</button>
+<button type="button" data-dlabel="human-tablet">I'm a person on a tablet</button>
+<button type="button" data-dlabel="clear">Clear my label</button>
+<span data-status role="status"></span>
+</p>
+
+Visit a few more pages, from different networks if you can (home wifi, mobile data, a VPN). Labels need JavaScript to be set.
+
+## Opt out
+
+You can stop all measurement at any time. This sets a cookie called `detomate_optout` for a year. The server and your browser both honour it.
+
+<p>
+<button type="button" data-optout="on">Don't measure me</button>
+<button type="button" data-optout="off">Measure me again</button>
+<span data-status role="status"></span>
+</p>
+
+The same choice is in the footer of every page, and at [the privacy notice](/privacy/#opt-out). Records already collected stay until deleted; the [privacy notice](/privacy/) says how to ask.

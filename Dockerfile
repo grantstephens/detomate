@@ -1,0 +1,55 @@
+# syntax=docker/dockerfile:1
+
+# Stage 1: the browser client (client/dist), built with wasm-pack and binaryen via client/build.sh.
+FROM rust:1-bookworm AS client
+# binaryen is pinned (not apt): Debian's v111 breaks the wasm-bindgen externref table, see
+# client/install-binaryen.sh.
+COPY client/install-binaryen.sh /usr/local/bin/install-binaryen.sh
+RUN install-binaryen.sh /opt/binaryen
+ENV PATH=/opt/binaryen/bin:$PATH
+RUN rustup target add wasm32-unknown-unknown
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo install wasm-pack --locked
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY client ./client
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    ./client/build.sh
+
+# Stage 2: the service binary.
+FROM rust:1-bookworm AS service
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --locked -p detomate-service \
+    && cp target/release/detomate-service /detomate-service
+
+# Stage 3: network data (iptoasn, DB-IP, RIR files, PeeringDB, AWS/GCP/Cloudflare ranges).
+# No X4BNet lists: they carry no licence. The vpn directory holds only an empty list file (fetch.sh's
+# closing `wc` fails under pipefail when vpn/*.txt matches nothing).
+FROM debian:bookworm-slim AS netdata
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates jq \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app/net
+COPY demo/data/fetch.sh ./fetch.sh
+RUN mkdir -p vpn && : > vpn/empty.txt && ./fetch.sh && rm fetch.sh
+# /data is created here so the nonroot user owns it when a named volume is first mounted over it.
+RUN mkdir -p /data/record
+
+FROM gcr.io/distroless/cc-debian12:nonroot
+COPY --from=service /detomate-service /app/detomate-service
+COPY --from=client /src/client/dist /app/client/dist
+COPY --from=netdata /app/net /app/net
+COPY deploy/detomate.prod.toml /app/detomate.toml
+COPY --from=netdata --chown=65532:65532 /data /data
+USER nonroot:nonroot
+EXPOSE 8787
+VOLUME ["/data"]
+# The runtime image has no shell or curl, so the binary probes itself.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 CMD ["/app/detomate-service", "healthcheck", "--config", "/app/detomate.toml"]
+ENTRYPOINT ["/app/detomate-service"]
+CMD ["--config", "/app/detomate.toml"]

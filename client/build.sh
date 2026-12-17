@@ -21,6 +21,14 @@ wasm-pack build "$root/crates/detomate-client" --target web --release --no-opt -
     --no-typescript --out-dir "$work/pkg" --out-name client
 
 if command -v wasm-opt >/dev/null 2>&1; then
+    # Old binaryen mangles the externref table and the client then fails at start-up.
+    # Keep in step with client/install-binaryen.sh.
+    min_wasm_opt=132
+    have_wasm_opt="$(wasm-opt --version | sed -n 's/.*(version_\([0-9]*\)).*/\1/p')"
+    if [ "${have_wasm_opt:-0}" -lt "$min_wasm_opt" ]; then
+        echo "error: wasm-opt version_${have_wasm_opt:-unknown} is older than version_${min_wasm_opt}; run client/install-binaryen.sh DIR and put DIR/bin on PATH" >&2
+        exit 1
+    fi
     wasm-opt -Oz -o "$work/client_bg.opt.wasm" "$work/pkg/client_bg.wasm"
     mv "$work/client_bg.opt.wasm" "$work/pkg/client_bg.wasm"
 else

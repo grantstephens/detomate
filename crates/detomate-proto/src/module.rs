@@ -101,7 +101,13 @@ pub struct ModuleInput {
 
 impl ModuleInput {
     pub fn new(stage: Stage, now_ms: u64, sig: Signals) -> Self {
-        Self { v: PROTO_VERSION, stage, now_ms, sig, cli: None }
+        Self {
+            v: PROTO_VERSION,
+            stage,
+            now_ms,
+            sig,
+            cli: None,
+        }
     }
 }
 
@@ -143,10 +149,18 @@ pub struct ModuleOutput {
 
 impl ModuleOutput {
     pub fn evidence(ev: Vec<Evidence>) -> Self {
-        Self { v: PROTO_VERSION, ev, no: None }
+        Self {
+            v: PROTO_VERSION,
+            ev,
+            no: None,
+        }
     }
 
     pub fn no_opinion(kind: NoOpinion) -> Self {
-        Self { v: PROTO_VERSION, ev: Vec::new(), no: Some(kind) }
+        Self {
+            v: PROTO_VERSION,
+            ev: Vec::new(),
+            no: Some(kind),
+        }
     }
 }

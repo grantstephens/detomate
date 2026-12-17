@@ -35,7 +35,9 @@ pub fn validate_decl(d: &ModuleDecl) -> Result<(), ValidationError> {
     }
     let name_ok = !d.n.is_empty()
         && d.n.len() <= 64
-        && d.n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        && d.n
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
     if !name_ok {
         return Err(ValidationError::Name);
     }
@@ -98,7 +100,13 @@ mod tests {
     }
 
     fn ev(strength: f32, feed: Feed) -> Evidence {
-        Evidence { val: Value::Nil, dir: Direction::Bot, feed, str: strength, why: "x".into() }
+        Evidence {
+            val: Value::Nil,
+            dir: Direction::Bot,
+            feed,
+            str: strength,
+            why: "x".into(),
+        }
     }
 
     #[test]
@@ -112,13 +120,19 @@ mod tests {
     #[test]
     fn rejects_undeclared_feed() {
         let o = ModuleOutput::evidence(vec![ev(0.5, Feed::Proxy)]);
-        assert_eq!(validate_output(&decl(), &o), Err(ValidationError::UndeclaredFeed));
+        assert_eq!(
+            validate_output(&decl(), &o),
+            Err(ValidationError::UndeclaredFeed)
+        );
     }
 
     #[test]
     fn rejects_two_items_for_one_feed() {
         let o = ModuleOutput::evidence(vec![ev(0.5, Feed::Bot), ev(0.5, Feed::Bot)]);
-        assert_eq!(validate_output(&decl(), &o), Err(ValidationError::DuplicateFeed));
+        assert_eq!(
+            validate_output(&decl(), &o),
+            Err(ValidationError::DuplicateFeed)
+        );
     }
 
     #[test]
@@ -145,6 +159,9 @@ mod tests {
         assert_eq!(validate_decl(&decl()), Ok(()));
         let o = ModuleOutput::evidence(vec![ev(0.5, Feed::Bot)]);
         assert_eq!(validate_output(&decl(), &o), Ok(()));
-        assert_eq!(validate_output(&decl(), &ModuleOutput::no_opinion(NoOpinion::NoAnswer)), Ok(()));
+        assert_eq!(
+            validate_output(&decl(), &ModuleOutput::no_opinion(NoOpinion::NoAnswer)),
+            Ok(())
+        );
     }
 }

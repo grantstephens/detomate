@@ -43,7 +43,9 @@ where
     let from_json: T = serde_json::from_value(c.json.clone()).map_err(|e| format!("json: {e}"))?;
     let from_hex: T = decode(bytes, max).map_err(|e| format!("hex: {e}"))?;
     if from_json != from_hex {
-        return Err(format!("json and hex decode differently:\n json {from_json:?}\n hex  {from_hex:?}"));
+        return Err(format!(
+            "json and hex decode differently:\n json {from_json:?}\n hex  {from_hex:?}"
+        ));
     }
     Ok(from_hex)
 }
@@ -51,9 +53,27 @@ where
 fn run_case(c: &mut WireCase, bless: bool) -> Result<(), String> {
     if bless {
         c.hex = match c.kind.as_str() {
-            "decl" => hex::encode(encode(&serde_json::from_value::<ModuleDecl>(c.json.clone()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?),
-            "input" => hex::encode(encode(&serde_json::from_value::<ModuleInput>(c.json.clone()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?),
-            "output" => hex::encode(encode(&serde_json::from_value::<ModuleOutput>(c.json.clone()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?),
+            "decl" => hex::encode(
+                encode(
+                    &serde_json::from_value::<ModuleDecl>(c.json.clone())
+                        .map_err(|e| e.to_string())?,
+                )
+                .map_err(|e| e.to_string())?,
+            ),
+            "input" => hex::encode(
+                encode(
+                    &serde_json::from_value::<ModuleInput>(c.json.clone())
+                        .map_err(|e| e.to_string())?,
+                )
+                .map_err(|e| e.to_string())?,
+            ),
+            "output" => hex::encode(
+                encode(
+                    &serde_json::from_value::<ModuleOutput>(c.json.clone())
+                        .map_err(|e| e.to_string())?,
+                )
+                .map_err(|e| e.to_string())?,
+            ),
             k => return Err(format!("unknown kind {k}")),
         };
     }
@@ -69,8 +89,9 @@ fn run_case(c: &mut WireCase, bless: bool) -> Result<(), String> {
         }
         "output" => {
             let o: ModuleOutput = check(c, &bytes, MAX_OUTPUT_BYTES)?;
-            let decl: ModuleDecl = serde_json::from_value(c.decl.clone().ok_or("output case needs decl")?)
-                .map_err(|e| format!("decl: {e}"))?;
+            let decl: ModuleDecl =
+                serde_json::from_value(c.decl.clone().ok_or("output case needs decl")?)
+                    .map_err(|e| format!("decl: {e}"))?;
             validate_output(&decl, &o).err().map(|e| variant(&e))
         }
         k => return Err(format!("unknown kind {k}")),

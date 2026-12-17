@@ -1,0 +1,56 @@
+# Detomate docs + marketing site. Portainer: Stacks > Add stack > Web editor (or `docker compose up -d`).
+# Put the values in Portainer's "Environment variables" section or a local .env. Never commit real values.
+#
+# Two containers on a private network:
+#   site      nginx + the static pages; the ONLY one with a published port. It mirrors every page
+#             view to `detomate` (fire and forget) and proxies the widget's allow-listed endpoints.
+#   detomate  the Rust service in record mode. Writes visit records to the detomate-data volume.
+#             Publishes nothing, so /__detomate/admin/* is unreachable from outside the stack.
+#
+# Request path: browser -> Cloudflare -> Nginx Proxy Manager -> http://${SITE_BIND}:${SITE_PORT} (site).
+# See deploy/README.md for the NPM host settings.
+
+services:
+  site:
+    image: ghcr.io/grantstephens/detomate-site:latest   # pin a version tag (e.g. :0.1.0) in production
+    restart: unless-stopped
+    depends_on:
+      - detomate
+    ports:
+      - "${SITE_BIND:-192.0.2.56}:${SITE_PORT:-8089}:8080"   # LAN address only, never 0.0.0.0
+    networks: [internal]
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+      - com.centurylinklabs.watchtower.scope=hourly
+
+  detomate:
+    image: ghcr.io/grantstephens/detomate:latest         # pin the same version tag as `site`
+    restart: unless-stopped
+    # No `ports:`. Only `site` reaches it, by the service name `detomate` on port 8787.
+    networks: [internal]
+    volumes:
+      - detomate-data:/data   # /data/secret (signs tokens; keep it) and /data/record/record-YYYYMMDD.jsonl
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # Optional: licensed or extra network lists, mounted read-only over the empty defaults.
+    # volumes:
+    #   - ${DETOMATE_VPN_DIR}:/app/net/vpn:ro
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+      - com.centurylinklabs.watchtower.scope=hourly
+
+volumes:
+  detomate-data:
+
+networks:
+  internal: {}   # private to this stack; `site` reaches `detomate` here

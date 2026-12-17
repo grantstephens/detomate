@@ -86,11 +86,18 @@ pub fn check_case(case: &ScoreCase, got: &Scores) -> Result<(), String> {
         }
     }
     if got.reasons.len() != e.reasons.len() {
-        return Err(format!("expected {} reasons, got {}", e.reasons.len(), got.reasons.len()));
+        return Err(format!(
+            "expected {} reasons, got {}",
+            e.reasons.len(),
+            got.reasons.len()
+        ));
     }
     for (i, (g, x)) in got.reasons.iter().zip(&e.reasons).enumerate() {
         if g.m != x.m || !close(g.eff as f64, x.eff, case.tol) {
-            return Err(format!("reason {i}: expected {}:{}, got {}:{}", x.m, x.eff, g.m, g.eff));
+            return Err(format!(
+                "reason {i}: expected {}:{}, got {}:{}",
+                x.m, x.eff, g.m, g.eff
+            ));
         }
     }
     Ok(())
@@ -126,8 +133,10 @@ mod tests {
             let c: ScoreCase = serde_json::from_str(&std::fs::read_to_string(&p).unwrap())
                 .unwrap_or_else(|e| panic!("{}: {e}", p.display()));
             for m in &c.modules {
-                detomate_proto::validate_decl(&m.decl).unwrap_or_else(|e| panic!("{}: {e}", c.name));
-                detomate_proto::validate_output(&m.decl, &m.out).unwrap_or_else(|e| panic!("{}: {e}", c.name));
+                detomate_proto::validate_decl(&m.decl)
+                    .unwrap_or_else(|e| panic!("{}: {e}", c.name));
+                detomate_proto::validate_output(&m.decl, &m.out)
+                    .unwrap_or_else(|e| panic!("{}: {e}", c.name));
             }
         }
     }

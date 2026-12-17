@@ -7,6 +7,7 @@ pub mod config;
 pub mod flow;
 pub mod gates;
 pub mod geo;
+pub mod healthcheck;
 pub mod observe;
 pub mod prefixes;
 pub mod record;

@@ -1,0 +1,124 @@
+---
+title: What is stored
+description: Exactly what this site records about each visit - every field of a record line, an example, what is not stored, and how long it is kept.
+section: legal
+order: 10
+---
+
+# What is stored
+
+This site runs Detomate in record mode on its own visitors, to collect the data used to tune the system. This page lists everything that is written down. It is written from the code that writes it, and it is updated whenever that code changes. For the legal side (who is responsible, why this is allowed, your rights) see the [privacy notice](/privacy/). To stop it, use [the opt-out](/privacy/#opt-out).
+
+## The short version
+
+- One line of text per visit measurement, appended to a file on the site owner's own server.
+- Your **IP address is never written**. The service uses it to look up the network it belongs to (its ASN and country) and then drops it before the line is written.
+- A line holds your browser's user agent string, the network and country, some timings and hardware facts your browser reported, and the scores the system gave. Nothing in it names you.
+- Lines are kept until the owner deletes them. There is no automatic expiry.
+
+## When a line is written
+
+A line is written each time the service evaluates a visit:
+
+- **`passive`**: for every page view, including crawlers and visitors without JavaScript. The web server copies the page request to the service in the background. It only sees the request's headers.
+- **`probe`**: when your browser runs the small background check (unless you opted out), after the page has loaded.
+- **`heavy`**: when that check goes on to the second, larger puzzle and the upload test.
+
+Nothing you see is delayed by this, and the result of the check is ignored: nobody is blocked or shown a challenge.
+
+## The fields of a line
+
+A line is one JSON object with these top-level keys. All times are Unix milliseconds.
+
+| Key | Contents |
+|---|---|
+| `ts` | When the line was written. |
+| `stage` | `passive`, `probe` or `heavy`. |
+| `sig` | What the service learned from the request itself (below). |
+| `cli` | What your browser reported or the service measured for the check (below). Empty for `passive` lines. |
+| `scores` | The system's scores and the reasons for them (below). |
+| `label` | Only if you pressed a button on [Help tune Detomate](/calibrate/): the label you chose, such as `human-phone`. Otherwise absent. |
+
+### `sig`: the request
+
+| Key | Contents |
+|---|---|
+| `net` | `direct` or `cdn`: how the service was reached. `direct` on this site. |
+| `caps` | Four yes/no values (`script`, `udp`, `edge`, `direct`): which kinds of evidence were available. |
+| `ip` | **Always `null`.** The address is removed before writing. |
+| `tcp_rtt_us` | Round-trip time of the connection to the service. `null` on this site, because the connection is from the web server, not from you. |
+| `ttl` | Network hop limit. `null` on this site. |
+| `ja4`, `h2` | TLS and HTTP/2 fingerprints. `null` on this site, because nothing in front of it supplies them. |
+| `ua` | Your browser's `User-Agent` header, cut at 512 bytes. |
+| `asn` | The number of the network the address belongs to (your internet provider's, a mobile operator's, a hosting company's). |
+| `asn_class` | A guess at what kind of network that is: `residential`, `mobile`, `business`, `education`, `hosting`, `vpn` or `unknown`. |
+| `cc` | The country of the address, as a two-letter code. |
+| `ptr` | Reverse-DNS hostname. Always `null`: that lookup is not built. |
+| `hdr` | Request headers copied on an allow-list. This site's configuration has no allow-list, so it is always empty. |
+| `fetches` | Which of the check page's helper files (stylesheet, script, image, font, favicon) were fetched and how many milliseconds after the page was made. For `passive` lines, empty. |
+| `hidden` | When, and with what kind of request headers, a hidden address was fetched. Whether it came from a script. `null` if it never was. |
+
+### `cli`: the check
+
+Each key is a module name. These are the values the check records:
+
+| Module | Keys | What they are |
+|---|---|---|
+| `clock_tz_consistency` | `ts0`, `ts1`, `p0`, `p1`, `res`, `tz`, `srv_dt_ms` | Your browser's wall clock (`ts0`, `ts1`) and performance clock (`p0`, `p1`) at two moments, the smallest step of its timer (`res`), your **time zone name in full** (for example `Europe/London`), and the server's own measurement of the same interval. |
+| `hash_rate_vs_device` | `hps` | How fast your browser solved the small puzzle, in hashes per second. |
+| `heavy_rate_vs_probe` | `probe_hps`, `heavy_hps` | The first and second puzzle's hash rates. |
+| `heavy_rate_vs_device` | `heavy_hps` | The second puzzle's hash rate. |
+| `hardware_probes` | `nan`, `gl.renderer`, `gl.vendor`, `chase`, `cores`, `touch`, `mem`, `ms` | A number that tells x86 from ARM processors; your graphics driver's renderer and vendor strings (or `null` if there is no WebGL); the time of dependent memory loads at four sizes (`chase`); the number of processor cores, touch points and the device memory your browser reports; how long the probes took. |
+| `latency_probe` | `rtts`, `srv_rtts` | Up to six round-trip times in milliseconds, timed by your browser and by the server. |
+| `resource_fetch_coherence` | `html_age_ms` | How old the check page was when you answered. |
+| `upload_vs_network` | `bytes`, `ms`, `chunks`, `cli_ms` | How many bytes of random data the upload test received, how long it took on the server's clock and on yours, and in how many chunks. The data uploaded is random and is not stored. |
+
+### `scores`: the verdict
+
+| Key | Contents |
+|---|---|
+| `v`, `ver` | Format and scoring version. |
+| `stage` | As above. |
+| `bot`, `proxy`, `auto` | Three scores from 0 to 1. |
+| `reasons` | A list, one entry per finding: `m` (module), `feed` (`bot` or `proxy`), `dir` (`bot` or `human`), `mode` (`record`), `str` (confidence), `eff` (contribution, zero in record mode), `why` (a short phrase such as "residential or mobile network") and `val`, the raw numbers the finding rested on. |
+
+The `val` of a reason repeats numbers from `sig` and `cli`, in a short form. It also holds a few values derived from them: the continent part of your time zone (`Europe`, not the city), the device class taken from your user agent (`desktop`, `phone`, `tablet`), the ratio of the two puzzle rates, the minimum, median and spread of the round-trip times, and the upload speed in Mbit/s.
+
+## Example
+
+This is a real line, written during the project's own testing on the development demo (not by a visitor to this site), then redacted by hand. The only change is the network number, replaced by `64500`, a number reserved for documentation (the real one named an internet provider). The user agent, the country, the time zone and the timings are as recorded. It is a `heavy` line, so it is the longest kind.
+
+```json
+{"ts":1797482992324,"stage":"heavy","sig":{"net":"direct","caps":{"script":true,"udp":false,"edge":false,"direct":false},"ip":null,"tcp_rtt_us":null,"ttl":null,"ja4":null,"h2":null,"ua":"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36","asn":64500,"asn_class":"residential","cc":"GB","ptr":null,"hdr":{},"fetches":[{"k":"css","dt_ms":122},{"k":"image","dt_ms":123},{"k":"script","dt_ms":124},{"k":"favicon","dt_ms":328}],"hidden":{"dt_ms":836,"script_hdrs":true}},"cli":{"clock_tz_consistency":{"p0":804.8999999985099,"p1":954.89999999851,"res":0.09999999776482582,"srv_dt_ms":978,"ts0":1797482990988,"ts1":1797482991138,"tz":"Europe/London"},"hash_rate_vs_device":{"hps":461521.1267605634},"heavy_rate_vs_device":{"heavy_hps":2937187.6750700283},"heavy_rate_vs_probe":{"heavy_hps":2937187.6750700283,"probe_hps":461521.1267605634},"latency_probe":{"rtts":[226.39999999850988,131.09999999776483,38.19999999925494,36.5,111.59999999776484,35.80000000074506],"srv_rtts":[131,37,38,37,111]},"resource_fetch_coherence":{"html_age_ms":978},"upload_vs_network":{"bytes":524288,"cli_ms":271.70000000298023,"ms":216}},"scores":{"v":1,"ver":"1","stage":"heavy","bot":0.5,"proxy":0.5,"auto":0.5,"reasons":[{"m":"asn_geo_rdns","feed":"proxy","dir":"human","mode":"record","str":0.2,"eff":0.0,"why":"residential or mobile network","val":{"cls":"residential","asn":64500,"ptr":false}},{"m":"hash_rate_vs_device","feed":"bot","dir":"human","mode":"record","str":0.15,"eff":0.0,"why":"hash rate fits claimed device","val":{"hps":461521.1267605634,"dev":"desktop"}},{"m":"clock_tz_consistency","feed":"bot","dir":"human","mode":"record","str":0.15,"eff":0.0,"why":"clocks consistent","val":{"dw":150.0,"res":0.09999999776482582,"tz":"Europe"}},{"m":"clock_tz_consistency","feed":"proxy","dir":"human","mode":"record","str":0.2,"eff":0.0,"why":"timezone matches IP country","val":{"dw":150.0,"res":0.09999999776482582,"tz":"Europe"}},{"m":"hidden_url_timing","feed":"bot","dir":"human","mode":"record","str":0.3,"eff":0.0,"why":"script fired hidden request","val":{"dt":836,"scr":true}},{"m":"heavy_rate_vs_probe","feed":"bot","dir":"human","mode":"record","str":0.8,"eff":0.0,"why":"heavy solve matches the probe rate","val":{"r":6.364145658263306,"probe_hps":461521.1267605634,"heavy_hps":2937187.6750700283}},{"m":"heavy_rate_vs_device","feed":"bot","dir":"human","mode":"record","str":0.15,"eff":0.0,"why":"heavy solve rate fits claimed device","val":{"heavy_hps":2937187.6750700283,"dev":"desktop"}},{"m":"latency_probe","feed":"proxy","dir":"human","mode":"record","str":0.0,"eff":0.0,"why":"latency measured","val":{"srv_n":5,"srv_min":37.0,"srv_med":38.0,"srv_jit":41.47481163308641,"cli_n":6,"cli_min":35.80000000074506,"cli_med":74.89999999850988,"cli_jit":69.50119902969098}},{"m":"upload_vs_network","feed":"proxy","dir":"human","mode":"record","str":0.0,"eff":0.0,"why":"upload measured","val":{"bytes":524288.0,"ms":216.0,"mbps":19.418074074074074,"cli_ms":271.70000000298023,"cli_mbps":15.437261685513409,"net":"residential"}}]},"label":"human-desktop"}
+```
+
+Read it as: a Linux desktop Chrome, on a residential network in the UK, whose three helper files and favicon were fetched, which fetched the hidden address 836 ms in with script headers, solved the first puzzle at about 460 thousand hashes per second and the second at about 2.9 million, and uploaded 512 KiB in 216 ms. Every reason is in `record` mode, so `eff` is zero everywhere and the scores stay at the neutral 0.5.
+
+## What is not stored
+
+- **Your IP address.** Not in any field. Checked in the code: the recorder sets `ip` to empty before it serialises a line, and a test checks that an address handed to it does not appear in the file.
+- **The contents of any cookie.** The `detomate_optout` cookie is only looked for, never copied. The `dlabel` cookie's value, if you set one, becomes the `label` field, and nothing else is read from cookies.
+- **Pass cookies or pass notes.** This site does not issue them.
+- **The page you looked at.** No URL, path, query string, referrer, or anything else of the sort.
+- **Page content or anything you typed.** The check does not look at forms or text.
+- **Other request headers.** Apart from `User-Agent`, none are copied into a record line on this site.
+- **A user ID, session ID or any other identifier.** Lines carry none. See the note about finding your lines in the [privacy notice](/privacy/).
+- **The random data of the upload test.** The server counts it and drops it.
+
+Ordinary operations outside Detomate are a separate matter. Cloudflare, which sits in front of this site, necessarily handles your IP address to deliver pages, and the site owner's web server and proxy may keep ordinary operational logs. These are described in the [privacy notice](/privacy/); they are not part of the record lines.
+
+## How long it is kept
+
+Lines are kept until they are deleted. There is no automatic expiry. They are kept so that the parameters of the system can be re-tuned against old data when the rules change. The owner may compress old files, and deletes all of them if the project stops or on a valid request.
+
+## Who can see it
+
+The files are on the site owner's own server, readable only by the service and the owner. They are not published and not given to anyone. Summaries (counts, medians) may appear in the [field notes](/field-notes/); individual lines do not.
+
+## How it is used
+
+To tune a bot-detection system: to see what real people's browsers look like next to automated ones, and to choose weights and thresholds from that. It is not used for advertising, profiling or tracking you across visits, and it cannot be, because a line carries nothing that links it to another.
+
+## Asking for deletion
+
+Write to {{contact}}. Because lines carry no identifier, say roughly when you visited (a day and an hour is plenty) and give your browser's user agent string (visit any "what is my user agent" page, or give the browser and version). The owner can then find lines that match and delete them. It is not possible to prove that a matching line was yours, and that is the point of how it is designed. Details are in the [privacy notice](/privacy/).
