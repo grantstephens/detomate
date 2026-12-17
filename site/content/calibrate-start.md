@@ -1,6 +1,6 @@
 ---
 title: Calibrating
-description: A thirty-second automatic walk through this site that helps calibrate Detomate. It starts by itself, and you can stop it at any time.
+description: A one-minute automatic slide show that helps calibrate Detomate while explaining what is being measured. It starts by itself, and you can stop it at any time.
 section: project
 order: 6
 slug: calibrate/start
@@ -9,13 +9,13 @@ hidden: true
 
 # Thanks for helping
 
-This page calibrates {{name}} using your browser: it walks through a few pages of the site by itself, about thirty seconds in all, so that we can measure what a real browser on a real network looks like. You do not need to click anything. It starts after a short countdown, and a bar at the bottom of every page has a "Stop calibration" button.
+This page calibrates {{name}} using your browser. It plays six short slides by itself, about a minute in all, explaining what is being measured while it is measured, so that we can see what a real browser on a real network looks like. You do not need to click anything. It starts after a short countdown, and a bar at the bottom of every slide shows progress and has a "Stop calibration" button.
 
 <div data-calibrate-auto role="status" aria-live="polite">Calibration needs JavaScript. Without it, nothing here runs. You can read what is measured on <a href="/calibrate/">Help tune Detomate</a> instead.</div>
 
 ## What happens
 
-- Calibration visits six pages in this tab, waits on the first one for the background measurement to finish, and ends on a thank-you page.
+- Calibration shows six slides in this tab, waits on the first one for the background measurement to finish, and ends on a thank-you page. The slides are only reachable this way.
 - It uses the same checks as any visit to this site, described in [how it works](/how-it-works/): round-trip pings, a few hardware probes, a small puzzle, a heavy puzzle and an upload test of up to 512 KiB. You see nothing of them.
 - It does not run if your browser sends Global Privacy Control or Do Not Track, or if you opted out. [What is stored](/data/) lists every field, and the [privacy notice](/privacy/) has your rights.
 

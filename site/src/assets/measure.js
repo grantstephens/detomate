@@ -42,7 +42,10 @@
   var TRIES_WINDOW_MS = 60 * 60 * 1000;
   var MAX_TRIES = 3;
   var CALIBRATION_KEY = 'detomate-calibration'; // sessionStorage: {"n": next stop index, "t": started ms}
-  var CALIBRATION_STOPS = ['/', '/how-it-works/', '/docs/', '/field-notes/', '/research/', '/roadmap/'];
+  // Six slide pages (hidden: not in the menu or sitemap), reachable only through the run itself.
+  var CALIBRATION_STOPS = [1, 2, 3, 4, 5, 6].map(function (n) {
+    return '/calibrate/slides/' + n + '/';
+  });
   var CALIBRATION_END = '/calibrate/?calibration=done';
   var CALIBRATION_DONE_KEY = 'detomate-calibration-done'; // sessionStorage: this tab already ran calibration
   var CALIBRATION_AUTO_DELAY_MS = 5000; // visible countdown on /calibrate/start/ before it starts by itself
@@ -53,8 +56,8 @@
   };
   var CALIBRATION_MAX_AGE_MS = 15 * 60 * 1000;
   var CALIBRATION_FIRST_WAIT_MS = 25000; // longest wait on the first stop for the measurement to finish
-  var CALIBRATION_AFTER_DONE_MS = 2500; // dwell after the measurement finished
-  var CALIBRATION_DWELL_MS = 3000; // plain dwell on a page (plus up to 1.5 s of jitter)
+  var CALIBRATION_AFTER_DONE_MS = 800; // pause after the measurement finished, before moving on
+  var CALIBRATION_DWELL_MS = 9000; // reading time when a slide does not say (`data-slide-ms`)
   var UMAMI_SRC = 'https://a7s.hub13.xyz/script.js';
   var UMAMI_ID = 'a58bfa8e-5c6a-49b7-b2b9-81e478658664';
   var UMAMI_OFF_KEY = 'umami.disabled'; // Umami's documented switch: while set, its tracker sends nothing
@@ -154,6 +157,9 @@
       doc.addEventListener('prerenderingchange', scheduleMeasurement, { once: true });
       return;
     }
+    // The calibration start page only counts down. The checks run on slide 1, where the text explains
+    // them and the run waits for them; running them here too would be cut off by the redirect.
+    if (doc.querySelector('[data-calibrate-auto]')) return;
     if (optOutReason() || !dueForMeasurement()) return;
     function afterLoad() {
       if (typeof win.requestIdleCallback === 'function') {
@@ -254,15 +260,33 @@
     bar.setAttribute('role', 'status');
     bar.setAttribute('aria-live', 'polite');
     var text = doc.createElement('span');
-    text.textContent = 'Calibrating, page ' + (state.n + 1) + ' of ' + CALIBRATION_STOPS.length + '. It moves on by itself. ';
+    text.textContent = 'Calibrating, slide ' + (state.n + 1) + ' of ' + CALIBRATION_STOPS.length + '. It moves on by itself. ';
     var stop = doc.createElement('button');
     stop.type = 'button';
     stop.setAttribute('data-calibrate-stop', '');
     stop.textContent = 'Stop calibration';
     bar.appendChild(text);
     bar.appendChild(stop);
+    var track = doc.createElement('div');
+    track.className = 'calibrate-progress';
+    track.setAttribute('aria-hidden', 'true');
+    var fill = doc.createElement('span');
+    track.appendChild(fill);
+    bar.appendChild(track);
     doc.body.appendChild(bar);
+    bar.fill = fill;
     return bar;
+  }
+
+  // Fills the progress strip over `ms` milliseconds (CSSOM, so the CSP needs no inline style).
+  function calibrationProgress(bar, ms) {
+    if (!bar || !bar.fill) return;
+    bar.fill.style.transition = 'width ' + ms + 'ms linear';
+    win.requestAnimationFrame(function () {
+      win.requestAnimationFrame(function () {
+        bar.fill.style.width = '100%';
+      });
+    });
   }
 
   function stopCalibration() {
@@ -286,7 +310,7 @@
       calibrationWrite(null); // opted out, or the visitor left the planned path: calibration is over
       return;
     }
-    calibrationBanner(state);
+    var bar = calibrationBanner(state);
     var verified = state.g === true;
     if (!verified) {
       watchGesture(function () {
@@ -314,17 +338,37 @@
         win.location.assign(CALIBRATION_STOPS[next]);
       }
     }
-    var dwell = CALIBRATION_DWELL_MS + Math.floor(Math.random() * 1500);
-    if (firstWait) {
-      // The measurement is what this page is for: leaving early aborts it. Wait for it to finish
-      // (the widget announces that), then linger a moment; give up after CALIBRATION_FIRST_WAIT_MS.
-      doc.addEventListener('detomate:pass', function () {
-        win.setTimeout(advance, CALIBRATION_AFTER_DONE_MS);
-      }, { once: true });
-      win.setTimeout(advance, CALIBRATION_FIRST_WAIT_MS);
-    } else {
-      win.setTimeout(advance, dwell);
+    // Reading time of this slide, then move on. On the first slide the measurement is what the page
+    // is for (leaving early aborts it), so it also waits for the widget to announce it finished,
+    // giving up after CALIBRATION_FIRST_WAIT_MS.
+    var slide = doc.querySelector('[data-slide-ms]');
+    var dwell = slide ? Number(slide.getAttribute('data-slide-ms')) : NaN;
+    if (!(dwell >= 2000 && dwell <= 30000)) dwell = CALIBRATION_DWELL_MS;
+    var read = false;
+    var checked = !firstWait;
+    var status = doc.querySelector('[data-calibrate-status]');
+    function ready() {
+      if (read && checked) advance();
     }
+    if (status) {
+      status.textContent = firstWait ? 'Running the checks now\u2026' : 'The checks for this browser are already done.';
+    }
+    if (firstWait) {
+      doc.addEventListener('detomate:pass', function () {
+        if (status) status.textContent = 'The checks have finished.';
+        checked = true;
+        win.setTimeout(ready, CALIBRATION_AFTER_DONE_MS);
+      }, { once: true });
+      win.setTimeout(function () {
+        checked = true;
+        ready();
+      }, CALIBRATION_FIRST_WAIT_MS);
+    }
+    calibrationProgress(bar, dwell);
+    win.setTimeout(function () {
+      read = true;
+      ready();
+    }, dwell);
   }
 
   function showCalibrationEnd() {
