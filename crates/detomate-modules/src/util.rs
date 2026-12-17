@@ -1,8 +1,27 @@
 //! Small builders and payload readers shared by the modules.
 
 use detomate_proto::{
-    Direction, Evidence, Feed, ModuleDecl, Need, PROTO_VERSION, Silence, Stage, Value,
+    AsnClass, Direction, Evidence, Feed, ModuleDecl, Need, PROTO_VERSION, Silence, Stage, Value,
 };
+
+/// The class of the address as a lowercase word, `unknown` when there is none.
+pub fn class_name(c: Option<AsnClass>) -> &'static str {
+    match c {
+        Some(AsnClass::Residential) => "residential",
+        Some(AsnClass::Mobile) => "mobile",
+        Some(AsnClass::Business) => "business",
+        Some(AsnClass::Education) => "education",
+        Some(AsnClass::Hosting) => "hosting",
+        Some(AsnClass::Vpn) => "vpn",
+        Some(AsnClass::Unknown) | None => "unknown",
+    }
+}
+
+/// Whether the address belongs to a residential or mobile access network, the only classes the
+/// line-speed rules of `latency_probe` and `upload_vs_network` speak for.
+pub fn is_access_line(c: Option<AsnClass>) -> bool {
+    matches!(c, Some(AsnClass::Residential | AsnClass::Mobile))
+}
 
 /// Build a declaration (`v` and `ver` filled in).
 pub fn decl(

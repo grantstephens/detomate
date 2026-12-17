@@ -2,9 +2,11 @@
 //! client (`cli["latency_probe"]["rtts"]`) and by the server from the gaps between the pings'
 //! arrivals (`srv_rtts`, injected by the service). Rules: docs/contracts/modules.md, section 9.
 //!
-//! Data first: the evidence has zero strength and carries the measurement in `val`, so every
-//! load becomes a datapoint in record mode and nothing moves a score until a rule is added
-//! from data.
+//! The evidence always carries the measurement in `val`, so every load is a datapoint. Its strength
+//! is zero except for one small human-direction rule: on a residential or mobile address, a
+//! server-measured round trip inside the span real access lines gave counts as "consistent with an
+//! access line". It speaks only for those classes: a VPN's 250-460 ms or a datacenter's 25 ms say
+//! nothing without knowing where the address is.
 
 use detomate_core::Module;
 use detomate_proto::{
@@ -12,6 +14,15 @@ use detomate_proto::{
 };
 
 use crate::util;
+
+// UNVERIFIED: set from the first datapoints (docs/plan.md, "Wired fixed-line client"); recalibrate.
+// Server-measured minimum round trips on access lines: wired home 33-34 ms, phone on home wifi
+// 48-55, phone on mobile 80-146. The server sits near the humans measured, so this is a UK-local span.
+const RTT_BAND: (f64, f64) = (15.0, 150.0);
+/// Fewer server-measured round trips than this are too thin to judge (a slow link gets few pings).
+const MIN_SAMPLES: usize = 3;
+// UNVERIFIED: small on purpose; with weight 0.4 this is 0.12 nats toward "not proxied".
+const HUMAN_STR: f32 = 0.3;
 
 pub struct LatencyProbe {
     decl: ModuleDecl,
@@ -92,12 +103,25 @@ impl Module for LatencyProbe {
         let mut pairs = Vec::with_capacity(8);
         stats("srv", &mut srv, &mut pairs);
         stats("cli", &mut cli, &mut pairs);
+        // `stats` sorted `srv`, so its first element is the minimum.
+        let fits = util::is_access_line(input.sig.asn_class)
+            && srv.len() >= MIN_SAMPLES
+            && (RTT_BAND.0..=RTT_BAND.1).contains(&srv[0]);
+        let (strength, why) = if fits {
+            (HUMAN_STR, "round trip fits a residential or mobile line")
+        } else {
+            (0.0, "latency measured")
+        };
+        pairs.push((
+            Value::from("net"),
+            Value::from(util::class_name(input.sig.asn_class)),
+        ));
         ModuleOutput::evidence(vec![util::ev(
             Value::Map(pairs),
             Direction::Human,
             Feed::Proxy,
-            0.0,
-            "latency measured",
+            strength,
+            why,
         )])
     }
 }
@@ -105,8 +129,8 @@ impl Module for LatencyProbe {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use detomate_proto::Signals;
     use detomate_proto::validate::{validate_decl, validate_output};
+    use detomate_proto::{AsnClass, Signals};
 
     fn arr(xs: &[f64]) -> Value {
         Value::Array(xs.iter().map(|x| Value::from(*x)).collect())
@@ -211,5 +235,86 @@ mod tests {
         // Everything dropped: nothing to report.
         let out = lp(arr(&[-5.0, f64::NAN]), arr(&[]));
         assert_eq!(out, ModuleOutput::no_opinion(NoOpinion::NoAnswer));
+    }
+
+    fn on(class: Option<AsnClass>, srv: &[f64]) -> ModuleOutput {
+        let m = LatencyProbe::new();
+        let mut i = ModuleInput::new(
+            Stage::Probe,
+            0,
+            Signals {
+                asn_class: class,
+                ..Signals::default()
+            },
+        );
+        i.cli = Some(util::map([("srv_rtts", arr(srv)), ("rtts", arr(&[]))]));
+        let out = m.run(&i);
+        validate_output(m.decl(), &out).unwrap();
+        out
+    }
+
+    fn strength(out: &ModuleOutput) -> f32 {
+        let e = &out.ev[0];
+        assert_eq!((e.dir, e.feed), (Direction::Human, Feed::Proxy));
+        e.str
+    }
+
+    #[test]
+    fn an_access_line_round_trip_is_small_human_evidence() {
+        // Wired home 33-34 ms, wifi phone 48-55, mobile 80-146 (minimum of the server-timed gaps).
+        for (class, srv) in [
+            (AsnClass::Residential, vec![34.0, 35.0, 34.0, 36.0, 40.0]),
+            (AsnClass::Residential, vec![51.0, 55.0, 53.0, 52.0]),
+            (AsnClass::Mobile, vec![105.0, 203.0, 110.0, 120.0]),
+            (AsnClass::Mobile, vec![146.0, 183.0, 150.0]),
+        ] {
+            let out = on(Some(class), &srv);
+            assert_eq!(strength(&out), HUMAN_STR, "{class:?} {srv:?}");
+        }
+    }
+
+    #[test]
+    fn the_round_trip_band_edges_are_inclusive() {
+        let r = AsnClass::Residential;
+        assert_eq!(strength(&on(Some(r), &[15.0, 20.0, 30.0])), HUMAN_STR);
+        assert_eq!(strength(&on(Some(r), &[150.0, 160.0, 170.0])), HUMAN_STR);
+        assert_eq!(strength(&on(Some(r), &[14.999, 20.0, 30.0])), 0.0);
+        assert_eq!(strength(&on(Some(r), &[150.001, 160.0, 170.0])), 0.0);
+        // Loopback-class (the harness bots measured 3-4 ms) and a VPN-class 400 ms are outside.
+        assert_eq!(strength(&on(Some(r), &[3.0, 4.0, 4.0])), 0.0);
+        assert_eq!(strength(&on(Some(r), &[398.0, 460.0, 420.0])), 0.0);
+    }
+
+    #[test]
+    fn too_few_samples_and_other_classes_get_no_strength() {
+        let r = AsnClass::Residential;
+        assert_eq!(strength(&on(Some(r), &[34.0, 35.0])), 0.0);
+        assert_eq!(strength(&on(Some(r), &[34.0])), 0.0);
+        for class in [
+            Some(AsnClass::Hosting),
+            Some(AsnClass::Vpn),
+            Some(AsnClass::Business),
+            Some(AsnClass::Education),
+            Some(AsnClass::Unknown),
+            None,
+        ] {
+            assert_eq!(
+                strength(&on(class, &[34.0, 35.0, 34.0, 36.0])),
+                0.0,
+                "{class:?}"
+            );
+        }
+        // The client's own numbers alone never earn strength: only the server-measured ones do.
+        let m = LatencyProbe::new();
+        let mut i = ModuleInput::new(
+            Stage::Probe,
+            0,
+            Signals {
+                asn_class: Some(r),
+                ..Signals::default()
+            },
+        );
+        i.cli = Some(util::map([("rtts", arr(&[34.0, 35.0, 36.0, 34.0]))]));
+        assert_eq!(strength(&m.run(&i)), 0.0);
     }
 }

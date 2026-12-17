@@ -2,16 +2,28 @@
 //! server (`cli["upload_vs_network"]["ms"]` for `bytes` received) and by the client (`cli_ms`),
 //! next to the network class of the address. Rules: docs/contracts/modules.md, section 10.
 //!
-//! Data first: the evidence has zero strength and carries the measurement in `val`.
+//! The evidence always carries the measurement in `val`. Its strength is zero except for one small
+//! human-direction rule: on a residential or mobile address, a rate inside the span that real lines
+//! of that kind gave (and not the datacenter-class rate) counts as "consistent with an access line".
 
 use detomate_core::Module;
 use detomate_proto::{
-    AsnClass, Direction, Feed, ModuleDecl, ModuleInput, ModuleOutput, Need, NoOpinion, Silence,
-    Stage, Value,
+    Direction, Feed, ModuleDecl, ModuleInput, ModuleOutput, Need, NoOpinion, Silence, Stage, Value,
 };
 
 use crate::util;
 
+// UNVERIFIED: set from the first datapoints (docs/plan.md, "Wired fixed-line client"); recalibrate.
+// Server-timed rates seen on access lines: phone mobile 0.5-3.7, VPN 0.7-4, home wired 16-37, phone
+// on home wifi 19-31 Mbit/s; a Cloudflare Worker (datacenter) read 51-84. NOTE the 16-37 is the limit
+// of the home line the demo server also sits behind, so the upper edge belongs to this deployment.
+const RATE_BAND: (f64, f64) = (0.3, 45.0);
+/// Less than this arrived, or took less than `MIN_MS`: the rate is dominated by the 1 ms clock and
+/// by the first read, so it says nothing.
+const MIN_BYTES: f64 = 65_536.0;
+const MIN_MS: f64 = 25.0;
+// UNVERIFIED: small on purpose; with weight 0.4 this is 0.12 nats toward "not proxied".
+const HUMAN_STR: f32 = 0.3;
 pub struct UploadVsNetwork {
     decl: ModuleDecl,
 }
@@ -35,18 +47,6 @@ impl UploadVsNetwork {
 impl Default for UploadVsNetwork {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-fn class_name(c: Option<AsnClass>) -> &'static str {
-    match c {
-        Some(AsnClass::Residential) => "residential",
-        Some(AsnClass::Mobile) => "mobile",
-        Some(AsnClass::Business) => "business",
-        Some(AsnClass::Education) => "education",
-        Some(AsnClass::Hosting) => "hosting",
-        Some(AsnClass::Vpn) => "vpn",
-        Some(AsnClass::Unknown) | None => "unknown",
     }
 }
 
@@ -83,14 +83,23 @@ impl Module for UploadVsNetwork {
                     .filter(|m| *m > 0.0)
                     .map(|m| bytes * 8.0 / m / 1000.0)),
             ),
-            ("net", Value::from(class_name(input.sig.asn_class))),
+            ("net", Value::from(util::class_name(input.sig.asn_class))),
         ]);
+        let fits = util::is_access_line(input.sig.asn_class)
+            && bytes >= MIN_BYTES
+            && ms >= MIN_MS
+            && mbps.is_some_and(|r| (RATE_BAND.0..=RATE_BAND.1).contains(&r));
+        let (strength, why) = if fits {
+            (HUMAN_STR, "upload rate fits a residential or mobile line")
+        } else {
+            (0.0, "upload measured")
+        };
         ModuleOutput::evidence(vec![util::ev(
             val,
             Direction::Human,
             Feed::Proxy,
-            0.0,
-            "upload measured",
+            strength,
+            why,
         )])
     }
 }
@@ -98,8 +107,8 @@ impl Module for UploadVsNetwork {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use detomate_proto::Signals;
     use detomate_proto::validate::{validate_decl, validate_output};
+    use detomate_proto::{AsnClass, Signals};
 
     fn run_with(sig: Signals, cli: Option<Value>) -> ModuleOutput {
         let m = UploadVsNetwork::new();
@@ -215,5 +224,91 @@ mod tests {
         );
         assert_eq!(util::num(val(&out, "cli_ms")), Some(0.0));
         assert_eq!(val(&out, "cli_mbps"), &Value::Nil);
+    }
+
+    fn rate(class: Option<AsnClass>, bytes: i64, ms: i64) -> ModuleOutput {
+        let sig = Signals {
+            asn_class: class,
+            ..Signals::default()
+        };
+        let out = run_with(
+            sig,
+            up(&[("bytes", Value::from(bytes)), ("ms", Value::from(ms))]),
+        );
+        assert_eq!(out.ev.len(), 1);
+        out
+    }
+
+    fn strength(out: &ModuleOutput) -> f32 {
+        let e = &out.ev[0];
+        assert_eq!((e.dir, e.feed), (Direction::Human, Feed::Proxy));
+        e.str
+    }
+
+    #[test]
+    fn an_access_line_rate_is_small_human_evidence() {
+        // Seen on real lines: home wifi phone 30.8 Mbit/s (512 KiB in 136 ms), mobile 1.9 (244 KB in
+        // 1079 ms), wired home 26.2 (512 KiB in 160 ms).
+        for (class, bytes, ms) in [
+            (AsnClass::Residential, 524_288, 136),
+            (AsnClass::Residential, 524_288, 160),
+            (AsnClass::Mobile, 249_856, 1079),
+        ] {
+            let out = rate(Some(class), bytes, ms);
+            assert_eq!(strength(&out), HUMAN_STR, "{class:?} {bytes} {ms}");
+        }
+    }
+
+    #[test]
+    fn the_rate_band_edges_are_inclusive_and_a_datacenter_rate_is_outside() {
+        // Bytes that make exactly `mbps` over `ms` milliseconds.
+        let at = |mbps: f64, ms: i64| {
+            rate(
+                Some(AsnClass::Residential),
+                (mbps * 1000.0 * ms as f64 / 8.0) as i64,
+                ms,
+            )
+        };
+        assert_eq!(strength(&at(45.0, 100)), HUMAN_STR);
+        assert_eq!(strength(&at(0.3, 3000)), HUMAN_STR);
+        assert_eq!(strength(&at(46.0, 100)), 0.0);
+        assert_eq!(strength(&at(0.29, 3000)), 0.0);
+        // A Cloudflare Worker read 51-84 Mbit/s.
+        assert_eq!(
+            strength(&rate(Some(AsnClass::Residential), 524_288, 70)),
+            0.0
+        );
+        assert_eq!(
+            strength(&rate(Some(AsnClass::Residential), 524_288, 50)),
+            0.0
+        );
+    }
+
+    #[test]
+    fn thin_or_instant_measurements_and_other_classes_get_no_strength() {
+        // Too few bytes, too little time (1 ms clock), zero ms.
+        assert_eq!(
+            strength(&rate(Some(AsnClass::Residential), 32_768, 200)),
+            0.0
+        );
+        assert_eq!(
+            strength(&rate(Some(AsnClass::Residential), 524_288, 24)),
+            0.0
+        );
+        assert_eq!(
+            strength(&rate(Some(AsnClass::Residential), 524_288, 0)),
+            0.0
+        );
+        // Only residential and mobile addresses are spoken for.
+        for class in [
+            Some(AsnClass::Hosting),
+            Some(AsnClass::Vpn),
+            Some(AsnClass::Business),
+            Some(AsnClass::Education),
+            Some(AsnClass::Unknown),
+            None,
+        ] {
+            assert_eq!(strength(&rate(class, 524_288, 160)), 0.0, "{class:?}");
+        }
     }
 }
