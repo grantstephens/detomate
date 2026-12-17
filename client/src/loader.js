@@ -16,6 +16,8 @@ const UP_RAMP = [32768, 65536, 131072, 262144]; // planned chunk sizes; the last
 const UP_MIN = 16384; // a chunk that would be smaller ends the upload
 const UP_CHUNKS_MAX = 16;
 const UP_BUDGET_MS = 1500; // when the server names no budget
+const UP_SHARE = 0.5; // a chunk is sized to use at most this share of the time left
+const UP_GRACE_MS = 400; // a chunk is aborted this long after the budget has run out
 const MAX_RESTARTS = 2;
 const RESTARTABLE = ['bad_solution', 'expired', 'replayed'];
 
@@ -129,10 +131,10 @@ async function pingRtts(env, url) {
   return rtts;
 }
 
-/** POST one chunk of random bytes; resolves to the fetch duration in ms, or null when it failed. Never rejects. */
-async function uploadChunk(env, url, bytes, credentials) {
+/** POST one chunk of random bytes, aborted after `wall` ms; resolves to the fetch duration in ms, or null when it failed. Never rejects. */
+async function uploadChunk(env, url, bytes, credentials, wall) {
   const ctl = new AbortController();
-  const timer = env.setTimeout(() => ctl.abort(), REQUEST_TIMEOUT_MS);
+  const timer = env.setTimeout(() => ctl.abort(), Math.min(wall, REQUEST_TIMEOUT_MS));
   try {
     const body = new Uint8Array(bytes);
     for (let o = 0; o < bytes; o += 65536) env.getRandomValues(body.subarray(o, o + 65536));
@@ -148,9 +150,10 @@ async function uploadChunk(env, url, bytes, credentials) {
 
 /**
  * Time-boxed upload: growing chunks, one after another, until `total` bytes, `UP_CHUNKS_MAX`
- * chunks or `budget` ms; later chunks shrink to what the measured rate can send in the time left.
- * Resolves to the wall time from the first chunk's start to the last successful chunk's end, or
- * null when no chunk succeeded. A failed chunk ends the loop. Never rejects.
+ * chunks or `budget` ms; later chunks shrink to what the measured rate can send in half the time
+ * left, and every chunk is aborted when the budget plus `UP_GRACE_MS` has passed. Resolves to the
+ * wall time from the first chunk's start to the last successful chunk's end, or null when no chunk
+ * succeeded. A failed or aborted chunk ends the loop. Never rejects.
  */
 async function upload(env, url, total, budget, credentials) {
   const t0 = env.perfNow();
@@ -159,13 +162,13 @@ async function upload(env, url, total, budget, credentials) {
   let end = null;
   for (let n = 0; n < UP_CHUNKS_MAX && sent < total; n++) {
     let size = Math.min(UP_RAMP[Math.min(n, UP_RAMP.length - 1)], total - sent);
+    const left = budget - (env.perfNow() - t0);
     if (n > 0) {
-      const left = budget - (env.perfNow() - t0);
       if (left <= 0) break;
-      size = Math.min(size, Math.floor(rate * left));
+      size = Math.min(size, Math.floor(rate * left * UP_SHARE));
       if (size < UP_MIN) break;
     }
-    const ms = await uploadChunk(env, url, size, credentials);
+    const ms = await uploadChunk(env, url, size, credentials, left + UP_GRACE_MS);
     if (ms === null) break;
     sent += size;
     rate = size / ms;

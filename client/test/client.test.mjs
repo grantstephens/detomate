@@ -544,30 +544,58 @@ test('upload: a 0.7 Mbit/s link sends a few chunks and the stage ends near the b
   const elapsed = performance.now() - t0;
   const sizes = chunkSizes(t);
   assert.ok(sizes.length >= 2 && sizes.length <= 4, `chunks ${sizes}`);
-  assert.deepEqual(sizes.slice(0, 2), [32768, 65536]);
-  assert.ok(sum(sizes) < 524288 / 2);
+  assert.equal(sizes[0], 32768);
+  assert.ok(sizes[1] < 65536, `the second chunk uses half the time left, not all of it: ${sizes}`);
+  assert.ok(sum(sizes) < 524288 / 4);
   assert.ok(elapsed < 1500 + 400, `elapsed ${elapsed}`);
   const { up_ms } = t.server.heavies()[0].body;
-  assert.ok(up_ms >= 1100 && up_ms < 1500 + 250, `up_ms ${up_ms}`);
+  assert.ok(up_ms >= 800 && up_ms < 1500, `up_ms ${up_ms}`);
 });
 
-test('upload: the last chunk shrinks to fit the time left and is at least 16 KiB', async () => {
+test('upload: later chunks shrink to half the time left at the measured rate, at least 16 KiB', async () => {
   const t = upWidget(upSpec(524288, 1500), { upByteDelay: 1 / 87.5 });
   assert.equal(await run(t.cfg, t.env), 'pass');
   const sizes = chunkSizes(t);
-  const last = sizes.at(-1);
   assert.ok(sizes.length >= 3, `chunks ${sizes}`);
-  assert.ok(last >= 16384 && last < 131072, `last ${last} of ${sizes}`);
-  // Sent at the measured rate it fits the budget: its end stays within the budget plus timer slack.
+  // Chunk 2 starts at about 375 ms: 87.5 B/ms * 1125 ms left * 0.5 = 49218 bytes at most.
+  assert.ok(sizes[1] >= 16384 && sizes[1] <= 49218, `second ${sizes[1]}`);
+  assert.ok(sizes.slice(1).every((s) => s >= 16384 && s < 65536), `chunks ${sizes}`);
   const ups = t.server.ups();
-  assert.ok(ups.at(-1).doneAt - ups[0].at < 1500 + 250);
+  assert.ok(ups.at(-1).doneAt - ups[0].at < 1500, 'the half share leaves headroom inside the budget');
 });
 
-test('upload: a link too slow for 16 KiB in the time left stops early', async () => {
-  const t = upWidget(upSpec(524288, 300), { upByteDelay: 1 / 20 }); // 32 KiB takes 1.6 s
+test('upload: a link too slow for 16 KiB in half the time left stops early', async () => {
+  const t = upWidget(upSpec(524288, 1500), { upByteDelay: 1 / 40 }); // 32 KiB takes 820 ms
   assert.equal(await run(t.cfg, t.env), 'pass');
-  assert.deepEqual(chunkSizes(t), [32768]);
-  assert.ok(t.server.heavies()[0].body.up_ms >= 1500);
+  assert.deepEqual(chunkSizes(t), [32768]); // 40 B/ms * 680 ms * 0.5 = 13.6 KB
+  assert.ok(t.server.heavies()[0].body.up_ms >= 800);
+});
+
+test('upload: a link that collapses after the first chunk is cut at the budget plus 400 ms', async () => {
+  const t = upWidget(upSpec(524288, 1500), { upByteDelay: (i) => (i === 0 ? 1 / 175 : 1 / 17.5) });
+  const t0 = performance.now();
+  assert.equal(await run(t.cfg, t.env), 'pass');
+  const elapsed = performance.now() - t0;
+  assert.equal(chunkSizes(t).length, 2, 'the slow chunk was aborted and ended the loop');
+  assert.equal(chunkSizes(t)[0], 32768);
+  assert.ok(elapsed < 1500 + 400 + 150, `elapsed ${elapsed}`);
+  const [h] = t.server.heavies();
+  assert.ok(h.at - t0 >= 1500 + 350, 'the aborted chunk was waited for until the wall');
+  assert.ok(h.body.up_ms > 100 && h.body.up_ms < 400, `up_ms is the end of the first chunk: ${h.body.up_ms}`);
+});
+
+test('upload: an aborted chunk ends the loop without failing the stage', async () => {
+  const later = upWidget(upSpec(524288, 500), { upHang: 1 });
+  assert.equal(await run(later.cfg, later.env), 'pass');
+  assert.deepEqual(chunkSizes(later), [32768, 65536]);
+  assert.equal(typeof later.server.heavies()[0].body.up_ms, 'number');
+
+  const first = upWidget(upSpec(524288, 300), { upHang: 0 });
+  const t0 = performance.now();
+  assert.equal(await run(first.cfg, first.env), 'pass');
+  assert.ok(performance.now() - t0 < 300 + 400 + 150);
+  assert.equal(chunkSizes(first).length, 1);
+  assert.deepEqual(Object.keys(first.server.heavies()[0].body).sort(), ['chal', 'load', 'mode', 'nonces', 'v']);
 });
 
 test('upload: a missing budget_ms counts as 1500', async () => {
