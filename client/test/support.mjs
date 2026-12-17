@@ -188,10 +188,11 @@ export function probe(overrides = {}) {
  * Mock `fetch`. `start` is the body returned by /api/start; `answers` is a queue of
  * `[httpStatus, body]` for /api/answer (the last one repeats); `heavies` likewise for /api/heavy.
  */
-export function mockFetch({ start = probe(), answers = [[200, passBody()]], heavies = [[200, passBody()]], pingDelay = 0, pingStatus = 204, upDelay = 0, upStatus = 204 } = {}) {
+export function mockFetch({ start = probe(), answers = [[200, passBody()]], heavies = [[200, passBody()]], pingDelay = 0, pingStatus = 204, upDelay = 0, upByteDelay = 0, upStatus = 204 } = {}) {
   const log = [];
   let i = 0;
   let j = 0;
+  let k = 0;
   const reply = (status, body) => ({
     ok: status >= 200 && status < 300,
     status,
@@ -222,10 +223,13 @@ export function mockFetch({ start = probe(), answers = [[200, passBody()]], heav
       return reply(pingStatus);
     }
     if (u.pathname.startsWith(`${P}/api/up/`)) {
-      await new Promise((r) => setTimeout(r, upDelay));
+      // Per chunk: `upDelay` ms plus `upByteDelay` ms per byte; `upStatus` is one status or one per chunk (the last repeats).
+      const status = Array.isArray(upStatus) ? upStatus[Math.min(k, upStatus.length - 1)] : upStatus;
+      k++;
+      await new Promise((r) => setTimeout(r, upDelay + upByteDelay * entry.bytes));
       entry.doneAt = performance.now();
-      if (upStatus === 0) throw new TypeError('network down');
-      return reply(upStatus, upStatus === 204 ? undefined : { v: 1, error: 'too_large' });
+      if (status === 0) throw new TypeError('network down');
+      return reply(status, status === 204 ? undefined : { v: 1, error: 'too_large' });
     }
     throw new Error(`unexpected fetch ${url}`);
   };
@@ -256,7 +260,7 @@ export function heavyBody(overrides = {}) {
   };
 }
 
-export const upSpec = (bytes = 200000) => ({ api: `${P}/api/up/${'LOAD'.repeat(5)}xy`, bytes });
+export const upSpec = (bytes = 524288, budget_ms = 1500) => ({ api: `${P}/api/up/${'LOAD'.repeat(5)}xy`, bytes, budget_ms });
 export const pingPath = `${P}/ping/${'LOAD'.repeat(5)}xy`;
 
 export const passBody = () => ({ v: 1, next: 'pass', pass: 'NOTE.abc', exp: 1767225600, trust: 'full' });

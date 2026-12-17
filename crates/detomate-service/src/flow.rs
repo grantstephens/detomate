@@ -26,7 +26,7 @@ use crate::asn::{AsnDb, IpToAsnTsv, LayeredDb, NullAsnDb};
 use crate::asn_types::AsnTypes;
 use crate::config::{Config, ConfigError};
 use crate::geo::GeoDb;
-use crate::observe::{HeavyAttach, LoadStore, UploadObs, UploadRefused};
+use crate::observe::{HeavyAttach, LoadStore, UploadRefused};
 use crate::prefixes::PrefixSet;
 use crate::record::Recorder;
 use crate::signals::{self, EdgeConfig, RequestMeta};
@@ -49,7 +49,7 @@ pub const COOKIE_NAME: &str = "detomate_pass";
 /// Lifetime of the pass note handed to a gate.
 pub const GATE_TOKEN_TTL_SECS: u64 = 300;
 /// Keys only the server may put into a module payload.
-const RESERVED_KEYS: [&str; 9] = [
+const RESERVED_KEYS: [&str; 10] = [
     "hps",
     "srv_dt_ms",
     "html_age_ms",
@@ -59,7 +59,10 @@ const RESERVED_KEYS: [&str; 9] = [
     "bytes",
     "ms",
     "cli_ms",
+    "chunks",
 ];
+/// Largest single upload chunk accepted, bytes.
+pub const UP_CHUNK_MAX: usize = 262_144;
 /// Most client-measured round trips accepted in `latency_probe.rtts`.
 const MAX_RTTS: usize = 16;
 /// Largest client-measured duration accepted (`rtts` entries, `up_ms`), in ms.
@@ -207,6 +210,7 @@ pub struct ProbeInfo {
 pub struct UpInfo {
     pub api: String,
     pub bytes: u32,
+    pub budget_ms: u32,
 }
 
 /// A heavy challenge ready to hand to a client.
@@ -674,7 +678,8 @@ impl Flow {
         let mut up = serde_json::Map::new();
         if let Some(u) = attach.up {
             up.insert("bytes".into(), json!(u.bytes));
-            up.insert("ms".into(), json!(u.last_ms.saturating_sub(u.first_ms)));
+            up.insert("ms".into(), json!(u.ms));
+            up.insert("chunks".into(), json!(u.chunks));
         }
         if let Some(ms) = req.up_ms {
             up.insert("cli_ms".into(), json!(ms));
@@ -701,27 +706,36 @@ impl Flow {
         })
     }
 
-    /// What an upload for `load` may be: its size limit. `unknown_load` unless the load carries
-    /// a heavy attachment and uploads are on, `replayed` if one was already recorded.
+    /// What the next upload chunk for `load` may be: its size limit (the chunk maximum or the
+    /// bytes still allowed). `unknown_load` unless the load carries a heavy attachment and
+    /// uploads are on, `replayed` once the chunk count is spent.
     pub fn upload_limit(&self, load: &str, now_ms: u64) -> Result<usize, ApiError> {
-        let limit = self.config.heavy.upload_bytes as usize;
+        let total = self.config.heavy.upload_bytes as usize;
         let attach = self.loads.get(load, now_ms).and_then(|o| o.heavy);
         match attach {
-            Some(h) if limit > 0 => {
-                if h.up.is_some() {
+            Some(h) if total > 0 => {
+                let up = h.up.unwrap_or_default();
+                if up.chunks >= LoadStore::UP_CHUNKS_MAX {
                     Err(ApiError::Replayed)
                 } else {
-                    Ok(limit)
+                    let left = total.saturating_sub(up.bytes as usize);
+                    Ok(left.min(UP_CHUNK_MAX))
                 }
             }
             _ => Err(ApiError::UnknownLoad),
         }
     }
 
-    /// Keep what the upload of `load` showed; one per load.
-    pub fn record_upload(&self, load: &str, up: UploadObs, now_ms: u64) -> Result<(), ApiError> {
+    /// Add one upload chunk of `load` (`bytes` received in `ms` of transfer).
+    pub fn record_upload(
+        &self,
+        load: &str,
+        bytes: u64,
+        ms: u64,
+        now_ms: u64,
+    ) -> Result<(), ApiError> {
         self.loads
-            .record_upload(load, up, now_ms)
+            .record_upload(load, bytes, ms, now_ms)
             .map_err(|e| match e {
                 UploadRefused::Unknown => ApiError::UnknownLoad,
                 UploadRefused::Replayed => ApiError::Replayed,
@@ -980,6 +994,7 @@ impl Flow {
             up: (h.upload_bytes > 0).then(|| UpInfo {
                 api: format!("{}/api/up/{load}", self.prefix()),
                 bytes: h.upload_bytes,
+                budget_ms: h.upload_budget_ms,
             }),
         })
     }

@@ -447,38 +447,53 @@ for (const mode of ['interstitial', 'widget']) {
     return { ...makeEnv({ server, document: w.doc, Worker }), cfg: widgetCfg(w.script) };
   };
 
-  test(`${mode}: upload runs concurrently with the solve; up_ms is sent after both`, async () => {
+  test(`${mode}: upload runs concurrently with the solve in growing chunks; up_ms is sent after both`, async () => {
     const marks = {};
-    const t = setupUp({ upDelay: 100 }, slowHeavyWorker(300, marks));
+    const t = setupUp({ upDelay: 60 }, slowHeavyWorker(600, marks));
     assert.equal(await run(t.cfg, t.env), 'pass');
-    const [up] = t.server.ups();
-    assert.equal(t.server.ups().length, 1);
-    assert.equal(up.init.method, 'POST');
-    assert.equal(up.init.cache, 'no-store');
-    assert.equal(up.init.credentials, mode === 'interstitial' ? 'same-origin' : 'omit');
-    assert.equal(up.bytes, 200000);
-    assert.ok(up.init.body.some((b) => b !== 0), 'random bytes');
-    assert.ok(up.doneAt < marks.respondedAt, 'upload finished while the solver was still running');
+    const ups = t.server.ups();
+    assert.deepEqual(ups.map((u) => u.bytes), [32768, 65536, 131072, 262144, 32768]);
+    for (const up of ups) {
+      assert.equal(up.init.method, 'POST');
+      assert.equal(up.init.cache, 'no-store');
+      assert.equal(up.init.credentials, mode === 'interstitial' ? 'same-origin' : 'omit');
+      assert.ok(up.init.body.some((b) => b !== 0), 'random bytes');
+    }
+    ups.slice(1).forEach((u, i) => assert.ok(u.at >= ups[i].doneAt, 'chunks are sequential'));
+    assert.ok(ups.at(-1).doneAt < marks.respondedAt, 'upload finished while the solver was still running');
     const [h] = t.server.heavies();
     assert.ok(h.at >= marks.respondedAt);
     assert.equal(typeof h.body.up_ms, 'number');
-    assert.ok(h.body.up_ms >= 90 && h.body.up_ms < 300);
+    assert.ok(h.body.up_ms >= 5 * 55 && h.body.up_ms < 600, `up_ms ${h.body.up_ms}`);
   });
 
   test(`${mode}: a slow upload delays the heavy answer until it completes`, async () => {
-    const t = setupUp({ upDelay: 250 });
+    const t = setupUp({ upDelay: 150 });
     assert.equal(await run(t.cfg, t.env), 'pass');
-    const [up] = t.server.ups();
-    assert.ok(t.server.heavies()[0].at >= up.doneAt);
-    assert.ok(t.server.heavies()[0].body.up_ms >= 240);
+    const ups = t.server.ups();
+    assert.equal(ups.length, 5);
+    assert.ok(t.server.heavies()[0].at >= ups.at(-1).doneAt);
+    assert.ok(t.server.heavies()[0].body.up_ms >= 5 * 140);
   });
 
-  test(`${mode}: a failed or rejected upload never fails the stage and sends no up_ms`, async () => {
+  test(`${mode}: a failed or rejected first chunk never fails the stage and sends no up_ms`, async () => {
     for (const upStatus of [0, 400, 409]) {
       const t = setupUp({ upStatus });
       assert.equal(await run(t.cfg, t.env), 'pass');
       assert.equal(t.server.ups().length, 1);
       assert.deepEqual(Object.keys(t.server.heavies()[0].body).sort(), ['chal', 'load', 'mode', 'nonces', 'v']);
+    }
+  });
+
+  test(`${mode}: a failed later chunk ends the loop, never fails the stage, and up_ms is still sent`, async () => {
+    for (const bad of [0, 500, 413]) {
+      const t = setupUp({ upStatus: [204, 204, bad], upDelay: 20 });
+      assert.equal(await run(t.cfg, t.env), 'pass');
+      const ups = t.server.ups();
+      assert.equal(ups.length, 3, 'no chunk after the failed one');
+      const [h] = t.server.heavies();
+      assert.equal(typeof h.body.up_ms, 'number');
+      assert.ok(h.body.up_ms >= 35 && h.body.up_ms < ups[2].at - ups[0].at + 100, `up_ms ${h.body.up_ms}`);
     }
   });
 
@@ -491,3 +506,75 @@ for (const mode of ['interstitial', 'widget']) {
     }
   });
 }
+
+const upWidget = (up, opts = {}) => {
+  const server = mockFetch({ answers: [[200, heavyBody({ up })]], ...opts });
+  const w = widgetDoc();
+  return { ...makeEnv({ server, document: w.doc }), cfg: widgetCfg(w.script) };
+};
+const chunkSizes = (t) => t.server.ups().map((u) => u.bytes);
+const sum = (a) => a.reduce((x, y) => x + y, 0);
+
+test('upload: a fast link sends the full byte total in ramped chunks', async () => {
+  const t = upWidget(upSpec(524288));
+  assert.equal(await run(t.cfg, t.env), 'pass');
+  assert.deepEqual(chunkSizes(t), [32768, 65536, 131072, 262144, 32768]);
+  assert.equal(sum(chunkSizes(t)), 524288);
+  assert.equal(typeof t.server.heavies()[0].body.up_ms, 'number');
+});
+
+test('upload: never sends past bytes and never more than 16 chunks', async () => {
+  const small = upWidget(upSpec(100000));
+  assert.equal(await run(small.cfg, small.env), 'pass');
+  assert.deepEqual(chunkSizes(small), [32768, 65536]); // the 1696-byte tail is under the minimum
+  assert.ok(sum(chunkSizes(small)) <= 100000);
+
+  const big = upWidget(upSpec(4194304, 10000));
+  assert.equal(await run(big.cfg, big.env), 'pass');
+  const sizes = chunkSizes(big);
+  assert.equal(sizes.length, 16);
+  assert.ok(sizes.every((s) => s <= 262144));
+  assert.deepEqual(sizes.slice(0, 5), [32768, 65536, 131072, 262144, 262144]);
+});
+
+test('upload: a 0.7 Mbit/s link sends a few chunks and the stage ends near the budget', async () => {
+  const t = upWidget(upSpec(524288, 1500), { upByteDelay: 1 / 87.5 }); // 87.5 bytes per ms
+  const t0 = performance.now();
+  assert.equal(await run(t.cfg, t.env), 'pass');
+  const elapsed = performance.now() - t0;
+  const sizes = chunkSizes(t);
+  assert.ok(sizes.length >= 2 && sizes.length <= 4, `chunks ${sizes}`);
+  assert.deepEqual(sizes.slice(0, 2), [32768, 65536]);
+  assert.ok(sum(sizes) < 524288 / 2);
+  assert.ok(elapsed < 1500 + 400, `elapsed ${elapsed}`);
+  const { up_ms } = t.server.heavies()[0].body;
+  assert.ok(up_ms >= 1100 && up_ms < 1500 + 250, `up_ms ${up_ms}`);
+});
+
+test('upload: the last chunk shrinks to fit the time left and is at least 16 KiB', async () => {
+  const t = upWidget(upSpec(524288, 1500), { upByteDelay: 1 / 87.5 });
+  assert.equal(await run(t.cfg, t.env), 'pass');
+  const sizes = chunkSizes(t);
+  const last = sizes.at(-1);
+  assert.ok(sizes.length >= 3, `chunks ${sizes}`);
+  assert.ok(last >= 16384 && last < 131072, `last ${last} of ${sizes}`);
+  // Sent at the measured rate it fits the budget: its end stays within the budget plus timer slack.
+  const ups = t.server.ups();
+  assert.ok(ups.at(-1).doneAt - ups[0].at < 1500 + 250);
+});
+
+test('upload: a link too slow for 16 KiB in the time left stops early', async () => {
+  const t = upWidget(upSpec(524288, 300), { upByteDelay: 1 / 20 }); // 32 KiB takes 1.6 s
+  assert.equal(await run(t.cfg, t.env), 'pass');
+  assert.deepEqual(chunkSizes(t), [32768]);
+  assert.ok(t.server.heavies()[0].body.up_ms >= 1500);
+});
+
+test('upload: a missing budget_ms counts as 1500', async () => {
+  const { budget_ms: _b, ...up } = upSpec();
+  const t = upWidget(up, { upByteDelay: 1 / 87.5 });
+  const t0 = performance.now();
+  assert.equal(await run(t.cfg, t.env), 'pass');
+  assert.ok(performance.now() - t0 < 1500 + 400);
+  assert.ok(chunkSizes(t).length >= 2 && chunkSizes(t).length <= 4);
+});

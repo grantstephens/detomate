@@ -56,7 +56,7 @@ impl Module for UploadVsNetwork {
     }
 
     fn run(&self, input: &ModuleInput) -> ModuleOutput {
-        // `input.cli` is this module's own payload: `{bytes, ms, cli_ms}`.
+        // `input.cli` is this module's own payload: `{bytes, ms, chunks, cli_ms}`.
         let Some(up) = input.cli.as_ref() else {
             return ModuleOutput::no_opinion(NoOpinion::NoAnswer);
         };
@@ -74,6 +74,7 @@ impl Module for UploadVsNetwork {
         let val = util::map([
             ("bytes", Value::from(bytes)),
             ("ms", Value::from(ms)),
+            ("chunks", opt(util::get_num(up, "chunks"))),
             ("mbps", opt(mbps)),
             ("cli_ms", opt(cli_ms)),
             (
@@ -170,8 +171,10 @@ mod tests {
                 ("bytes", Value::from(500_000)),
                 ("ms", Value::from(400)),
                 ("cli_ms", Value::from(500.0)),
+                ("chunks", Value::from(3)),
             ]),
         );
+        assert_eq!(util::num(val(&out, "chunks")), Some(3.0));
         assert_eq!(out.ev.len(), 1);
         let e = &out.ev[0];
         assert_eq!((e.dir, e.feed, e.str), (Direction::Human, Feed::Proxy, 0.0));
@@ -190,6 +193,7 @@ mod tests {
         assert_eq!(out.ev.len(), 1);
         assert_eq!(util::num(val(&out, "ms")), Some(0.0));
         assert_eq!(val(&out, "mbps"), &Value::Nil);
+        assert_eq!(val(&out, "chunks"), &Value::Nil);
     }
 
     #[test]

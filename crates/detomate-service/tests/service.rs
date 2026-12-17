@@ -2137,6 +2137,7 @@ async fn server_keys_and_bad_rtts_are_refused_before_the_challenge_is_burnt() {
         json!({"upload_vs_network": {"bytes": 1}}),
         json!({"upload_vs_network": {"ms": 1}}),
         json!({"upload_vs_network": {"cli_ms": 1}}),
+        json!({"upload_vs_network": {"chunks": 1}}),
         json!({"latency_probe": {"rtts": too_many}}),
         json!({"latency_probe": {"rtts": [-1]}}),
         json!({"latency_probe": {"rtts": [600001]}}),
@@ -2210,13 +2211,23 @@ async fn upload_bytes(env: &Env, api: &str, len: usize) -> Resp {
         .await
 }
 
+/// `HEAVY` with a 1 MiB upload test, for chunked uploads.
+fn heavy_up_big() -> String {
+    HEAVY.replace("[heavy]\n", "[heavy]\nupload_bytes = 1048576\n")
+}
+
 /// Probe answered, heavy offered: the `Next` and the upload endpoint.
 async fn heavy_next(env: &Env) -> (Value, String) {
+    heavy_next_sized(env, 4096).await
+}
+
+async fn heavy_next_sized(env: &Env, bytes: u64) -> (Value, String) {
     let (_, r) = probe_answered(env, "widget").await;
     let next = r.json();
     assert_eq!(next["next"], "heavy");
     let up = next["up"].clone();
-    assert_eq!(up["bytes"], 4096);
+    assert_eq!(up["bytes"], bytes);
+    assert_eq!(up["budget_ms"], 1500);
     let api = up["api"].as_str().unwrap().to_owned();
     assert_eq!(
         api,
@@ -2226,17 +2237,108 @@ async fn heavy_next(env: &Env) -> (Value, String) {
 }
 
 #[tokio::test]
-async fn an_upload_is_accepted_once_and_a_second_one_is_replayed() {
-    let env = Env::new(&heavy_up());
-    let (_, api) = heavy_next(&env).await;
-    let r = upload_bytes(&env, &api, 4096).await;
+async fn sequential_chunks_are_accepted_within_the_remaining_bytes_and_the_17th_is_replayed() {
+    let env = Env::new(&with_record(&heavy_up_big()));
+    let (next, api) = heavy_next_sized(&env, 1_048_576).await;
+    let r = upload_bytes(&env, &api, 32768).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text());
     assert!(r.body.is_empty());
     assert_eq!(r.header("cache-control"), Some("no-store"));
-    let r = upload_bytes(&env, &api, 100).await;
+    // A chunk over UP_CHUNK_MAX is too large, declared or not, and records nothing.
+    let r = upload_bytes(&env, &api, 262_145).await;
+    assert_eq!(
+        error_of(&r),
+        (StatusCode::PAYLOAD_TOO_LARGE, json!("too_large"))
+    );
+    let r = upload_chunks(&env, &api, &[(262_144, 0), (1, 0)]).await;
+    assert_eq!(
+        error_of(&r),
+        (StatusCode::PAYLOAD_TOO_LARGE, json!("too_large"))
+    );
+    // 14 more chunks make 15 so far; 16 are allowed, the 17th is replayed.
+    for _ in 0..14 {
+        assert_eq!(
+            upload_bytes(&env, &api, 1000).await.status,
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert_eq!(
+        upload_bytes(&env, &api, 1000).await.status,
+        StatusCode::NO_CONTENT
+    );
+    let r = upload_bytes(&env, &api, 1).await;
     assert_eq!(error_of(&r), (StatusCode::CONFLICT, json!("replayed")));
-    let r = upload_chunks(&env, &api, &[(100, 0)]).await;
-    assert_eq!(error_of(&r), (StatusCode::CONFLICT, json!("replayed")));
+    let (_, nonces) = solve_heavy(&next);
+    env.advance(2000);
+    let r = env
+        .post(HEAVY_API, BROWSER, &heavy_body(&next, "widget", &nonces))
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let up = &record_lines(&env)[2]["cli"]["upload_vs_network"];
+    assert_eq!(up["bytes"], 32768 + 15 * 1000);
+    assert_eq!(up["chunks"], 16);
+}
+
+#[tokio::test]
+async fn a_chunk_over_the_bytes_still_allowed_is_too_large() {
+    let env = Env::new(&heavy_up());
+    let (_, api) = heavy_next(&env).await;
+    assert_eq!(
+        upload_bytes(&env, &api, 3000).await.status,
+        StatusCode::NO_CONTENT
+    );
+    // 1096 left.
+    let r = upload_bytes(&env, &api, 1097).await;
+    assert_eq!(
+        error_of(&r),
+        (StatusCode::PAYLOAD_TOO_LARGE, json!("too_large"))
+    );
+    let r = upload_chunks(&env, &api, &[(1000, 0), (97, 0)]).await;
+    assert_eq!(
+        error_of(&r),
+        (StatusCode::PAYLOAD_TOO_LARGE, json!("too_large"))
+    );
+    assert_eq!(
+        upload_bytes(&env, &api, 1096).await.status,
+        StatusCode::NO_CONTENT
+    );
+    // Nothing left to send.
+    let r = upload_bytes(&env, &api, 1).await;
+    assert_eq!(
+        error_of(&r),
+        (StatusCode::PAYLOAD_TOO_LARGE, json!("too_large"))
+    );
+}
+
+#[tokio::test]
+async fn the_loads_upload_time_is_the_sum_of_chunk_transfers_not_the_gaps_between() {
+    let env = Env::new(&with_record(&heavy_up_big()));
+    let (next, api) = heavy_next_sized(&env, 1_048_576).await;
+    // Chunk 1: timed from its headers to its last data: 100 + 40 ms.
+    let r = upload_chunks(&env, &api, &[(1000, 100), (1000, 40)]).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text());
+    // A long idle gap between the chunk requests.
+    env.advance(5000);
+    // Chunk 2: 7 + 60 ms; an empty chunk 3 adds a chunk but no bytes or time. The 5 s and 3 s idle
+    // gaps between requests are not counted.
+    let r = upload_chunks(&env, &api, &[(500, 7), (500, 60)]).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text());
+    env.advance(3000);
+    assert_eq!(
+        upload_bytes(&env, &api, 0).await.status,
+        StatusCode::NO_CONTENT
+    );
+    let (_, nonces) = solve_heavy(&next);
+    env.advance(1000);
+    let mut body = heavy_body(&next, "widget", &nonces);
+    body["up_ms"] = json!(9300);
+    let r = env.post(HEAVY_API, BROWSER, &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let up = &record_lines(&env)[2]["cli"]["upload_vs_network"];
+    assert_eq!(up["bytes"], 3000);
+    assert_eq!(up["ms"], 207);
+    assert_eq!(up["chunks"], 3);
+    assert_eq!(up["cli_ms"], 9300.0);
 }
 
 #[tokio::test]
@@ -2255,7 +2357,7 @@ async fn an_over_long_upload_is_too_large_and_records_nothing() {
         error_of(&r),
         (StatusCode::PAYLOAD_TOO_LARGE, json!("too_large"))
     );
-    // Nothing was recorded: the exact size still works.
+    // Nothing was recorded (not even a chunk): the exact size still works.
     let r = upload_chunks(&env, &api, &[(4096, 0)]).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT);
     let (_, nonces) = solve_heavy(&next);
@@ -2307,9 +2409,10 @@ async fn with_uploads_off_the_heavy_next_has_no_up_and_the_endpoint_is_unknown()
 async fn upload_timing_comes_from_the_service_clock_per_chunk() {
     let env = Env::new(&with_record(&heavy_up()));
     let (next, api) = heavy_next(&env).await;
-    // The empty first chunk does not start the clock; the 100 ms before the first data do not
-    // count; the last chunk ends it. A short body (3000 of 4096) records what arrived.
+    // The clock starts when the headers are handled, so the 100 ms before the first data count; the
+    // last chunk ends it. A short body (3000 of 4096) records what arrived.
     let r = upload_chunks(&env, &api, &[(0, 0), (1000, 100), (1000, 120), (1000, 130)]).await;
+    // (one request: 100 + 120 + 130 = 350 ms from its headers to its last data chunk)
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text());
     let (_, nonces) = solve_heavy(&next);
     env.advance(1000);
@@ -2321,14 +2424,15 @@ async fn upload_timing_comes_from_the_service_clock_per_chunk() {
     assert_eq!(lines[2]["stage"], "heavy");
     let up = &lines[2]["cli"]["upload_vs_network"];
     assert_eq!(up["bytes"], 3000);
-    assert_eq!(up["ms"], 250);
+    assert_eq!(up["ms"], 350);
+    assert_eq!(up["chunks"], 1);
     assert_eq!(up["cli_ms"], 260.5);
     let reason = reason_of(&lines[2], "upload_vs_network");
     assert_eq!(reason["str"], 0.0);
     assert_eq!(reason["val"]["bytes"].as_f64(), Some(3000.0));
-    assert_eq!(reason["val"]["ms"].as_f64(), Some(250.0));
-    // 3000 bytes in 250 ms is 0.096 Mbit/s.
-    assert!((reason["val"]["mbps"].as_f64().unwrap() - 0.096).abs() < 1e-9);
+    assert_eq!(reason["val"]["ms"].as_f64(), Some(350.0));
+    // 3000 bytes in 350 ms is 0.0685714 Mbit/s.
+    assert!((reason["val"]["mbps"].as_f64().unwrap() - 3000.0 * 8.0 / 350.0 / 1000.0).abs() < 1e-9);
 }
 
 #[tokio::test]
