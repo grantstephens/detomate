@@ -20,6 +20,7 @@ const MODULES = {
   heavy_rate_vs_device: { w: 0.6, cap: 0.6, feed: 'bot', silence: 0 },
   latency_probe: { w: 0.4, cap: 0.4, feed: 'proxy', silence: 0 },
   upload_vs_network: { w: 0.4, cap: 0.4, feed: 'proxy', silence: 0 },
+  hardware_probes: { w: 0.4, cap: 0.5, feed: 'bot', silence: 0 },
 };
 const PASSIVE = ['asn_geo_rdns', 'tls_ua_coherence'];
 const HEAVY = ['heavy_rate_vs_probe', 'heavy_rate_vs_device', 'upload_vs_network']; // judged on heavy-stage lines
@@ -67,6 +68,10 @@ function selftest() {
   assert.equal(project([lat, upl]), project([]));
   const rep = buildReport([{ stage: 'probe', label: 'b', scores: { reasons: [lat] }, cli: {} }, { stage: 'heavy', label: 'b', scores: { reasons: [upl] }, cli: {} }]);
   assert.ok(/\| b \| 20 \[20 \.\. 20\] \(1\) \| 2 \[2 \.\. 2\] \(1\) \| 18 \[18 \.\. 18\] \(1\) \| 12\.5 \[12\.5 \.\. 12\.5\] \(1\) \| 11 \[11 \.\. 11\] \(1\) \|/.test(rep), rep);
+  const hw = { m: 'hardware_probes', dir: 'human', str: 0, why: 'hardware measured', feed: 'bot', val: { nan: 255, renderer: 'ANGLE (NVIDIA)', gl_null: false, c16: 1.6, c1024: 8.8, r1024_16: 5.5 } };
+  assert.equal(project([hw]), project([]));
+  const hrep = buildReport([{ stage: 'probe', label: 'c', scores: { reasons: [hw] }, cli: {} }]);
+  assert.ok(/\| c \| 255 \(1\) \| 0% \| ANGLE \(NVIDIA\) \| 1\.60 \[1\.60 \.\. 1\.60\] \(1\) \| 8\.80 \[8\.80 \.\. 8\.80\] \(1\) \| 5\.50 \[5\.50 \.\. 5\.50\] \(1\) \|/.test(hrep), hrep);
   console.log('selftest ok');
 }
 
@@ -185,6 +190,23 @@ export function buildReport(lines) {
     return v.length ? `${num(quantile(v, 0.5))} [${num(quantile(v, 0.1))} .. ${num(quantile(v, 0.9))}] (${v.length})` : '-';
   })]).filter((r) => r.slice(1).some((c) => c !== '-'));
   if (dataRows.length) out.push('', 'Latency (ms, probe lines) and upload (Mbit/s, heavy lines): median [p10 .. p90] (n)', '', table(['label', ...D.map((x) => x[0])], dataRows));
+
+  // Hardware probes (probe lines): the module's `val`, per label.
+  const hw = (l) => val(l, 'hardware_probes');
+  const hwRows = labels.map((k) => {
+    const sel = by.get(k).filter((l) => l.stage === 'probe' && hw(l));
+    if (!sel.length) return null;
+    const med = (f) => {
+      const v = sel.map((l) => f(hw(l))).filter((x) => typeof x === 'number' && isFinite(x)).sort((a, b) => a - b);
+      return v.length ? `${num(quantile(v, 0.5))} [${num(quantile(v, 0.1))} .. ${num(quantile(v, 0.9))}] (${v.length})` : '-';
+    };
+    const nan = sel.map((l) => hw(l).nan).filter((x) => typeof x === 'number').sort((a, b) => a - b);
+    const gls = new Map();
+    for (const l of sel) { const r = hw(l).renderer; if (typeof r === 'string') gls.set(r, (gls.get(r) ?? 0) + 1); }
+    return [k, nan.length ? `${num(quantile(nan, 0.5))} (${nan.length})` : '-', share(sel, (l) => hw(l).gl_null === true), top(gls),
+      ...['c16', 'c1024', 'r1024_16'].map((f) => med((v) => v[f]))];
+  }).filter(Boolean);
+  if (hwRows.length) out.push('', 'Hardware probes (probe lines): median nan byte (n), share with no WebGL, most common renderer, ns per dependent load at 16 KiB and 1024 KiB and their ratio: median [p10 .. p90] (n)', '', table(['label', 'nan', 'gl_null', 'top renderer', 'c16', 'c1024', 'r1024_16'], hwRows));
 
   out.push('', '## 4. Projected funnel, all modules ON at default weights: share auto < pass line (low, +0.07 from the probe stage) / pass line..high / >= high', '',
     'Each line is projected independently (passive and probe lines of one load are not merged).', '');

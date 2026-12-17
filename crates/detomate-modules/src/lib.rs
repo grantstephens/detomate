@@ -5,6 +5,7 @@ pub mod util;
 
 pub mod asn_geo_rdns;
 pub mod clock_tz_consistency;
+pub mod hardware_probes;
 pub mod hash_rate_vs_device;
 pub mod heavy_rate_vs_device;
 pub mod heavy_rate_vs_probe;
@@ -29,5 +30,6 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(heavy_rate_vs_device::HeavyRateVsDevice::new()),
         Box::new(latency_probe::LatencyProbe::new()),
         Box::new(upload_vs_network::UploadVsNetwork::new()),
+        Box::new(hardware_probes::HardwareProbes::new()),
     ]
 }

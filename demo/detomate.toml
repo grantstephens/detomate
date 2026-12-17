@@ -48,6 +48,8 @@ mode = "record"
 mode = "record"
 [engine.modules.upload_vs_network]
 mode = "record"
+[engine.modules.hardware_probes]
+mode = "record"
 
 # With every module at zero weight nobody scores low, so everybody reaches the gate. This
 # gate lets them in, so the site stays usable while the data is collected.

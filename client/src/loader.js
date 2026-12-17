@@ -18,6 +18,10 @@ const UP_CHUNKS_MAX = 16;
 const UP_BUDGET_MS = 1500; // when the server names no budget
 const UP_SHARE = 0.5; // a chunk is sized to use at most this share of the time left
 const UP_GRACE_MS = 400; // a chunk is aborted this long after the budget has run out
+const HW_BUDGET_MS = 60; // hard stop for the hardware probes: the remaining ones are skipped
+const HW_CHASE_KIB = [16, 64, 256, 1024];
+const HW_CHASE_WARM = 20000;
+const HW_CHASE_MAX = 400000;
 const MAX_RESTARTS = 2;
 const RESTARTABLE = ['bad_solution', 'expired', 'replayed'];
 
@@ -79,6 +83,103 @@ function collectS0(env) {
     // Intl unavailable: leave the key out.
   }
   return { clock_tz_consistency: clock };
+}
+
+let chaseSink = 0; // keeps the pointer chase observable so it is never optimised away
+
+/** Nanoseconds per dependent load over one random cycle of `kib` KiB; null when the budget ran out first. */
+function chase(env, kib, res, t0) {
+  const n = kib * 256;
+  const next = new Int32Array(n);
+  for (let i = 0; i < n; i++) next[i] = i;
+  for (let i = n - 1; i > 0; i--) {
+    // Sattolo: one cycle through every slot.
+    const j = Math.floor(Math.random() * i);
+    const t = next[i];
+    next[i] = next[j];
+    next[j] = t;
+  }
+  let p = 0;
+  for (let i = 0; i < HW_CHASE_WARM; i++) p = next[p];
+  const want = Math.max(2, 20 * res);
+  const start = env.perfNow();
+  let hops = 0;
+  let batch = 2048;
+  let elapsed = 0;
+  while (hops < HW_CHASE_MAX) {
+    for (let i = 0; i < batch; i++) p = next[p];
+    hops += batch;
+    const now = env.perfNow();
+    elapsed = now - start;
+    if (elapsed >= want || now - t0 >= HW_BUDGET_MS) break;
+    batch = Math.min(batch * 2, HW_CHASE_MAX - hops);
+  }
+  chaseSink = p;
+  return hops > 0 && elapsed > 0 ? Math.round((elapsed * 1e8) / hops) / 100 : null; // ns per hop, 2 decimals
+}
+
+/**
+ * Module `hardware_probes` payload: NaN sign byte, WebGL strings, cache pointer chase and
+ * navigator numbers. Each probe is isolated; none runs after `HW_BUDGET_MS`. Never throws.
+ */
+function collectHardware(env, res) {
+  const t0 = env.perfNow();
+  const out = {};
+  const over = () => env.perfNow() - t0 >= HW_BUDGET_MS;
+  try {
+    const zero = Number(String(0)); // not constant-foldable
+    const f = new Float64Array(1);
+    f[0] = zero / zero;
+    out.nan = new Uint8Array(f.buffer)[7];
+  } catch (_e) {
+    // Typed arrays unavailable: leave the key out.
+  }
+  try {
+    if (env.document && !over()) {
+      const canvas = env.document.createElement('canvas');
+      const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+      if (!gl) {
+        out.gl = null;
+      } else {
+        const str = (v) => String(v).slice(0, 200);
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        out.gl = ext
+          ? { renderer: str(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)), vendor: str(gl.getParameter(ext.UNMASKED_VENDOR_WEBGL)) }
+          : { renderer: str(gl.getParameter(gl.RENDERER)), vendor: str(gl.getParameter(gl.VENDOR)) };
+        try {
+          const lose = gl.getExtension('WEBGL_lose_context');
+          if (lose) lose.loseContext();
+        } catch (_e) {
+          // Releasing is best effort.
+        }
+      }
+    }
+  } catch (_e) {
+    // WebGL failed: leave the key out.
+  }
+  try {
+    const sizes = {};
+    for (const kib of HW_CHASE_KIB) {
+      if (over()) break;
+      const ns = chase(env, kib, res, t0);
+      if (ns !== null) sizes[kib] = ns;
+    }
+    out.chase = sizes;
+  } catch (_e) {
+    // Leave the key out.
+  }
+  const nav = env.navigator;
+  if (nav) {
+    for (const [k, name] of [['cores', 'hardwareConcurrency'], ['touch', 'maxTouchPoints'], ['mem', 'deviceMemory']]) {
+      try {
+        if (Number.isFinite(nav[name])) out[k] = nav[name];
+      } catch (_e) {
+        // Leave the key out.
+      }
+    }
+  }
+  out.ms = Math.round((env.perfNow() - t0) * 10) / 10;
+  return out;
 }
 
 async function postJson(env, url, body, credentials) {
@@ -255,6 +356,7 @@ async function attempt(cfg, env) {
   const rtts = isPath(ch.ping) ? await pingRtts(env, cfg.origin + ch.ping) : [];
   const sig = collectS0(env);
   sig.latency_probe = { rtts };
+  sig.hardware_probes = collectHardware(env, sig.clock_tz_consistency.res);
   const s0 = new TextEncoder().encode(JSON.stringify(sig));
   await wasm;
   const signalsHash = sha256(s0);
@@ -445,6 +547,7 @@ function browserEnv(base) {
   return {
     fetch: (...a) => fetch(...a),
     document,
+    navigator: typeof navigator === 'undefined' ? undefined : navigator,
     location,
     dateNow: () => Date.now(),
     perfNow: () => performance.now(),
