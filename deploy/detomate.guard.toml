@@ -24,7 +24,13 @@ vpn_dir = "/app/net/vpn"
 [record]
 dir = "/data/record"
 
-# [stage2], [heavy] and the thresholds keep their defaults (preset "balanced").
+# [stage2] and [heavy] keep their defaults. The thresholds are explicit: `low` and the probe margin are
+# the "balanced" ones (a visitor scoring under 0.47 after the probe passes), but `high` is 0.52 instead
+# of 0.8. Above `high` a visitor is refused right after the probe, without being offered the heavy
+# puzzle: this page blocks, it does not charge. Between 0.47 and 0.52 the heavy stage still gives a
+# borderline visitor a last chance.
+[engine]
+threshold = { explicit = { low = 0.4, high = 0.52 } }
 
 # On: the modules whose evidence held up on real traffic so far.
 [engine.modules.asn_geo_rdns]

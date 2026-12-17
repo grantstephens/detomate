@@ -40,7 +40,7 @@ export const b64uEncode = (b) => Buffer.from(b).toString('base64url');
 // ---- minimal DOM -----------------------------------------------------------------------
 
 function matcher(selector) {
-  const m = /^([a-z]*)((?:\[[a-z-]+="[^"]*"\])*)$/.exec(selector);
+  const m = /^([a-z0-9]*)((?:\[[a-z-]+="[^"]*"\])*)$/.exec(selector);
   if (!m) throw new Error(`fake DOM: unsupported selector ${selector}`);
   const attrs = [...m[2].matchAll(/\[([a-z-]+)="([^"]*)"\]/g)].map((a) => [a[1], a[2]]);
   return (el) => (!m[1] || el.tag === m[1]) && attrs.every(([k, v]) => el.getAttribute(k) === v);
@@ -144,6 +144,7 @@ export class Doc {
 export function interstitialDoc(challenge) {
   const doc = new Doc();
   const main = doc.body.appendChild(new El('main'));
+  main.appendChild(new El('h1')).textContent = 'Checking your browser';
   const json = main.appendChild(new El('script'));
   json.setAttribute('id', 'detomate-challenge');
   json.textContent = JSON.stringify(challenge);

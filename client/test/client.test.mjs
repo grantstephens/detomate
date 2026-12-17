@@ -213,6 +213,7 @@ test('refuse renders a message in the status element and nothing else happens', 
   const a = interstitial({ answers: [[200, { v: 1, next: 'refuse' }]] });
   assert.equal(await run(interstitialCfg(), a.env), 'refuse');
   assert.match(statusOf(a.document).textContent, /not granted/);
+  assert.equal(a.document.querySelector('h1').textContent, 'Access not granted', 'the heading no longer says the check is running');
   assert.deepEqual(a.loc.calls, []);
 
   const w = widget({ start: { v: 1, next: 'refuse' } });

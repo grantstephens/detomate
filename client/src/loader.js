@@ -509,6 +509,10 @@ export async function run(cfg, env, ui = makeUi(cfg, env)) {
       return 'failed';
     }
     if (next.next === 'refuse') {
+      // The interstitial's heading still says "Checking your browser": replace it, so a refusal is a
+      // blocked page and not a check that seems to be stuck.
+      const heading = interstitial ? env.document.querySelector('h1') : null;
+      if (heading) heading.textContent = 'Access not granted';
       ui.status('Access was not granted for this request.');
       return 'refuse';
     }
