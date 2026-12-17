@@ -27,11 +27,11 @@ pub fn check(addr: SocketAddr, prefix: &str) -> Result<(), String> {
     s.set_read_timeout(Some(TIMEOUT))
         .and_then(|()| s.set_write_timeout(Some(TIMEOUT)))
         .map_err(|e| e.to_string())?;
-    write!(
-        s,
-        "GET {prefix}/healthz HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
-    )
-    .map_err(|e| format!("write: {e}"))?;
+    // One write: `write!` straight on the stream would send it in many tiny segments.
+    let request =
+        format!("GET {prefix}/healthz HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    s.write_all(request.as_bytes())
+        .map_err(|e| format!("write: {e}"))?;
     let mut head = [0u8; 32];
     let mut n = 0;
     while n < head.len() {
@@ -91,9 +91,15 @@ mod tests {
         let addr = l.local_addr().unwrap();
         std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
-            let mut buf = [0u8; 512];
-            let n = s.read(&mut buf).unwrap();
-            assert!(buf[..n].starts_with(b"GET /__detomate/healthz HTTP/1.1\r\n"));
+            // Read to the end of the request head, however the client segments it.
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 512];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = s.read(&mut chunk).unwrap();
+                assert!(n > 0, "client closed before finishing the request");
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            assert!(buf.starts_with(b"GET /__detomate/healthz HTTP/1.1\r\n"));
             s.write_all(reply.as_bytes()).unwrap();
         });
         addr
