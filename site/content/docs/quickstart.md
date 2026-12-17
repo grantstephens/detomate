@@ -9,7 +9,7 @@ order: 20
 
 This page takes you from nothing to a working setup in record mode: the service runs, your reverse proxy asks it about each request, and you can see what it measured. Nothing is blocked until you decide to turn modules on.
 
-Detomate is early software and the repository is private for now, so there is no published release yet. You build the service from source, or from the `Dockerfile` at the root of the repository. The commands below were run against a release build.
+Detomate is early software. Images are published to `ghcr.io/grantstephens/detomate` (the service) and `ghcr.io/grantstephens/detomate-site`, or you can build the service from source or from the `Dockerfile` at the root of the [repository](https://github.com/grantstephens/detomate). The commands below were run against a release build.
 
 ## 1. How the pieces fit
 
