@@ -12,4 +12,4 @@ slide: true
 
 # Your choices
 
-Stop any time with the bar at the bottom. "Don't measure me" in the footer switches all of this off, and so does Global Privacy Control or Do Not Track. Thank you for helping.
+Stop any time with the bar at the bottom. Afterwards, "Don't measure me" in the footer switches all of this off, and so does Global Privacy Control or Do Not Track. Thank you for helping.

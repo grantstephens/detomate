@@ -112,6 +112,8 @@ for (const [name, headers] of [
   ['all three', { Cookie: 'detomate_optout=1', 'Sec-GPC': '1', DNT: '1' }],
   ['Sec-Purpose: prefetch (speculative, not a visit)', { 'Sec-Purpose': 'prefetch' }],
   ['Sec-Purpose: prefetch;prerender', { 'Sec-Purpose': 'prefetch;prerender' }],
+  ['opt-out cookie with a calibrating cookie that is not 1', { Cookie: 'detomate_optout=1; detomate_calibrating=0' }],
+  ['Sec-Purpose: prefetch even during calibration', { 'Sec-Purpose': 'prefetch', Cookie: 'detomate_optout=1; detomate_calibrating=1' }],
 ]) {
   const { res, log } = await upstreamAfter(() => site({ path: '/privacy/', headers }));
   check(`(c) ${name}: page 200 and no upstream request`, res.status === 200 && log.length === 0, `${res.status} ${log.length}`);
@@ -122,6 +124,10 @@ for (const [name, headers] of [
   ['Sec-GPC: 0', { 'Sec-GPC': '0' }],
   ['unrelated cookie', { Cookie: 'x=detomate_optout' }],
   ['unrelated Sec-Purpose', { 'Sec-Purpose': 'navigate' }],
+  ['calibrating cookie alone', { Cookie: 'detomate_calibrating=1' }],
+  ['calibration run pauses the opt-out cookie', { Cookie: 'detomate_optout=1; detomate_calibrating=1' }],
+  ['calibration run pauses Sec-GPC', { 'Sec-GPC': '1', Cookie: 'detomate_calibrating=1' }],
+  ['calibration run pauses DNT', { DNT: '1', Cookie: 'detomate_calibrating=1' }],
 ]) {
   const { log } = await upstreamAfter(() => site({ path: '/privacy/', headers }));
   check(`(c) control, ${name}: mirrored`, log.length === 1, String(log.length));

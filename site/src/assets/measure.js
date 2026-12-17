@@ -47,6 +47,9 @@
     return '/calibrate/slides/' + n + '/';
   });
   var CALIBRATION_END = '/calibrate/?calibration=done';
+  var OVERRIDE_COOKIE = 'detomate_calibrating';
+  var OVERRIDE_MAX_AGE = 180; // seconds: longer than a run, short enough to lapse if the tab is closed
+  var CALIBRATION_AUTO_DELAY_OVERRIDE_MS = 8000; // longer countdown when it overrides an opt-out
   var CALIBRATION_DONE_KEY = 'detomate-calibration-done'; // sessionStorage: this tab already ran calibration
   var CALIBRATION_AUTO_DELAY_MS = 5000; // visible countdown on /calibrate/start/ before it starts by itself
   var CALIBRATION_LABELS = {
@@ -88,12 +91,21 @@
   // ---- opt-out signals --------------------------------------------------------
   // Why this browser must not be measured, or '' when nothing says so. The server checks
   // the cookie, Sec-GPC and DNT request headers as well.
-  function optOutReason() {
+  function optOutSignal() {
     var cookie = readCookie(OPTOUT_COOKIE);
     if (cookie !== null && cookie !== '') return 'cookie';
     if (nav.globalPrivacyControl === true) return 'gpc';
     if (nav.doNotTrack === '1' || win.doNotTrack === '1' || nav.msDoNotTrack === '1') return 'dnt';
     return '';
+  }
+
+  // The Detomate measurement's view of the opt-out: the visitor's signals, except during a calibration
+  // run they started from /calibrate/start/ (announced on that page, cancellable, a few minutes at most;
+  // the cookie is `detomate_calibrating`, and the server honours it too). The visitor's opt-out itself
+  // is never changed. The Umami statistics use optOutSignal() directly and are never overridden.
+  function optOutReason() {
+    if (readCookie(OVERRIDE_COOKIE) === '1') return '';
+    return optOutSignal();
   }
 
   // ---- measurement widget -------------------------------------------------------
@@ -179,7 +191,7 @@
       doc.addEventListener('prerenderingchange', loadAnalytics, { once: true });
       return;
     }
-    if (optOutReason()) return;
+    if (optOutSignal()) return; // never overridden by calibration
     var script = doc.createElement('script');
     script.defer = true;
     script.src = UMAMI_SRC;
@@ -223,10 +235,16 @@
     }
   }
 
+  function clearOverride() {
+    writeCookie(OVERRIDE_COOKIE, '', 0);
+  }
+
   // `verified`: a human gesture was seen, so the label is human-<device>, else calibrate-<device>.
-  function beginCalibration(verified) {
+  // `override`: the visitor's opt-out is paused for this run (see optOutReason).
+  function beginCalibration(verified, override) {
     var human = deviceClass();
     if (!calibrationWrite({ n: 0, t: Date.now(), g: verified })) return false;
+    if (override) writeCookie(OVERRIDE_COOKIE, '1', OVERRIDE_MAX_AGE);
     writeCookie(LABEL_COOKIE, verified ? human : human.replace(/^human-/, 'calibrate-'), LABEL_MAX_AGE);
     win.location.assign(CALIBRATION_STOPS[0]);
     return true;
@@ -260,7 +278,7 @@
     bar.setAttribute('role', 'status');
     bar.setAttribute('aria-live', 'polite');
     var text = doc.createElement('span');
-    text.textContent = 'Calibrating, slide ' + (state.n + 1) + ' of ' + CALIBRATION_STOPS.length + '. It moves on by itself. ';
+    text.textContent = 'Calibrating, slide ' + (state.n + 1) + ' of ' + CALIBRATION_STOPS.length + '. It moves on by itself. ' + (readCookie(OVERRIDE_COOKIE) === '1' ? 'Your opt-out is paused until it ends. ' : '');
     var stop = doc.createElement('button');
     stop.type = 'button';
     stop.setAttribute('data-calibrate-stop', '');
@@ -291,6 +309,7 @@
 
   function stopCalibration() {
     calibrationWrite(null);
+    clearOverride();
     var bar = doc.querySelector('.calibrate-bar');
     if (bar) bar.remove();
   }
@@ -308,6 +327,7 @@
     }
     if (optOutReason() || win.location.pathname !== pathOf(CALIBRATION_STOPS[state.n])) {
       calibrationWrite(null); // opted out, or the visitor left the planned path: calibration is over
+      clearOverride();
       return;
     }
     var bar = calibrationBanner(state);
@@ -327,6 +347,7 @@
       var next = state.n + 1;
       if (next >= CALIBRATION_STOPS.length) {
         calibrationWrite(null);
+        clearOverride();
         try {
           win.sessionStorage.setItem(CALIBRATION_DONE_KEY, '1');
         } catch (e) {
@@ -389,10 +410,9 @@
     function say2(text) {
       box.textContent = text;
     }
-    if (optOutReason()) {
-      say2('Your browser asks not to be measured (or you opted out), so calibration would measure nothing. Nothing was started.');
-      return;
-    }
+    // Someone who opened this link came here to be measured, so a standing opt-out is paused for this
+    // one run, with a longer countdown and a notice. Stop keeps the opt-out; the opt-out is not changed.
+    var overriding = optOutSignal() !== '';
     try {
       if (win.sessionStorage.getItem(CALIBRATION_DONE_KEY)) {
         say2('You already ran calibration in this tab. Thank you. Open the link in a new tab to do it again.');
@@ -403,7 +423,7 @@
       return;
     }
     if (calibrationRead()) return; // already running
-    var left = Math.round(CALIBRATION_AUTO_DELAY_MS / 1000);
+    var left = Math.round((overriding ? CALIBRATION_AUTO_DELAY_OVERRIDE_MS : CALIBRATION_AUTO_DELAY_MS) / 1000);
     var gesture = false;
     var timer = 0;
     watchGesture(function () {
@@ -415,17 +435,19 @@
     stop.textContent = 'Stop';
     stop.addEventListener('click', function () {
       win.clearTimeout(timer);
-      say2('Stopped. Nothing was started or labelled. Reload this page to start calibration, or browse normally.');
+      say2(overriding ? 'Stopped. Your opt-out stays in force. Nothing was started or labelled.' : 'Stopped. Nothing was started or labelled. Reload this page to start calibration, or browse normally.');
     });
     box.textContent = '';
     box.appendChild(text);
     box.appendChild(stop);
     function tick() {
       if (left <= 0) {
-        if (!beginCalibration(gesture)) say2('Your browser blocks the storage calibration needs, so it was not started.');
+        if (!beginCalibration(gesture, overriding)) say2('Your browser blocks the storage calibration needs, so it was not started.');
         return;
       }
-      text.textContent = 'Calibration starts by itself in ' + left + (left === 1 ? ' second. ' : ' seconds. ');
+      text.textContent = overriding
+        ? 'Your browser asks not to be measured, or you opted out here. This calibration link measures it anyway, for this run only, because you opened it. It starts in ' + left + (left === 1 ? ' second' : ' seconds') + '; press Stop to keep your opt-out. '
+        : 'Calibration starts by itself in ' + left + (left === 1 ? ' second. ' : ' seconds. ');
       left--;
       timer = win.setTimeout(tick, 1000);
     }
