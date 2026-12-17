@@ -148,6 +148,11 @@ for (const [name, headers] of [
   const { log } = await upstreamAfter(() => site({ method: 'POST', path: '/__detomate/api/start', headers: { Cookie: 'x=1; dlabel=human-tablet', 'Content-Type': 'application/json' }, body: '{}' }));
   check('(d) the label header is also sent with API calls', log[0]?.headers['x-detomate-label'] === 'human-tablet', JSON.stringify(log[0]?.headers));
 }
+{
+  const m = await upstreamAfter(() => site({ path: '/', headers: { Cookie: 'dlabel=human-phone; detomate_optout=; other=secret' } }));
+  const a = await upstreamAfter(() => site({ method: 'POST', path: '/__detomate/api/answer', headers: { Cookie: 'dlabel=human-phone; other=secret', 'Content-Type': 'application/json' }, body: '{}' }));
+  check('(d) no Cookie header reaches the service, on the mirror or on API calls (only the label does)', m.log[0] && a.log[0] && !('cookie' in m.log[0].headers) && !('cookie' in a.log[0].headers), JSON.stringify([m.log[0]?.headers, a.log[0]?.headers]));
+}
 const hostile = [
   ['space', 'a b'],
   ['65 characters', 'a'.repeat(65)],

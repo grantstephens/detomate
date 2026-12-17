@@ -9,7 +9,7 @@ hidden: true
 
 # Thanks for helping
 
-This page calibrates {{name}} using your browser. It plays six short slides by itself, about a minute in all, explaining what is being measured while it is measured, so that we can see what a real browser on a real network looks like. You do not need to click anything. It starts after a short countdown, and a bar at the bottom of every slide shows progress and has a "Stop calibration" button.
+This page calibrates {{name}} using your browser. It plays six short slides by itself, about 40 seconds in all, explaining what is being measured while it is measured, so that we can see what a real browser on a real network looks like. You do not need to click anything. It starts after a short countdown, and a bar at the bottom of every slide shows progress and has a "Stop calibration" button.
 
 <div data-calibrate-auto role="status" aria-live="polite">Calibration needs JavaScript. Without it, nothing here runs. You can read what is measured on <a href="/calibrate/">Help tune Detomate</a> instead.</div>
 

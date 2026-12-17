@@ -49,9 +49,9 @@
   var CALIBRATION_END = '/calibrate/?calibration=done';
   var OVERRIDE_COOKIE = 'detomate_calibrating';
   var OVERRIDE_MAX_AGE = 180; // seconds: longer than a run, short enough to lapse if the tab is closed
-  var CALIBRATION_AUTO_DELAY_OVERRIDE_MS = 8000; // longer countdown when it overrides an opt-out
+  var CALIBRATION_AUTO_DELAY_OVERRIDE_MS = 5000; // longer countdown when it overrides an opt-out
   var CALIBRATION_DONE_KEY = 'detomate-calibration-done'; // sessionStorage: this tab already ran calibration
-  var CALIBRATION_AUTO_DELAY_MS = 5000; // visible countdown on /calibrate/start/ before it starts by itself
+  var CALIBRATION_AUTO_DELAY_MS = 3000; // visible countdown on /calibrate/start/ before it starts by itself
   var CALIBRATION_LABELS = {
     'calibrate-desktop': 'a visitor on a desktop or laptop who followed the calibration link',
     'calibrate-phone': 'a visitor on a phone who followed the calibration link',
@@ -60,7 +60,7 @@
   var CALIBRATION_MAX_AGE_MS = 15 * 60 * 1000;
   var CALIBRATION_FIRST_WAIT_MS = 25000; // longest wait on the first stop for the measurement to finish
   var CALIBRATION_AFTER_DONE_MS = 800; // pause after the measurement finished, before moving on
-  var CALIBRATION_DWELL_MS = 9000; // reading time when a slide does not say (`data-slide-ms`)
+  var CALIBRATION_DWELL_MS = 6000; // reading time when a slide does not say (`data-slide-ms`)
   var UMAMI_SRC = 'https://a7s.hub13.xyz/script.js';
   var UMAMI_ID = 'a58bfa8e-5c6a-49b7-b2b9-81e478658664';
   var UMAMI_OFF_KEY = 'umami.disabled'; // Umami's documented switch: while set, its tracker sends nothing
@@ -159,6 +159,9 @@
     var script = doc.createElement('script');
     script.type = 'module';
     script.src = WIDGET_SRC;
+    // Cookies go to this site's own nginx only, which forwards nothing but the validated label, so the
+    // check's probe and heavy lines carry the same ground-truth label as the page lines.
+    script.setAttribute('data-credentials', 'same-origin');
     // In <head> so the widget's status text and hidden field never render on the page.
     doc.head.appendChild(script);
   }

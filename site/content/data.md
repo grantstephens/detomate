@@ -97,7 +97,7 @@ Read it as: a Linux desktop Chrome, on a residential network in the UK, whose th
 ## What is not stored
 
 - **Your IP address.** Not in any field. Checked in the code: the recorder sets `ip` to empty before it serialises a line, and a test checks that an address handed to it does not appear in the file.
-- **The contents of any cookie.** The `detomate_optout` and `detomate_calibrating` cookies are only looked for, never copied. The `dlabel` cookie's value, if you set one, becomes the `label` field, and nothing else is read from cookies.
+- **The contents of any cookie.** The `detomate_optout` and `detomate_calibrating` cookies are only looked for, never copied. The background check's own requests carry your cookies to this site's own server, and the server forwards nothing from them except the `dlabel` label. The `dlabel` cookie's value, if you set one, becomes the `label` field, and nothing else is read from cookies.
 - **Pass cookies or pass notes.** This site does not issue them.
 - **The page you looked at.** No URL, path, query string, referrer, or anything else of the sort.
 - **Page content or anything you typed.** The check does not look at forms or text.

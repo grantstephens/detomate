@@ -48,7 +48,7 @@ If the buttons do not work (for instance, with scripts off), these links do the 
 
 Opting out costs you nothing and changes nothing on the site. You can also opt out without a cookie: browsers that send **Global Privacy Control** (`Sec-GPC: 1`) or **Do Not Track** (`DNT: 1`), or report them to the page through `navigator.globalPrivacyControl` or `navigator.doNotTrack`, are treated as opted out automatically. In that case the copy of the page request is not sent to the measurement service either. This is done on the server, so it works even with scripts off.
 
-**One exception.** The [calibration link](/calibrate/start/) pauses your opt-out for the one calibration run it starts, because you opened a link made for exactly that. It says so on the page, counts down eight seconds, and "Stop" keeps your opt-out in force. While the run lasts the page request copies and the background check go ahead; your opt-out cookie or browser signal is not changed, the pause ends with the run (or after three minutes at the latest), and the Umami statistics stay off for you throughout.
+**One exception.** The [calibration link](/calibrate/start/) pauses your opt-out for the one calibration run it starts, because you opened a link made for exactly that. It says so on the page, counts down five seconds, and "Stop" keeps your opt-out in force. While the run lasts the page request copies and the background check go ahead; your opt-out cookie or browser signal is not changed, the pause ends with the run (or after three minutes at the latest), and the Umami statistics stay off for you throughout.
 
 Opting out does not remove lines already stored. For that, see "Your rights" below.
 

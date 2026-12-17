@@ -8,7 +8,7 @@ hidden: true
 slide: true
 ---
 
-<p class="slide-count" data-slide-ms="10000">Slide 3 of 6</p>
+<p class="slide-count" data-slide-ms="6000">Slide 3 of 6</p>
 
 # What your browser is asked to do
 

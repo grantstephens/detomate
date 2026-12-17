@@ -334,6 +334,14 @@ function solveInWorker(env, job) {
   });
 }
 
+/**
+ * Interstitial calls send same-origin cookies. A widget sends none unless its script tag says
+ * data-credentials="same-origin" (a host that reads its own cookie, e.g. a ground-truth label, at its proxy).
+ */
+function credentialsOf(cfg) {
+  return cfg.mode === 'interstitial' || cfg.credentials === 'same-origin' ? 'same-origin' : 'omit';
+}
+
 /** One challenge -> answer (-> heavy) round trip. Returns a validated `pass|gate|refuse` response. */
 async function attempt(cfg, env) {
   let ch;
@@ -345,7 +353,7 @@ async function attempt(cfg, env) {
       throw new Failure('bad_response');
     }
   } else {
-    ch = await postJson(env, `${cfg.api}/api/start`, { v: 1 }, 'omit');
+    ch = await postJson(env, `${cfg.api}/api/start`, { v: 1 }, credentialsOf(cfg));
   }
   ch = checkNext(ch);
   if (ch.next !== 'probe') return ch;
@@ -384,13 +392,13 @@ async function attempt(cfg, env) {
     env,
     cfg.origin + ch.api,
     { v: 1, mode: cfg.mode, load: ch.load, chal: ch.chal, nonces, s0: b64uEncode(s0), s1 },
-    cfg.mode === 'interstitial' ? 'same-origin' : 'omit',
+    credentialsOf(cfg),
   );
   const next = checkNext(answer, true);
   if (next.next !== 'heavy') return next;
 
   // Heavy stage: memory-hard puzzle bound to a zero signals hash, in the worker.
-  const creds = cfg.mode === 'interstitial' ? 'same-origin' : 'omit';
+  const creds = credentialsOf(cfg);
   const up = next.up;
   // The upload runs on the main thread while the worker solves.
   const uploading = up && isPath(up.api) && Number.isInteger(up.bytes) && up.bytes > 0 && up.bytes <= UP_MAX
@@ -539,6 +547,7 @@ export function configFromScript(el, scriptUrl, mode, doc) {
     api: api.href.replace(/\/$/, ''),
     origin: api.origin,
     field: attr('field') || 'detomate',
+    credentials: attr('credentials') === 'same-origin' ? 'same-origin' : 'omit',
     anchor: m === 'widget' ? el : null,
   };
 }
