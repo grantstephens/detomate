@@ -35,7 +35,7 @@ fn builtin_set_is_valid_unique_and_within_the_single_signal_bound() {
     let engine =
         Engine::new(config(Mode::On), detomate_modules::all()).expect("registry accepts all");
     let caps: Vec<f32> = engine.decls().map(|d| d.cap).collect();
-    assert_eq!(caps.len(), 10);
+    assert_eq!(caps.len(), 11);
     assert!(caps.iter().all(|c| *c <= 0.6), "{caps:?}");
 }
 
@@ -74,7 +74,7 @@ fn the_measurement_modules_move_nothing_for_classes_they_do_not_speak_for() {
     let with = Engine::new(config(Mode::On), detomate_modules::all()).unwrap();
     let mut base = detomate_modules::all();
     base.retain(|m| m.decl().n != "latency_probe" && m.decl().n != "upload_vs_network");
-    assert_eq!(base.len(), 8);
+    assert_eq!(base.len(), 9);
     // `config` names every module; the subset engine needs its own list.
     let mut cfg = config(Mode::On);
     cfg.modules.remove("latency_probe");
@@ -187,4 +187,114 @@ fn line_like_measurements_lower_only_the_proxy_score() {
     let b = without.evaluate(Stage::Probe, 0, &sig, &BTreeMap::new());
     let shift = |p: f32| (f64::from(p) / (1.0 - f64::from(p))).ln();
     assert!((shift(b.scores.proxy) - shift(a.scores.proxy) - 0.12).abs() < 1e-4);
+}
+
+const PHONE_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
+
+fn hw_cli(nan: i64, renderer: &str) -> BTreeMap<String, detomate_proto::Value> {
+    use detomate_proto::Value;
+    let m = |pairs: Vec<(&str, Value)>| {
+        Value::Map(
+            pairs
+                .into_iter()
+                .map(|(k, v)| (Value::from(k), v))
+                .collect(),
+        )
+    };
+    BTreeMap::from([(
+        "hardware_probes".to_owned(),
+        m(vec![
+            ("nan", Value::from(nan)),
+            (
+                "gl",
+                m(vec![
+                    ("renderer", Value::from(renderer)),
+                    ("vendor", Value::from("Google Inc.")),
+                ]),
+            ),
+            ("cores", Value::from(8)),
+        ]),
+    )])
+}
+
+fn phone() -> Signals {
+    let mut sig = Signals {
+        asn_class: Some(AsnClass::Mobile),
+        ua: Some(PHONE_UA.into()),
+        ..Signals::default()
+    };
+    sig.caps.script = true; // the module needs the client script
+    sig
+}
+
+fn logit(p: f32) -> f64 {
+    (f64::from(p) / (1.0 - f64::from(p))).ln()
+}
+
+/// In `on` mode a phone whose hardware fits its claim does not score higher than without the
+/// module; a phone with a desktop GPU gains exactly `0.7 * 0.4` nats on the bot score; one module
+/// alone, at its strongest item, stays under the strict `high` (0.7) threshold.
+#[test]
+fn hardware_probes_move_bot_only_on_a_mismatch_and_cannot_decide_alone() {
+    let with = Engine::new(config(Mode::On), detomate_modules::all()).unwrap();
+    let mut base = detomate_modules::all();
+    base.retain(|m| m.decl().n != "hardware_probes");
+    let mut cfg = config(Mode::On);
+    cfg.modules.remove("hardware_probes");
+    let without = Engine::new(cfg, base).unwrap();
+    let sig = phone();
+
+    let b = without.evaluate(Stage::Probe, 0, &sig, &BTreeMap::new());
+    let clean = with.evaluate(Stage::Probe, 0, &sig, &hw_cli(127, "Adreno (TM) 740"));
+    assert!(
+        clean.scores.auto <= b.scores.auto,
+        "{} vs {}",
+        clean.scores.auto,
+        b.scores.auto
+    );
+    assert!(clean.scores.bot <= b.scores.bot);
+    assert!(
+        clean
+            .scores
+            .reasons
+            .iter()
+            .any(|r| r.m == "hardware_probes")
+    );
+
+    let bad = hw_cli(
+        255,
+        "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    );
+    let a = with.evaluate(Stage::Probe, 0, &sig, &bad);
+    assert!(
+        a.scores.bot > b.scores.bot,
+        "{} vs {}",
+        a.scores.bot,
+        b.scores.bot
+    );
+    assert!(a.scores.auto > b.scores.auto);
+    let shift = logit(a.scores.bot) - logit(b.scores.bot);
+    assert!((shift - 0.28).abs() < 1e-4, "{shift}");
+    assert_eq!(with.rejected(), 0);
+
+    // Alone: the strongest item (0.7 * 0.4 = 0.28 nats, under the 0.5 cap) is nowhere near 0.7.
+    let mut solo = Config::default();
+    solo.modules.insert(
+        "hardware_probes".into(),
+        ModuleCfg {
+            mode: Mode::On,
+            w: None,
+            cap: None,
+        },
+    );
+    let solo = Engine::new(
+        solo,
+        vec![Box::new(
+            detomate_modules::hardware_probes::HardwareProbes::new(),
+        )],
+    )
+    .unwrap();
+    let o = solo.evaluate(Stage::Probe, 0, &sig, &bad);
+    assert!(o.scores.bot > 0.5 && o.scores.bot < 0.7, "{}", o.scores.bot);
+    assert!(o.scores.auto < 0.7, "{}", o.scores.auto);
 }

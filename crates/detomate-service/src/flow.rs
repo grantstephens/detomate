@@ -1243,16 +1243,25 @@ fn check_rtts(
 }
 
 /// Whether any object key at any depth is server-only.
+///
+/// `hardware_probes` takes nothing from the server, and its own top-level `ms` (wall time of the
+/// probes) shares its name with the upload module's reserved key, so that one key is let through.
 fn has_reserved(m: &serde_json::Map<String, serde_json::Value>) -> bool {
     fn any(v: &serde_json::Value) -> bool {
         match v {
-            serde_json::Value::Object(m) => has_reserved(m),
+            serde_json::Value::Object(m) => m
+                .iter()
+                .any(|(k, v)| RESERVED_KEYS.contains(&k.as_str()) || any(v)),
             serde_json::Value::Array(a) => a.iter().any(any),
             _ => false,
         }
     }
-    m.iter()
-        .any(|(k, v)| RESERVED_KEYS.contains(&k.as_str()) || any(v))
+    m.iter().any(|(k, v)| match (k.as_str(), v) {
+        ("hardware_probes", serde_json::Value::Object(o)) => o
+            .iter()
+            .any(|(k, v)| (k != "ms" && RESERVED_KEYS.contains(&k.as_str())) || any(v)),
+        _ => RESERVED_KEYS.contains(&k.as_str()) || any(v),
+    })
 }
 
 fn to_cli(
@@ -1468,6 +1477,13 @@ mod tests {
             r#"{"heavy_rate_vs_probe":{"heavy_hps":1}}"#
         )));
         assert!(!has_reserved(&obj(r#"{"m":{"ts1":1,"p1":2.5,"s":"hps"}}"#)));
+        // The hardware probe's own wall time is not the upload module's `ms`.
+        assert!(!has_reserved(&obj(
+            r#"{"hardware_probes":{"ms":31.5,"nan":255}}"#
+        )));
+        assert!(has_reserved(&obj(r#"{"hardware_probes":{"hps":1}}"#)));
+        assert!(has_reserved(&obj(r#"{"hardware_probes":{"gl":{"ms":1}}}"#)));
+        assert!(has_reserved(&obj(r#"{"upload_vs_network":{"ms":1}}"#)));
     }
 
     #[test]
