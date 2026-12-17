@@ -417,7 +417,7 @@ async fn upload(
             }
             last = now;
         }
-        f.record_upload(&load, bytes as u64, last.saturating_sub(start), f.now_ms())
+        f.record_upload(&load, bytes as u64, start, last, f.now_ms())
     };
     match run.await {
         Ok(()) => reply(

@@ -113,9 +113,9 @@ A note on stages: the passive stage sees only the request. The probe stage adds 
 
 ## `upload_vs_network` (heavy)
 
-**Measures** how fast a short, time-boxed upload arrived at the server, next to the heavy solve.
+**Measures** how fast a short, time-boxed upload arrived at the server, next to the heavy solve. It also works behind a proxy that holds each request until it has arrived in full, by using the time between consecutive chunk requests on the server's clock, and it records the rate of each chunk.
 
-**Concludes:** one small rule, on the proxy score only: a residential or mobile address, at least 64 KiB received over at least 25 ms, at a rate between 0.3 and 45 Mbit/s, human 0.3. Otherwise the measurement is recorded with strength zero. The upper edge of 45 Mbit/s reflects the line of the machine used for the first measurements; a server in a datacentre must recalibrate it.
+**Concludes:** one small rule, on the proxy score only: a residential or mobile address, at least 64 KiB received over at least 25 ms, at a rate between 0.3 and 45 Mbit/s, human 0.3. The time used is the corrected one when it is longer than the raw one. Otherwise the measurement is recorded with strength zero. The upper edge of 45 Mbit/s reflects the line of the machine used for the first measurements; a server in a datacentre must recalibrate it.
 
 ## Writing your own
 

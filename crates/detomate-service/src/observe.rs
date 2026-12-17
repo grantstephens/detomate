@@ -8,7 +8,7 @@ use detomate_proto::{Fetch, FetchKind, Hidden, Signals};
 use sha2::{Digest, Sha256};
 
 /// What the upload test of a heavy challenge observed, summed over its chunk requests.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UploadObs {
     /// Bytes actually received.
     pub bytes: u64,
@@ -16,6 +16,9 @@ pub struct UploadObs {
     pub ms: u64,
     /// Accepted chunk requests.
     pub chunks: u32,
+    /// The accepted chunks in order: `(bytes, start_ms, end_ms)` on the service clock (handler
+    /// start, last body byte).
+    pub list: Vec<(u64, u64, u64)>,
 }
 
 /// Why [`LoadStore::record_upload`] did not record.
@@ -237,27 +240,31 @@ impl LoadStore {
         true
     }
 
-    /// Add one upload chunk (`bytes` received in `ms` of body transfer) to a load with a heavy
-    /// attachment; at most [`Self::UP_CHUNKS_MAX`] per load.
+    /// Add one upload chunk (`bytes` received between `start_ms` and `end_ms`, the body transfer)
+    /// to a load with a heavy attachment; at most [`Self::UP_CHUNKS_MAX`] per load.
     pub fn record_upload(
         &self,
         load: &str,
         bytes: u64,
-        ms: u64,
+        start_ms: u64,
+        end_ms: u64,
         now_ms: u64,
     ) -> Result<(), UploadRefused> {
         let mut inner = self.lock();
         let obs = inner.live_mut(load, now_ms).ok_or(UploadRefused::Unknown)?;
         let heavy = obs.heavy.as_mut().ok_or(UploadRefused::Unknown)?;
-        let up = heavy.up.unwrap_or_default();
-        if up.chunks >= Self::UP_CHUNKS_MAX {
+        if heavy
+            .up
+            .as_ref()
+            .is_some_and(|u| u.chunks >= Self::UP_CHUNKS_MAX)
+        {
             return Err(UploadRefused::Replayed);
         }
-        Arc::make_mut(heavy).up = Some(UploadObs {
-            bytes: up.bytes + bytes,
-            ms: up.ms + ms,
-            chunks: up.chunks + 1,
-        });
+        let up = Arc::make_mut(heavy).up.get_or_insert_with(Default::default);
+        up.bytes += bytes;
+        up.ms += end_ms.saturating_sub(start_ms);
+        up.chunks += 1;
+        up.list.push((bytes, start_ms, end_ms));
         Ok(())
     }
 
@@ -594,23 +601,39 @@ mod tests {
     fn upload_chunks_accumulate_up_to_the_chunk_cap() {
         let s = LoadStore::new(10);
         let id = s.create(0);
-        assert_eq!(s.record_upload(&id, 1, 1, 5), Err(UploadRefused::Unknown));
+        assert_eq!(
+            s.record_upload(&id, 1, 1, 2, 5),
+            Err(UploadRefused::Unknown)
+        );
         assert!(s.attach_heavy(&id, attach(5), 5));
         for i in 0..LoadStore::UP_CHUNKS_MAX {
-            assert_eq!(s.record_upload(&id, 7, 3, 6 + u64::from(i)), Ok(()));
+            assert_eq!(
+                s.record_upload(
+                    &id,
+                    7,
+                    10 * u64::from(i),
+                    10 * u64::from(i) + 3,
+                    6 + u64::from(i)
+                ),
+                Ok(())
+            );
         }
-        assert_eq!(s.record_upload(&id, 9, 9, 30), Err(UploadRefused::Replayed));
+        assert_eq!(
+            s.record_upload(&id, 9, 9, 18, 30),
+            Err(UploadRefused::Replayed)
+        );
         let n = u64::from(LoadStore::UP_CHUNKS_MAX);
         assert_eq!(
             s.get(&id, 31).unwrap().heavy.unwrap().up,
             Some(UploadObs {
                 bytes: 7 * n,
                 ms: 3 * n,
-                chunks: LoadStore::UP_CHUNKS_MAX
+                chunks: LoadStore::UP_CHUNKS_MAX,
+                list: (0..n).map(|i| (7, 10 * i, 10 * i + 3)).collect(),
             })
         );
         assert_eq!(
-            s.record_upload("nope", 1, 1, 0),
+            s.record_upload("nope", 1, 1, 2, 0),
             Err(UploadRefused::Unknown)
         );
     }

@@ -8,7 +8,8 @@
 //     base-url   http://host:port (site container) or https://site (through the proxies)
 //     label      stored as the record's label (use test-upload-*; it stays out of human and bot counts)
 //     --npm-ip   connect to this address instead of resolving the host (bypass Cloudflare, hit NPM)
-// Then read the new heavy line: cli["upload_vs_network"].ms is the service-measured time.
+// Then read the new heavy line: cli["upload_vs_network"].ms is the service-measured body time (about 0
+// behind a buffering proxy) and .ms_adj is the chunk-spacing time that still tracks the real send time.
 // Writes one test visit per run into the site's record data.
 import http from 'node:http';
 import https from 'node:https';
