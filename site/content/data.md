@@ -121,4 +121,4 @@ To tune a bot-detection system: to see what real people's browsers look like nex
 
 ## Asking for deletion
 
-Write to {{contact}}. Because lines carry no identifier, say roughly when you visited (a day and an hour is plenty) and give your browser's user agent string (visit any "what is my user agent" page, or give the browser and version). The owner can then find lines that match and delete them. It is not possible to prove that a matching line was yours, and that is the point of how it is designed. Details are in the [privacy notice](/privacy/).
+Write to [{{contact}}](mailto:{{contact}}). Because lines carry no identifier, say roughly when you visited (a day and an hour is plenty) and give your browser's user agent string (visit any "what is my user agent" page, or give the browser and version). The owner can then find lines that match and delete them. It is not possible to prove that a matching line was yours, and that is the point of how it is designed. Details are in the [privacy notice](/privacy/).

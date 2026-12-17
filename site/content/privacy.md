@@ -11,7 +11,7 @@ This site is a documentation and demonstration site for {{name}}, a bot-detectio
 
 ## Who is responsible
 
-The person who runs this site is the controller of the measurement data. Contact: {{contact}}.
+The person who runs this site is the controller of the measurement data. Contact: [{{contact}}](mailto:{{contact}}).
 
 ## What this is for
 
@@ -81,7 +81,7 @@ You can ask the owner to:
 
 You can also ask about correction or restriction, though neither is likely to matter for this kind of data. If you are not satisfied with the answer you can complain to your data protection authority.
 
-**How to ask:** write to {{contact}}.
+**How to ask:** write to [{{contact}}](mailto:{{contact}}).
 
 **The honest note about finding your lines.** The stored lines carry no name, address, account or other identifier. That protects you, and it makes them hard to find. To locate yours, the owner needs the approximate time of your visit (a day and the hour are enough) and your browser's user agent string. A line can then be matched on those two. This will find lines that match, not proof that they are yours: another visitor with the same browser may have the same user agent. If you cannot give those details, the owner cannot reliably find your lines, and cannot honestly claim to have deleted them. The reliable way to avoid being measured is to opt out before visiting.
 
