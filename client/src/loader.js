@@ -9,6 +9,9 @@ import init, { sha256 } from './client.js';
 const SPIN_MS = 20; // fixed duration of the timer-resolution probe
 const DEADLINE_MS = 30000; // overall limit for solving
 const REQUEST_TIMEOUT_MS = 15000;
+const PING_MAX = 6; // latency pings before the solve
+const PING_BUDGET_MS = 1200; // wall time after which no further ping starts
+const UP_MAX = 4194304; // largest upload the loader will send
 const MAX_RESTARTS = 2;
 const RESTARTABLE = ['bad_solution', 'expired', 'replayed'];
 
@@ -101,6 +104,44 @@ async function postJson(env, url, body, credentials) {
   }
 }
 
+/** Sequential round trips to the ping path; a failed ping ends the loop. Never throws. */
+async function pingRtts(env, url) {
+  const rtts = [];
+  const start = env.perfNow();
+  for (let i = 0; i < PING_MAX && (i === 0 || env.perfNow() - start < PING_BUDGET_MS); i++) {
+    const ctl = new AbortController();
+    const timer = env.setTimeout(() => ctl.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      const t0 = env.perfNow();
+      const res = await env.fetch(`${url}?i=${i}`, { credentials: 'omit', cache: 'no-store', signal: ctl.signal });
+      if (!res.ok) break;
+      rtts.push(env.perfNow() - t0);
+    } catch (_e) {
+      break;
+    } finally {
+      env.clearTimeout(timer);
+    }
+  }
+  return rtts;
+}
+
+/** POST random bytes; resolves to the duration in ms, or null when it failed. Never rejects. */
+async function upload(env, url, bytes, credentials) {
+  const ctl = new AbortController();
+  const timer = env.setTimeout(() => ctl.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const body = new Uint8Array(bytes);
+    for (let o = 0; o < bytes; o += 65536) env.getRandomValues(body.subarray(o, o + 65536));
+    const t0 = env.perfNow();
+    const res = await env.fetch(url, { method: 'POST', body, credentials, cache: 'no-store', signal: ctl.signal });
+    return res.ok ? env.perfNow() - t0 : null;
+  } catch (_e) {
+    return null;
+  } finally {
+    env.clearTimeout(timer);
+  }
+}
+
 /** `heavy` is only valid as the reply to a probe answer (`allowHeavy`). */
 function checkNext(d, allowHeavy = false) {
   switch (d && d.next) {
@@ -175,7 +216,11 @@ async function attempt(cfg, env) {
 
   const wasm = init();
   wasm.catch(() => {}); // surfaced when awaited below
-  const s0 = new TextEncoder().encode(JSON.stringify(collectS0(env)));
+  // Before the hidden request and the solve: no CPU contention, bracket unchanged.
+  const rtts = isPath(ch.ping) ? await pingRtts(env, cfg.origin + ch.ping) : [];
+  const sig = collectS0(env);
+  sig.latency_probe = { rtts };
+  const s0 = new TextEncoder().encode(JSON.stringify(sig));
   await wasm;
   const signalsHash = sha256(s0);
   // Fired right before the solve starts: the server brackets the solve between this
@@ -208,17 +253,21 @@ async function attempt(cfg, env) {
   if (next.next !== 'heavy') return next;
 
   // Heavy stage: memory-hard puzzle bound to a zero signals hash, in the worker.
-  const heavyNonces = await solveInWorker(env, {
-    prefix: b64uDecode(next.prefix),
-    bits: next.bits,
-    count: next.count,
-    mem: next.mem,
-  });
+  const creds = cfg.mode === 'interstitial' ? 'same-origin' : 'omit';
+  const up = next.up;
+  // The upload runs on the main thread while the worker solves.
+  const uploading = up && isPath(up.api) && Number.isInteger(up.bytes) && up.bytes > 0 && up.bytes <= UP_MAX
+    ? upload(env, cfg.origin + up.api, up.bytes, creds)
+    : Promise.resolve(null);
+  const [heavyNonces, upMs] = await Promise.all([
+    solveInWorker(env, { prefix: b64uDecode(next.prefix), bits: next.bits, count: next.count, mem: next.mem }),
+    uploading,
+  ]);
   const heavy = await postJson(
     env,
     cfg.origin + next.api,
-    { v: 1, mode: cfg.mode, load: next.load, chal: next.chal, nonces: heavyNonces },
-    cfg.mode === 'interstitial' ? 'same-origin' : 'omit',
+    { v: 1, mode: cfg.mode, load: next.load, chal: next.chal, nonces: heavyNonces, ...(upMs === null ? {} : { up_ms: upMs }) },
+    creds,
   );
   return checkNext(heavy);
 }
@@ -369,6 +418,7 @@ function browserEnv(base) {
     clearTimeout: (t) => clearTimeout(t),
     createWorker: () => new Worker(new URL('worker.js', base), { type: 'module' }),
     CustomEvent,
+    getRandomValues: (a) => crypto.getRandomValues(a),
   };
 }
 

@@ -26,7 +26,7 @@ use crate::asn::{AsnDb, IpToAsnTsv, LayeredDb, NullAsnDb};
 use crate::asn_types::AsnTypes;
 use crate::config::{Config, ConfigError};
 use crate::geo::GeoDb;
-use crate::observe::{HeavyAttach, LoadStore};
+use crate::observe::{HeavyAttach, LoadStore, UploadObs, UploadRefused};
 use crate::prefixes::PrefixSet;
 use crate::record::Recorder;
 use crate::signals::{self, EdgeConfig, RequestMeta};
@@ -49,7 +49,21 @@ pub const COOKIE_NAME: &str = "detomate_pass";
 /// Lifetime of the pass note handed to a gate.
 pub const GATE_TOKEN_TTL_SECS: u64 = 300;
 /// Keys only the server may put into a module payload.
-const RESERVED_KEYS: [&str; 5] = ["hps", "srv_dt_ms", "html_age_ms", "probe_hps", "heavy_hps"];
+const RESERVED_KEYS: [&str; 9] = [
+    "hps",
+    "srv_dt_ms",
+    "html_age_ms",
+    "probe_hps",
+    "heavy_hps",
+    "srv_rtts",
+    "bytes",
+    "ms",
+    "cli_ms",
+];
+/// Most client-measured round trips accepted in `latency_probe.rtts`.
+const MAX_RTTS: usize = 16;
+/// Largest client-measured duration accepted (`rtts` entries, `up_ms`), in ms.
+const MAX_CLIENT_MS: f64 = 600_000.0;
 /// Largest accepted `nonces` array (the puzzle never asks for more).
 const MAX_NONCES: usize = detomate_pow::MAX_COUNT as usize;
 /// The same for a heavy answer.
@@ -183,7 +197,16 @@ pub struct ProbeInfo {
     pub ttl_s: u64,
     pub h: String,
     pub hi: String,
+    /// Latency ping endpoint.
+    pub ping: String,
     pub api: String,
+}
+
+/// The upload test offered with a heavy challenge.
+#[derive(Debug, Serialize)]
+pub struct UpInfo {
+    pub api: String,
+    pub bytes: u32,
 }
 
 /// A heavy challenge ready to hand to a client.
@@ -197,6 +220,8 @@ pub struct HeavyInfo {
     pub mem: u8,
     pub ttl_s: u64,
     pub api: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub up: Option<UpInfo>,
 }
 
 /// What `P/check` tells the proxy.
@@ -266,6 +291,9 @@ struct HeavyBody {
     load: String,
     chal: String,
     nonces: Vec<u64>,
+    /// The client's own timing of its upload, ms.
+    #[serde(default)]
+    up_ms: Option<f64>,
 }
 
 /// Everything a request needs, built once at startup.
@@ -499,6 +527,7 @@ impl Flow {
         let signals_hash: [u8; 32] = Sha256::digest(&s0).into();
         // Payload problems are reported before the challenge is burnt.
         let mut payload = self.merge_payload(&s0, req.s1.unwrap_or_default())?;
+        check_rtts(&payload)?;
         let redeemed = self
             .tokens
             .redeem(&req.chal, signals_hash, &req.nonces, now_ms)
@@ -528,6 +557,15 @@ impl Flow {
                 .or_default()
                 .insert("hps".into(), json!(hps));
         }
+        payload.entry("latency_probe".into()).or_default().insert(
+            "srv_rtts".into(),
+            json!(
+                obs.pings
+                    .windows(2)
+                    .map(|w| w[1].saturating_sub(w[0]))
+                    .collect::<Vec<_>>()
+            ),
+        );
         payload
             .entry("clock_tz_consistency".into())
             .or_default()
@@ -579,6 +617,9 @@ impl Flow {
         if req.nonces.len() > MAX_HEAVY_NONCES
             || req.nonces.iter().any(|&n| n >= MAX_NONCE)
             || req.chal.len() > MAX_TOKEN_LEN
+            || req
+                .up_ms
+                .is_some_and(|ms| !ms.is_finite() || !(0.0..=MAX_CLIENT_MS).contains(&ms))
         {
             return Err(ApiError::BadRequest);
         }
@@ -630,6 +671,18 @@ impl Flow {
                 .insert("heavy_hps".into(), json!(r));
         }
 
+        let mut up = serde_json::Map::new();
+        if let Some(u) = attach.up {
+            up.insert("bytes".into(), json!(u.bytes));
+            up.insert("ms".into(), json!(u.last_ms.saturating_sub(u.first_ms)));
+        }
+        if let Some(ms) = req.up_ms {
+            up.insert("cli_ms".into(), json!(ms));
+        }
+        if !up.is_empty() {
+            payload.insert("upload_vs_network".into(), up);
+        }
+
         let cli = to_cli(payload);
         let (scores, decision) =
             self.evaluate(Stage::Heavy, now_ms, &sig, &cli, true, self.label(headers));
@@ -646,6 +699,33 @@ impl Flow {
             next: Next::new(kind),
             cookie_note: note.filter(|_| req.mode == AnswerMode::Interstitial),
         })
+    }
+
+    /// What an upload for `load` may be: its size limit. `unknown_load` unless the load carries
+    /// a heavy attachment and uploads are on, `replayed` if one was already recorded.
+    pub fn upload_limit(&self, load: &str, now_ms: u64) -> Result<usize, ApiError> {
+        let limit = self.config.heavy.upload_bytes as usize;
+        let attach = self.loads.get(load, now_ms).and_then(|o| o.heavy);
+        match attach {
+            Some(h) if limit > 0 => {
+                if h.up.is_some() {
+                    Err(ApiError::Replayed)
+                } else {
+                    Ok(limit)
+                }
+            }
+            _ => Err(ApiError::UnknownLoad),
+        }
+    }
+
+    /// Keep what the upload of `load` showed; one per load.
+    pub fn record_upload(&self, load: &str, up: UploadObs, now_ms: u64) -> Result<(), ApiError> {
+        self.loads
+            .record_upload(load, up, now_ms)
+            .map_err(|e| match e {
+                UploadRefused::Unknown => ApiError::UnknownLoad,
+                UploadRefused::Replayed => ApiError::Replayed,
+            })
     }
 
     /// No-script continuation of an interstitial.
@@ -833,6 +913,7 @@ impl Flow {
             ttl_s: CHALLENGE_TTL_SECS,
             h: format!("{p}/h/{load}"),
             hi: format!("{p}/hi/{load}"),
+            ping: format!("{p}/ping/{load}"),
             api: format!("{p}/api/answer"),
             load,
             chal,
@@ -882,6 +963,7 @@ impl Flow {
             payload,
             probe_hps,
             issued_ms: now_ms,
+            up: None,
         };
         if !self.loads.attach_heavy(load, attach, now_ms) {
             return Err(ApiError::UnknownLoad);
@@ -895,6 +977,10 @@ impl Flow {
             mem: h.mem_log2,
             ttl_s: CHALLENGE_TTL_SECS,
             api: format!("{}/api/heavy", self.prefix()),
+            up: (h.upload_bytes > 0).then(|| UpInfo {
+                api: format!("{}/api/up/{load}", self.prefix()),
+                bytes: h.upload_bytes,
+            }),
         })
     }
 
@@ -1117,6 +1203,28 @@ pub fn parse_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiE
         _ => return Err(ApiError::BadRequest),
     }
     serde_json::from_value(value).map_err(|_| ApiError::BadRequest)
+}
+
+/// The client's `latency_probe.rtts`, when present, must be at most [`MAX_RTTS`] numbers in
+/// `0..=MAX_CLIENT_MS`.
+fn check_rtts(
+    payload: &BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+) -> Result<(), ApiError> {
+    let Some(rtts) = payload.get("latency_probe").and_then(|m| m.get("rtts")) else {
+        return Ok(());
+    };
+    let ok = rtts.as_array().is_some_and(|a| {
+        a.len() <= MAX_RTTS
+            && a.iter().all(|x| {
+                x.as_f64()
+                    .is_some_and(|f| f.is_finite() && (0.0..=MAX_CLIENT_MS).contains(&f))
+            })
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(ApiError::BadRequest)
+    }
 }
 
 /// Whether any object key at any depth is server-only.

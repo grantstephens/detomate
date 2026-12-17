@@ -108,5 +108,16 @@ Same shape as section 4 with the heavy rate and its own bands: desktop `[1.5e5, 
 - `val`: `{ "heavy_hps": <f64>, "dev": "desktop"|"phone"|"tablet"|"unknown" }`.
 - Known limit (module doc comment): a bot that claims the device class its hardware really is, or that hashes slowly on purpose, passes.
 
+## 9. `latency_probe` (probe; needs script; feeds `[Proxy]`, weight 0.4, cap 0.4, silence `ignore`; inputs: `cli["latency_probe"]` with `rtts` = the client's own round-trip times in ms for its sequential pings, and `srv_rtts` **(svc)** = the gaps between the pings' arrival times on the server clock, injected at `P/api/answer`, never client-supplied). Contract: `docs/contracts/latency-upload.md`.
+Data first: the module only measures. Arrays are read as lists of numbers; anything else, and non-finite or negative entries, are dropped. `S` = `srv_rtts`, `C` = `rtts`.
+- `cli` or `latency_probe` absent, or both arrays empty/absent after dropping -> `NoAnswer`.
+- Otherwise one item: human, feed `Proxy`, `str = 0.0`, why "latency measured". `val`: `{ "srv_n", "srv_min", "srv_med", "srv_jit", "cli_n", "cli_min", "cli_med", "cli_jit" }`: `_n` the count, `_min` the smallest, `_med` the median (mean of the two middle values for an even count), `_jit` the population standard deviation; each statistic is `Nil` when its array is empty.
+- No rule with real strength exists yet; adding one comes from recorded data.
+
+## 10. `upload_vs_network` (heavy; needs script; feeds `[Proxy]`, weight 0.4, cap 0.4, silence `ignore`; inputs: `cli["upload_vs_network"]` **(svc)** `{bytes, ms, cli_ms}`: `bytes` received by the upload test, `ms` = server-clock time from its first to its last chunk, `cli_ms` = the client's own `up_ms`, all injected at `P/api/heavy` and never client-supplied; `sig.asn_class`). Contract: `docs/contracts/latency-upload.md`.
+- `cli` or the key absent, `bytes` absent/not finite/`<= 0`, or `ms` absent/not finite/negative -> `NoAnswer`. `ms = 0` (the body arrived within one millisecond tick of the service clock, i.e. faster than it can be timed) is a datapoint with `mbps` Nil.
+- Otherwise one item: human, feed `Proxy`, `str = 0.0`, why "upload measured". `val`: `{ "bytes", "ms", "mbps" = bytes*8/ms/1000 (Nil when `ms` is 0), "cli_ms" (Nil when absent), "cli_mbps" = bytes*8/cli_ms/1000 (Nil when `cli_ms` is absent or `<= 0`), "net" = the `asn_class` as a lowercase string, "unknown" when none }`.
+- No rule with real strength exists yet; adding one comes from recorded data.
+
 ## Tests every module must have (real failure modes only)
 A module-level table test per rule above (each finding fires at its stated strength; boundary values on both sides), `Neutral`/`CouldNotAsk`/`NoAnswer` cases, human-direction case, all output passes `validate_output` against its own `decl()` (and `validate_decl`), and a no-panic test over hostile input (NaN, inf, i64::MIN/MAX, empty and 64 KiB strings, wrong-typed `cli` fields, `cli` not a map).

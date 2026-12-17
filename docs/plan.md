@@ -197,3 +197,10 @@ Stage 3 heavy + throughput, hardware probes, UDP, FFI + Go wrapper, WASM custom 
 - Laptop with VPN: RTT 111-113 ms against 36-48 ms direct, same throughput plateau.
 - So it separates a network class (wifi vs mobile) and an RTT shift for VPNs, not bots from humans: ASN class already says mobile/residential/hosting, and a residential-proxy bot is limited by the exit line, so it reads like that line. Value left: bandwidth cost per pass, and the RTT/jitter that comes free with it.
 - The probe in demo/proxy.mjs is throwaway; nothing in the funnel uses it.
+
+### Latency pings and upload test built (contract: `docs/contracts/latency-upload.md`)
+- Stage 2: up to 6 sequential pings (1200 ms budget) before the hidden request; the server records ping arrival times and derives `srv_rtts` (gaps between arrivals, on the service clock, which the client cannot shrink); module `latency_probe` carries client and server RTT min/median/jitter.
+- Heavy stage: `up` in the heavy `Next`, a `POST P/api/up/<load>` that streams and times the body on the service clock (default 512 KiB, `[heavy] upload_bytes`, 0 disables), uploaded concurrently with the worker solve; module `upload_vs_network` carries bytes, server ms/Mbit/s, client ms/Mbit/s and the ASN class.
+- Both modules emit `str = 0.0` evidence with the measurement in `val`: every load is a datapoint, no score moves until a rule is added from data. `ms = 0` (body inside one 1 ms tick) is kept as a datapoint with no rate. Report prints both per label.
+- Caught on the real browser run, not by the module unit tests: both modules first read `cli["<module>"]["..."]` although the engine already hands a module its own payload, so every load recorded "no answer". Route-level tests now assert the reason carries a real `val`.
+- Public demo caveat unchanged: the upload measures the path to this machine, which capped at about 22 Mbit/s in the spike.

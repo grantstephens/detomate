@@ -13,9 +13,11 @@ import {
   makeEnv,
   mockFetch,
   passBody,
+  pingPath,
   probe,
   solveJob,
   statusOf,
+  upSpec,
   widgetCfg,
   widgetDoc,
 } from './support.mjs';
@@ -60,7 +62,7 @@ test('interstitial: hidden request first, nonces verify against the submitted s0
 
   // Contract shapes (modules.md section 5).
   const s0 = JSON.parse(b64uDecode(body.s0).toString('utf8'));
-  assert.deepEqual(Object.keys(s0), ['clock_tz_consistency']);
+  assert.deepEqual(Object.keys(s0), ['clock_tz_consistency', 'latency_probe']);
   assert.deepEqual(Object.keys(s0.clock_tz_consistency).sort(), ['p0', 'res', 'ts0', 'tz']);
   assert.equal(s0.clock_tz_consistency.tz, 'Europe/London');
   for (const k of ['p0', 'res', 'ts0']) assert.equal(typeof s0.clock_tz_consistency[k], 'number');
@@ -365,3 +367,127 @@ test('configFromScript: defaults come from the script URL, attributes override',
 
   assert.equal(configFromScript(el({ mode: 'interstitial' }), url, 'widget', doc).mode, 'widget');
 });
+
+const s0Of = (t) => JSON.parse(b64uDecode(t.server.answers()[0].body.s0).toString());
+
+test('pings: up to PING_MAX sequential no-store pings before the hidden request, rtts in s0', async () => {
+  const t = widget({ start: probe({ ping: pingPath }) });
+  assert.equal(await run(widgetCfg(t.script), t.env), 'pass');
+  const log = t.server.log.map((e) => e.path);
+  const pings = t.server.pings();
+  assert.equal(pings.length, 6);
+  pings.forEach((p, i) => {
+    assert.equal(p.url, `https://svc.example${pingPath}?i=${i}`);
+    assert.equal(p.init.cache, 'no-store');
+  });
+  assert.ok(log.indexOf(`${P}/api/answer`) > log.findIndex((p) => p.startsWith(`${P}/h/`)));
+  assert.equal(log.findLastIndex((p) => p.startsWith(`${P}/ping/`)) + 1, log.findIndex((p) => p.startsWith(`${P}/h/`)));
+  const { rtts } = s0Of(t).latency_probe;
+  assert.equal(rtts.length, 6);
+  assert.ok(rtts.every((r) => Number.isFinite(r) && r >= 0));
+  assertSolution(assert, t.server.answers()[0].body, probe().prefix, 8);
+});
+
+test('pings: the 1200 ms budget stops the loop (slow link does 2)', async () => {
+  const t = widget({ start: probe({ ping: pingPath }), pingDelay: 700 });
+  assert.equal(await run(widgetCfg(t.script), t.env), 'pass');
+  assert.equal(t.server.pings().length, 2);
+  const { rtts } = s0Of(t).latency_probe;
+  assert.equal(rtts.length, 2);
+  assert.ok(rtts.every((r) => r >= 650));
+});
+
+test('pings: a failed ping ends the loop; the stage still passes', async () => {
+  for (const pingStatus of [0, 500]) {
+    const t = widget({ start: probe({ ping: pingPath }), pingStatus });
+    assert.equal(await run(widgetCfg(t.script), t.env), 'pass');
+    assert.equal(t.server.pings().length, 1);
+    assert.deepEqual(s0Of(t).latency_probe, { rtts: [] });
+  }
+});
+
+test('pings: a missing ping field means no ping and empty rtts', async () => {
+  const t = widget();
+  assert.equal(await run(widgetCfg(t.script), t.env), 'pass');
+  assert.equal(t.server.pings().length, 0);
+  assert.deepEqual(s0Of(t).latency_probe, { rtts: [] });
+});
+
+/** Real solver whose answer is held back, so the upload has time to run alongside. */
+function slowHeavyWorker(ms, marks) {
+  let n = 0;
+  return class extends HungWorker {
+    constructor() {
+      super();
+      this.slow = n++ > 0;
+    }
+    postMessage(job) {
+      solveJob(job).then((nonces) => {
+        const send = () => {
+          if (this.slow) marks.respondedAt = performance.now();
+          this.onmessage({ data: { nonces } });
+        };
+        if (this.slow) setTimeout(send, ms);
+        else send();
+      });
+    }
+  };
+}
+
+for (const mode of ['interstitial', 'widget']) {
+  const setupUp = (opts, Worker) => {
+    const o = { answers: [[200, heavyBody({ up: upSpec() })]], ...opts };
+    if (mode === 'interstitial') {
+      const server = mockFetch(o);
+      const document = interstitialDoc(probe());
+      return { ...makeEnv({ server, document, Worker }), cfg: interstitialCfg() };
+    }
+    const server = mockFetch(o);
+    const w = widgetDoc();
+    return { ...makeEnv({ server, document: w.doc, Worker }), cfg: widgetCfg(w.script) };
+  };
+
+  test(`${mode}: upload runs concurrently with the solve; up_ms is sent after both`, async () => {
+    const marks = {};
+    const t = setupUp({ upDelay: 100 }, slowHeavyWorker(300, marks));
+    assert.equal(await run(t.cfg, t.env), 'pass');
+    const [up] = t.server.ups();
+    assert.equal(t.server.ups().length, 1);
+    assert.equal(up.init.method, 'POST');
+    assert.equal(up.init.cache, 'no-store');
+    assert.equal(up.init.credentials, mode === 'interstitial' ? 'same-origin' : 'omit');
+    assert.equal(up.bytes, 200000);
+    assert.ok(up.init.body.some((b) => b !== 0), 'random bytes');
+    assert.ok(up.doneAt < marks.respondedAt, 'upload finished while the solver was still running');
+    const [h] = t.server.heavies();
+    assert.ok(h.at >= marks.respondedAt);
+    assert.equal(typeof h.body.up_ms, 'number');
+    assert.ok(h.body.up_ms >= 90 && h.body.up_ms < 300);
+  });
+
+  test(`${mode}: a slow upload delays the heavy answer until it completes`, async () => {
+    const t = setupUp({ upDelay: 250 });
+    assert.equal(await run(t.cfg, t.env), 'pass');
+    const [up] = t.server.ups();
+    assert.ok(t.server.heavies()[0].at >= up.doneAt);
+    assert.ok(t.server.heavies()[0].body.up_ms >= 240);
+  });
+
+  test(`${mode}: a failed or rejected upload never fails the stage and sends no up_ms`, async () => {
+    for (const upStatus of [0, 400, 409]) {
+      const t = setupUp({ upStatus });
+      assert.equal(await run(t.cfg, t.env), 'pass');
+      assert.equal(t.server.ups().length, 1);
+      assert.deepEqual(Object.keys(t.server.heavies()[0].body).sort(), ['chal', 'load', 'mode', 'nonces', 'v']);
+    }
+  });
+
+  test(`${mode}: without up (or with a malformed one) no upload happens`, async () => {
+    for (const up of [undefined, { api: 'https://evil.example/x', bytes: 10 }, { api: upSpec().api, bytes: 1e9 }]) {
+      const t = setupUp({ answers: [[200, heavyBody({ up })]] });
+      assert.equal(await run(t.cfg, t.env), 'pass');
+      assert.equal(t.server.ups().length, 0);
+      assert.deepEqual(Object.keys(t.server.heavies()[0].body).sort(), ['chal', 'load', 'mode', 'nonces', 'v']);
+    }
+  });
+}

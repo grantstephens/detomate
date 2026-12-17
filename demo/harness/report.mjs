@@ -18,9 +18,11 @@ const MODULES = {
   hidden_url_timing: { w: 0.6, cap: 0.6, feed: 'bot', silence: 0.5 },
   heavy_rate_vs_probe: { w: 0.6, cap: 0.6, feed: 'bot', silence: 0.5 },
   heavy_rate_vs_device: { w: 0.6, cap: 0.6, feed: 'bot', silence: 0 },
+  latency_probe: { w: 0.4, cap: 0.4, feed: 'proxy', silence: 0 },
+  upload_vs_network: { w: 0.4, cap: 0.4, feed: 'proxy', silence: 0 },
 };
 const PASSIVE = ['asn_geo_rdns', 'tls_ua_coherence'];
-const HEAVY = ['heavy_rate_vs_probe', 'heavy_rate_vs_device']; // judged on heavy-stage lines
+const HEAVY = ['heavy_rate_vs_probe', 'heavy_rate_vs_device', 'upload_vs_network']; // judged on heavy-stage lines
 const PRESETS = { relaxed: [0.45, 0.9], balanced: [0.4, 0.8], strict: [0.35, 0.7] };
 const MARGIN = 0.07; // Config::probe_margin: pass line from the probe stage on is low + MARGIN
 const K = 0.5, B0 = 0.5; // docs/contracts/scoring.md proxy context
@@ -59,6 +61,12 @@ function selftest() {
   // analysed through the whole pipeline on in-memory lines
   const lines = [{ stage: 'probe', label: 'a', scores: { reasons: [R('hash_rate_vs_device', 'bot', 1)] }, cli: {} }];
   assert.ok(buildReport(lines).includes('| a |'));
+  // data-first measurements: zero-strength evidence moves nothing, and the table quotes its val
+  const lat = { m: 'latency_probe', dir: 'human', str: 0, why: 'latency measured', feed: 'proxy', val: { srv_min: 20, srv_jit: 2, cli_min: 18 } };
+  const upl = { m: 'upload_vs_network', dir: 'human', str: 0, why: 'upload measured', feed: 'proxy', val: { mbps: 12.5, cli_mbps: 11 } };
+  assert.equal(project([lat, upl]), project([]));
+  const rep = buildReport([{ stage: 'probe', label: 'b', scores: { reasons: [lat] }, cli: {} }, { stage: 'heavy', label: 'b', scores: { reasons: [upl] }, cli: {} }]);
+  assert.ok(/\| b \| 20 \[20 \.\. 20\] \(1\) \| 2 \[2 \.\. 2\] \(1\) \| 18 \[18 \.\. 18\] \(1\) \| 12\.5 \[12\.5 \.\. 12\.5\] \(1\) \| 11 \[11 \.\. 11\] \(1\) \|/.test(rep), rep);
   console.log('selftest ok');
 }
 
@@ -162,6 +170,21 @@ export function buildReport(lines) {
     return v.length ? `${num(quantile(v, 0.5))} [${num(quantile(v, 0.1))} .. ${num(quantile(v, 0.9))}] (${v.length})` : '-';
   })]);
   if (heavyRows.length) out.push('', 'Heavy-stage lines: median [p10 .. p90] (n)', '', table(['label', ...H.map((x) => x[0])], heavyRows));
+
+  // Data-first measurements (zero-strength evidence; the value is in the module's `val`).
+  const val = (l, m) => (l.scores?.reasons ?? []).find((r) => r.m === m && r.why !== 'no answer')?.val;
+  const D = [
+    ['srv_min', 'probe', (l) => val(l, 'latency_probe')?.srv_min],
+    ['srv_jit', 'probe', (l) => val(l, 'latency_probe')?.srv_jit],
+    ['cli_min', 'probe', (l) => val(l, 'latency_probe')?.cli_min],
+    ['upload mbps', 'heavy', (l) => val(l, 'upload_vs_network')?.mbps],
+    ['cli_mbps', 'heavy', (l) => val(l, 'upload_vs_network')?.cli_mbps],
+  ];
+  const dataRows = labels.map((k) => [k, ...D.map(([, stage, f]) => {
+    const v = by.get(k).filter((l) => l.stage === stage).map(f).filter((x) => typeof x === 'number' && isFinite(x)).sort((a, b) => a - b);
+    return v.length ? `${num(quantile(v, 0.5))} [${num(quantile(v, 0.1))} .. ${num(quantile(v, 0.9))}] (${v.length})` : '-';
+  })]).filter((r) => r.slice(1).some((c) => c !== '-'));
+  if (dataRows.length) out.push('', 'Latency (ms, probe lines) and upload (Mbit/s, heavy lines): median [p10 .. p90] (n)', '', table(['label', ...D.map((x) => x[0])], dataRows));
 
   out.push('', '## 4. Projected funnel, all modules ON at default weights: share auto < pass line (low, +0.07 from the probe stage) / pass line..high / >= high', '',
     'Each line is projected independently (passive and probe lines of one load are not merged).', '');

@@ -14,6 +14,7 @@ use detomate_core::{GateSet, Report, Trust};
 use detomate_proto::{FetchKind, Scores};
 use http::header::{self, HeaderName, HeaderValue};
 use http::{HeaderMap, StatusCode};
+use http_body_util::BodyExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -24,7 +25,7 @@ use crate::flow::{
     Answered, ApiError, BuildError, COOKIE_NAME, Checked, Clock, Continued, Flow, PeerInfo,
     parse_body,
 };
-use crate::observe::HiddenVariant;
+use crate::observe::{HiddenVariant, UploadObs};
 use crate::signals;
 
 const MAX_ANSWER_BYTES: usize = 16 * 1024;
@@ -78,6 +79,8 @@ pub fn build(config: Config, clock: Clock, gates: GateSet) -> Result<Built, Buil
         .route("/api/verify", post(verify))
         .route("/h/{load}", get(hidden_script))
         .route("/hi/{load}", get(hidden_image))
+        .route("/ping/{load}", get(ping))
+        .route("/api/up/{load}", post(upload))
         .route("/r/{load}/{file}", get(resource))
         .route("/continue", get(cont))
         .route("/a/{file}", get(asset))
@@ -361,6 +364,78 @@ async fn hidden_script(
         "text/plain; charset=utf-8",
         Body::empty(),
     )
+}
+
+/// Latency ping: records the arrival on the service clock, no body.
+async fn ping(State(f): State<Arc<Flow>>, Path(load): Path<String>) -> Response {
+    if !valid_load_id(&load) || !f.loads.record_ping(&load, f.now_ms()) {
+        return not_found();
+    }
+    reply(
+        StatusCode::NO_CONTENT,
+        "text/plain; charset=utf-8",
+        Body::empty(),
+    )
+}
+
+/// Upload test: the body is read as a stream and discarded; only its size and the service-clock
+/// time of its first and last chunk are kept.
+async fn upload(
+    State(f): State<Arc<Flow>>,
+    Path(load): Path<String>,
+    headers: HeaderMap,
+    mut body: Body,
+) -> Response {
+    let run = async {
+        if !valid_load_id(&load) {
+            return Err(ApiError::UnknownLoad);
+        }
+        let limit = f.upload_limit(&load, f.now_ms())?;
+        let declared = headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<usize>().ok());
+        if declared.is_some_and(|n| n > limit) {
+            return Err(ApiError::TooLarge);
+        }
+        let (mut bytes, mut first, mut last) = (0usize, None, 0);
+        // A broken stream still keeps what arrived.
+        while let Some(Ok(frame)) = body.frame().await {
+            let Ok(data) = frame.into_data() else {
+                continue;
+            };
+            if data.is_empty() {
+                continue;
+            }
+            let now = f.now_ms();
+            bytes += data.len();
+            if bytes > limit {
+                return Err(ApiError::TooLarge);
+            }
+            first.get_or_insert(now);
+            last = now;
+        }
+        let now = f.now_ms();
+        let first = first.unwrap_or(now);
+        let last = last.max(first);
+        f.record_upload(
+            &load,
+            UploadObs {
+                bytes: bytes as u64,
+                first_ms: first,
+                last_ms: last,
+            },
+            now,
+        )
+    };
+    match run.await {
+        Ok(()) => reply(
+            StatusCode::NO_CONTENT,
+            "text/plain; charset=utf-8",
+            Body::empty(),
+        ),
+        Err(e) => api_error(e),
+    }
 }
 
 async fn hidden_image(State(f): State<Arc<Flow>>, Path(load): Path<String>) -> Response {

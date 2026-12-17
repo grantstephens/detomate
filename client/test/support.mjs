@@ -188,7 +188,7 @@ export function probe(overrides = {}) {
  * Mock `fetch`. `start` is the body returned by /api/start; `answers` is a queue of
  * `[httpStatus, body]` for /api/answer (the last one repeats); `heavies` likewise for /api/heavy.
  */
-export function mockFetch({ start = probe(), answers = [[200, passBody()]], heavies = [[200, passBody()]] } = {}) {
+export function mockFetch({ start = probe(), answers = [[200, passBody()]], heavies = [[200, passBody()]], pingDelay = 0, pingStatus = 204, upDelay = 0, upStatus = 204 } = {}) {
   const log = [];
   let i = 0;
   let j = 0;
@@ -202,7 +202,9 @@ export function mockFetch({ start = probe(), answers = [[200, passBody()]], heav
   });
   const fetch = async (url, init = {}) => {
     const u = new URL(url);
-    const entry = { url, path: u.pathname, init, body: init.body ? JSON.parse(init.body) : undefined };
+    const json = typeof init.body === 'string';
+    const entry = { url, path: u.pathname, init, body: json ? JSON.parse(init.body) : undefined, at: performance.now() };
+    if (init.body && !json) entry.bytes = init.body.length;
     log.push(entry);
     if (u.pathname === `${P}/api/start`) return reply(200, start);
     if (u.pathname === `${P}/api/answer`) {
@@ -214,6 +216,17 @@ export function mockFetch({ start = probe(), answers = [[200, passBody()]], heav
       return reply(status, body);
     }
     if (u.pathname.startsWith(`${P}/h/`)) return reply(204);
+    if (u.pathname.startsWith(`${P}/ping/`)) {
+      await new Promise((r) => setTimeout(r, pingDelay));
+      if (pingStatus === 0) throw new TypeError('network down');
+      return reply(pingStatus);
+    }
+    if (u.pathname.startsWith(`${P}/api/up/`)) {
+      await new Promise((r) => setTimeout(r, upDelay));
+      entry.doneAt = performance.now();
+      if (upStatus === 0) throw new TypeError('network down');
+      return reply(upStatus, upStatus === 204 ? undefined : { v: 1, error: 'too_large' });
+    }
     throw new Error(`unexpected fetch ${url}`);
   };
   return {
@@ -221,6 +234,8 @@ export function mockFetch({ start = probe(), answers = [[200, passBody()]], heav
     log,
     answers: () => log.filter((e) => e.path === `${P}/api/answer`),
     heavies: () => log.filter((e) => e.path === `${P}/api/heavy`),
+    pings: () => log.filter((e) => e.path.startsWith(`${P}/ping/`)),
+    ups: () => log.filter((e) => e.path.startsWith(`${P}/api/up/`)),
   };
 }
 
@@ -240,6 +255,9 @@ export function heavyBody(overrides = {}) {
     ...overrides,
   };
 }
+
+export const upSpec = (bytes = 200000) => ({ api: `${P}/api/up/${'LOAD'.repeat(5)}xy`, bytes });
+export const pingPath = `${P}/ping/${'LOAD'.repeat(5)}xy`;
 
 export const passBody = () => ({ v: 1, next: 'pass', pass: 'NOTE.abc', exp: 1767225600, trust: 'full' });
 export const errorBody = (error) => [400, { v: 1, error }];
@@ -295,6 +313,7 @@ export function makeEnv(overrides = {}) {
       return w;
     },
     CustomEvent,
+    getRandomValues: (a) => crypto.getRandomValues(a),
     ...overrides.env,
   };
   return { env, loc, server, workers };

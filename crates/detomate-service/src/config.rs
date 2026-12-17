@@ -148,6 +148,9 @@ pub struct HeavyCfg {
     pub proxy_bits_per_nat: f64,
     /// Most bits the proxy scaling may add (the total still stops at `max_bits`).
     pub proxy_max_extra_bits: u8,
+    /// Size of the upload test that runs next to the heavy solve (`POST P/api/up/<load>`), in
+    /// bytes. 0 disables it; otherwise 4096..=4194304.
+    pub upload_bytes: u32,
 }
 
 impl Default for HeavyCfg {
@@ -164,6 +167,7 @@ impl Default for HeavyCfg {
             floor_hps_mobile: 6.0e5,
             proxy_bits_per_nat: 3.0,
             proxy_max_extra_bits: 4,
+            upload_bytes: 524_288,
         }
     }
 }
@@ -239,6 +243,9 @@ impl Config {
         }
         if h.proxy_max_extra_bits > detomate_pow::HEAVY_MAX_BITS {
             return bad("heavy.proxy_max_extra_bits must be at most 12");
+        }
+        if h.upload_bytes != 0 && !(4096..=4_194_304).contains(&h.upload_bytes) {
+            return bad("heavy.upload_bytes must be 0 or 4096..=4194304");
         }
         if ![
             h.floor_hps_desktop,
@@ -343,6 +350,8 @@ mod tests {
             "[heavy]\nfloor_hps_mobile = -1",
             "[heavy]\nproxy_bits_per_nat = -0.5",
             "[heavy]\nproxy_max_extra_bits = 13",
+            "[heavy]\nupload_bytes = 100",
+            "[heavy]\nupload_bytes = 4194305",
             "[heavy]\nbogus = 1",
             "[net]\nheader_allowlist = [\"bad header\"]",
         ] {

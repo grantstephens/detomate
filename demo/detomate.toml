@@ -44,6 +44,10 @@ mode = "record"
 mode = "record"
 [engine.modules.heavy_rate_vs_device]
 mode = "record"
+[engine.modules.latency_probe]
+mode = "record"
+[engine.modules.upload_vs_network]
+mode = "record"
 
 # With every module at zero weight nobody scores low, so everybody reaches the gate. This
 # gate lets them in, so the site stays usable while the data is collected.
