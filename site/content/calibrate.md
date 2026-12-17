@@ -18,7 +18,9 @@ One press, and it does the rest. The tour labels this browser as a person (the d
 <span data-status role="status"></span>
 </p>
 
-Opening this page on its own does not label you, on purpose: a label means "a person pressed this", so a crawler that follows the link is not recorded as one. The label lasts 24 hours and you can clear it below.
+Opening this page on its own does not label you, on purpose: a `human-…` label means "a person pressed or touched something", so a crawler that follows the link is not recorded as one. The label lasts 24 hours and you can clear it below.
+
+To send this to someone without asking them to click anything, give them [the tour link](/tour/). It starts the same tour by itself after a five-second countdown, and labels their visits `tour-…` (they followed the link; no claim that they are a person), changing to `human-…` if their device sees a real tap, click or key press.
 
 ## What happens when you visit
 

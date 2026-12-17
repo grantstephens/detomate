@@ -143,6 +143,7 @@ for (const relFile of await walk(contentDir)) {
   }
   if (!SECTIONS.includes(data.section)) fail(`${where}: "section" must be one of ${SECTIONS.join('|')}`);
   if (typeof data.order !== 'number') fail(`${where}: "order" must be a number`);
+  if (data.hidden !== undefined && typeof data.hidden !== 'boolean') fail(`${where}: "hidden" must be true or false`);
   const placeholder = relFile.split('/').some((part) => part.startsWith('_'));
   const url = urlFor(relFile, data.slug);
   if (seenUrls.has(url)) fail(`${where}: URL ${url} is already used by ${seenUrls.get(url)}`);
@@ -156,13 +157,15 @@ for (const relFile of await walk(contentDir)) {
     description: fillSiteVars(data.description.trim().replace(/\s+/g, ' '), false),
     section: data.section,
     order: data.order,
+    // A hidden page is reachable by its link only: not in the menu, not in the sitemap, noindex.
+    hidden: data.hidden === true,
     ...rendered,
   });
 }
 
 const real = pages.filter((p) => !p.placeholder);
 const byOrder = (a, b) => a.order - b.order || a.title.localeCompare(b.title);
-const inSection = (section) => real.filter((p) => p.section === section).sort(byOrder);
+const inSection = (section) => real.filter((p) => p.section === section && !p.hidden).sort(byOrder);
 
 // ---- navigation -------------------------------------------------------------
 function navHtml(current) {
@@ -219,7 +222,7 @@ function renderPage(vars) {
 function pageHtml(page) {
   const heading = page.hasH1 ? '' : `<h1>${escapeHtml(page.title)}</h1>\n`;
   const pageTitle = page.url === '/' ? `${site.name}: ${site.tagline}` : `${page.title} · ${site.name}`;
-  return renderPage({
+  const html = renderPage({
     page_title: escapeHtml(pageTitle),
     description: escapeHtml(page.description),
     canonical: `${site.url}${page.url}`,
@@ -232,6 +235,7 @@ function pageHtml(page) {
     content: heading + page.html,
     ...Object.fromEntries(SITE_VARS.map((k) => [k, escapeHtml(site[k])])),
   });
+  return page.hidden ? html.replace(/(<meta name="description"[^>]*>)/, '$1\n<meta name="robots" content="noindex">') : html;
 }
 
 // ---- write dist -------------------------------------------------------------
@@ -259,6 +263,7 @@ const notFound = {
 await writeFile(path.join(distDir, '404.html'), pageHtml(notFound).replace(/<link rel="canonical"[^>]*>\n/, '').replace(/(<meta name="description"[^>]*>)/, '$1\n<meta name="robots" content="noindex">'));
 
 const sitemap = real
+  .filter((p) => !p.hidden)
   .slice()
   .sort((a, b) => a.url.localeCompare(b.url))
   .map((p) => `  <url><loc>${site.url}${p.url}</loc></url>`)
