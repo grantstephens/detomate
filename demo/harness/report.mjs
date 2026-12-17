@@ -64,10 +64,11 @@ function selftest() {
   assert.ok(buildReport(lines).includes('| a |'));
   // data-first measurements: zero-strength evidence moves nothing, and the table quotes its val
   const lat = { m: 'latency_probe', dir: 'human', str: 0, why: 'latency measured', feed: 'proxy', val: { srv_min: 20, srv_jit: 2, cli_min: 18 } };
-  const upl = { m: 'upload_vs_network', dir: 'human', str: 0, why: 'upload measured', feed: 'proxy', val: { mbps: 12.5, cli_mbps: 11 } };
+  const upl = { m: 'upload_vs_network', dir: 'human', str: 0, why: 'upload measured', feed: 'proxy', val: { mbps: 12.5, cli_mbps: 11, mbps_adj: 9.5, rate_first: 6, rate_last: 14 } };
   assert.equal(project([lat, upl]), project([]));
   const rep = buildReport([{ stage: 'probe', label: 'b', scores: { reasons: [lat] }, cli: {} }, { stage: 'heavy', label: 'b', scores: { reasons: [upl] }, cli: {} }]);
   assert.ok(/\| b \| 20 \[20 \.\. 20\] \(1\) \| 2 \[2 \.\. 2\] \(1\) \| 18 \[18 \.\. 18\] \(1\) \| 12\.5 \[12\.5 \.\. 12\.5\] \(1\) \| 11 \[11 \.\. 11\] \(1\) \|/.test(rep), rep);
+  assert.ok(/\| 11 \[11 \.\. 11\] \(1\) \| 9\.50 \[9\.50 \.\. 9\.50\] \(1\) \| 6 \[6 \.\. 6\] \(1\) \| 14 \[14 \.\. 14\] \(1\) \|/.test(rep), 'chunk-spacing columns');
   const hw = { m: 'hardware_probes', dir: 'human', str: 0, why: 'hardware measured', feed: 'bot', val: { nan: 255, renderer: 'ANGLE (NVIDIA)', gl_null: false, c16: 1.6, c1024: 8.8, r1024_16: 5.5 } };
   assert.equal(project([hw]), project([]));
   const hrep = buildReport([{ stage: 'probe', label: 'c', scores: { reasons: [hw] }, cli: {} }]);
@@ -184,6 +185,10 @@ export function buildReport(lines) {
     ['cli_min', 'probe', (l) => val(l, 'latency_probe')?.cli_min],
     ['upload mbps', 'heavy', (l) => val(l, 'upload_vs_network')?.mbps],
     ['cli_mbps', 'heavy', (l) => val(l, 'upload_vs_network')?.cli_mbps],
+    // Chunk-spacing figures (docs/contracts/latency-upload.md 2b): correct for proxies that buffer the body.
+    ['mbps_adj', 'heavy', (l) => val(l, 'upload_vs_network')?.mbps_adj],
+    ['rate_first', 'heavy', (l) => val(l, 'upload_vs_network')?.rate_first],
+    ['rate_last', 'heavy', (l) => val(l, 'upload_vs_network')?.rate_last],
   ];
   const dataRows = labels.map((k) => [k, ...D.map(([, stage, f]) => {
     const v = by.get(k).filter((l) => l.stage === stage).map(f).filter((x) => typeof x === 'number' && isFinite(x)).sort((a, b) => a - b);

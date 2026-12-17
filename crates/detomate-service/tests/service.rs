@@ -2138,6 +2138,9 @@ async fn server_keys_and_bad_rtts_are_refused_before_the_challenge_is_burnt() {
         json!({"upload_vs_network": {"ms": 1}}),
         json!({"upload_vs_network": {"cli_ms": 1}}),
         json!({"upload_vs_network": {"chunks": 1}}),
+        json!({"upload_vs_network": {"ms_adj": 1}}),
+        json!({"upload_vs_network": {"rtt_ms": 1}}),
+        json!({"upload_vs_network": {"detail": [[1, 1, 1]]}}),
         json!({"latency_probe": {"rtts": too_many}}),
         json!({"latency_probe": {"rtts": [-1]}}),
         json!({"latency_probe": {"rtts": [600001]}}),
@@ -2433,6 +2436,52 @@ async fn upload_timing_comes_from_the_service_clock_per_chunk() {
     assert_eq!(reason["val"]["ms"].as_f64(), Some(350.0));
     // 3000 bytes in 350 ms is 0.0685714 Mbit/s.
     assert!((reason["val"]["mbps"].as_f64().unwrap() - 3000.0 * 8.0 / 350.0 / 1000.0).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn the_heavy_answer_carries_chunk_spacing_without_pings() {
+    let env = Env::new(&with_record(&heavy_up_big()));
+    let (next, api) = heavy_next_sized(&env, 1_048_576).await;
+    // 70 ms after the issue the first chunk starts (gap 70); its body takes 0 ms (buffered).
+    env.advance(70);
+    assert_eq!(
+        upload_chunks(&env, &api, &[(100, 0)]).await.status,
+        StatusCode::NO_CONTENT
+    );
+    env.advance(50);
+    assert_eq!(
+        upload_chunks(&env, &api, &[(100, 20), (100, 10)])
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    let (_, nonces) = solve_heavy(&next);
+    env.advance(500);
+    let r = env
+        .post(HEAVY_API, BROWSER, &heavy_body(&next, "widget", &nonces))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let up = &record_lines(&env)[2]["cli"]["upload_vs_network"];
+    assert_eq!(up["ms"], 30);
+    assert_eq!(up["ms_adj"], 150.0);
+    assert!(up.get("rtt_ms").is_none());
+    assert_eq!(up["detail"], json!([[100, 0, 70], [200, 30, 50]]));
+}
+
+#[tokio::test]
+async fn the_heavy_answer_without_chunks_has_no_chunk_spacing_keys() {
+    let env = Env::new(&with_record(&heavy_up()));
+    let (next, _) = heavy_next(&env).await;
+    let (_, nonces) = solve_heavy(&next);
+    env.advance(500);
+    let mut body = heavy_body(&next, "widget", &nonces);
+    body["up_ms"] = json!(10.0);
+    let r = env.post(HEAVY_API, BROWSER, &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let up = &record_lines(&env)[2]["cli"]["upload_vs_network"];
+    for k in ["ms_adj", "rtt_ms", "detail"] {
+        assert!(up.get(k).is_none(), "{k}");
+    }
 }
 
 #[tokio::test]

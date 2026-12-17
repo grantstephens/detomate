@@ -49,7 +49,7 @@ pub const COOKIE_NAME: &str = "detomate_pass";
 /// Lifetime of the pass note handed to a gate.
 pub const GATE_TOKEN_TTL_SECS: u64 = 300;
 /// Keys only the server may put into a module payload.
-const RESERVED_KEYS: [&str; 10] = [
+const RESERVED_KEYS: [&str; 13] = [
     "hps",
     "srv_dt_ms",
     "html_age_ms",
@@ -60,6 +60,9 @@ const RESERVED_KEYS: [&str; 10] = [
     "ms",
     "cli_ms",
     "chunks",
+    "ms_adj",
+    "rtt_ms",
+    "detail",
 ];
 /// Largest single upload chunk accepted, bytes.
 pub const UP_CHUNK_MAX: usize = 262_144;
@@ -676,10 +679,22 @@ impl Flow {
         }
 
         let mut up = serde_json::Map::new();
-        if let Some(u) = attach.up {
+        if let Some(u) = &attach.up {
             up.insert("bytes".into(), json!(u.bytes));
             up.insert("ms".into(), json!(u.ms));
             up.insert("chunks".into(), json!(u.chunks));
+            let rtt = payload
+                .get("latency_probe")
+                .and_then(|lp| lp.get("srv_rtts"))
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.iter().filter_map(|v| v.as_u64()).min());
+            if let Some((adj, detail)) = chunk_spacing(&u.list, attach.issued_ms, rtt) {
+                up.insert("ms_adj".into(), json!((adj * 10.0).round() / 10.0));
+                if let Some(r) = rtt {
+                    up.insert("rtt_ms".into(), json!(r));
+                }
+                up.insert("detail".into(), json!(detail));
+            }
         }
         if let Some(ms) = req.up_ms {
             up.insert("cli_ms".into(), json!(ms));
@@ -714,11 +729,11 @@ impl Flow {
         let attach = self.loads.get(load, now_ms).and_then(|o| o.heavy);
         match attach {
             Some(h) if total > 0 => {
-                let up = h.up.unwrap_or_default();
-                if up.chunks >= LoadStore::UP_CHUNKS_MAX {
+                let (chunks, got) = h.up.as_ref().map_or((0, 0), |u| (u.chunks, u.bytes));
+                if chunks >= LoadStore::UP_CHUNKS_MAX {
                     Err(ApiError::Replayed)
                 } else {
-                    let left = total.saturating_sub(up.bytes as usize);
+                    let left = total.saturating_sub(got as usize);
                     Ok(left.min(UP_CHUNK_MAX))
                 }
             }
@@ -726,16 +741,17 @@ impl Flow {
         }
     }
 
-    /// Add one upload chunk of `load` (`bytes` received in `ms` of transfer).
+    /// Add one upload chunk of `load` (`bytes` received between `start_ms` and `end_ms`).
     pub fn record_upload(
         &self,
         load: &str,
         bytes: u64,
-        ms: u64,
+        start_ms: u64,
+        end_ms: u64,
         now_ms: u64,
     ) -> Result<(), ApiError> {
         self.loads
-            .record_upload(load, bytes, ms, now_ms)
+            .record_upload(load, bytes, start_ms, end_ms, now_ms)
             .map_err(|e| match e {
                 UploadRefused::Unknown => ApiError::UnknownLoad,
                 UploadRefused::Replayed => ApiError::Replayed,
@@ -1242,6 +1258,31 @@ fn check_rtts(
     }
 }
 
+/// Chunk-spacing upload time: `(ms_adj, detail rows [bytes, body_ms, gap])` for the recorded
+/// chunks, `None` when there are none. Gap 0 is `issued_ms`; later ones follow the previous end.
+/// Each chunk counts its body time plus the gap beyond one round trip (the whole gap when
+/// `rtt` is unknown).
+fn chunk_spacing(
+    list: &[(u64, u64, u64)],
+    issued_ms: u64,
+    rtt: Option<u64>,
+) -> Option<(f64, Vec<[u64; 3]>)> {
+    if list.is_empty() {
+        return None;
+    }
+    let mut prev_end = issued_ms;
+    let mut adj = 0u64;
+    let mut detail = Vec::with_capacity(list.len());
+    for &(bytes, start, end) in list {
+        let gap = start.saturating_sub(prev_end);
+        let body = end.saturating_sub(start);
+        adj += body + gap.saturating_sub(rtt.unwrap_or(0));
+        detail.push([bytes, body, gap]);
+        prev_end = end;
+    }
+    Some((adj as f64, detail))
+}
+
 /// Whether any object key at any depth is server-only.
 ///
 /// `hardware_probes` takes nothing from the server, and its own top-level `ms` (wall time of the
@@ -1462,6 +1503,40 @@ mod tests {
     }
 
     #[test]
+    fn chunk_spacing_unbuffered_counts_the_body_not_the_round_trip() {
+        // Issued at 1000; each chunk's body takes 100 ms, one 30 ms round trip between them.
+        let list = [(10, 1030, 1130), (10, 1160, 1260), (10, 1290, 1390)];
+        let (adj, detail) = chunk_spacing(&list, 1000, Some(30)).unwrap();
+        assert_eq!(adj, 300.0);
+        assert_eq!(detail, vec![[10, 100, 30], [10, 100, 30], [10, 100, 30]]);
+    }
+
+    #[test]
+    fn chunk_spacing_buffered_counts_the_send_time_in_the_gaps() {
+        // The proxy hides the body (0 ms); the client needed 80 ms to send each chunk.
+        let list = [(10, 1110, 1110), (10, 1220, 1220)];
+        let (adj, detail) = chunk_spacing(&list, 1000, Some(30)).unwrap();
+        assert_eq!(adj, 80.0 + 80.0);
+        assert_eq!(detail, vec![[10, 0, 110], [10, 0, 110]]);
+    }
+
+    #[test]
+    fn chunk_spacing_first_gap_is_from_issue_and_later_gaps_from_the_previous_end() {
+        // A wrong baseline (first start, or previous start) would give a different sum.
+        let list = [(5, 500, 520), (5, 600, 610)];
+        let (adj, detail) = chunk_spacing(&list, 400, None).unwrap();
+        assert_eq!(detail, vec![[5, 20, 100], [5, 10, 80]]);
+        assert_eq!(adj, 20.0 + 100.0 + 10.0 + 80.0);
+    }
+
+    #[test]
+    fn chunk_spacing_clamps_negative_gaps_and_needs_chunks() {
+        let (adj, detail) = chunk_spacing(&[(1, 90, 100)], 500, Some(10)).unwrap();
+        assert_eq!((adj, detail), (10.0, vec![[1, 10, 0]]));
+        assert!(chunk_spacing(&[], 0, Some(1)).is_none());
+    }
+
+    #[test]
     fn reserved_keys_are_found_at_any_depth() {
         let obj = |s: &str| match serde_json::from_str::<serde_json::Value>(s).unwrap() {
             serde_json::Value::Object(m) => m,
@@ -1484,6 +1559,15 @@ mod tests {
         assert!(has_reserved(&obj(r#"{"hardware_probes":{"hps":1}}"#)));
         assert!(has_reserved(&obj(r#"{"hardware_probes":{"gl":{"ms":1}}}"#)));
         assert!(has_reserved(&obj(r#"{"upload_vs_network":{"ms":1}}"#)));
+        for k in ["ms_adj", "rtt_ms", "detail"] {
+            assert!(has_reserved(&obj(&format!(r#"{{"{k}":1}}"#))));
+            assert!(has_reserved(&obj(&format!(
+                r#"{{"m":[{{"x":{{"{k}":[]}}}}]}}"#
+            ))));
+            assert!(has_reserved(&obj(&format!(
+                r#"{{"hardware_probes":{{"{k}":1}}}}"#
+            ))));
+        }
     }
 
     #[test]

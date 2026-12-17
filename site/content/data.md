@@ -71,7 +71,7 @@ Each key is a module name. These are the values the check records:
 | `hardware_probes` | `nan`, `gl.renderer`, `gl.vendor`, `chase`, `cores`, `touch`, `mem`, `ms` | A number that tells x86 from ARM processors; your graphics driver's renderer and vendor strings (or `null` if there is no WebGL); the time of dependent memory loads at four sizes (`chase`); the number of processor cores, touch points and the device memory your browser reports; how long the probes took. |
 | `latency_probe` | `rtts`, `srv_rtts` | Up to six round-trip times in milliseconds, timed by your browser and by the server. |
 | `resource_fetch_coherence` | `html_age_ms` | How old the check page was when you answered. |
-| `upload_vs_network` | `bytes`, `ms`, `chunks`, `cli_ms` | How many bytes of random data the upload test received, how long it took on the server's clock and on yours, and in how many chunks. The data uploaded is random and is not stored. |
+| `upload_vs_network` | `bytes`, `ms`, `chunks`, `cli_ms`, `ms_adj`, `rtt_ms`, `detail` | How many bytes of random data the upload test received, how long it took on the server's clock and on yours, and in how many chunks. Also a second duration that includes the time between chunk requests (`ms_adj`), the shortest round trip the server measured to you (`rtt_ms`), and one row per chunk (at most 16) of bytes, the server's body time in milliseconds and the gap before that chunk in milliseconds (`detail`). These numbers carry no identifier. The data uploaded is random and is not stored. |
 
 ### `scores`: the verdict
 
