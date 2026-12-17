@@ -188,7 +188,7 @@ export function probe(overrides = {}) {
  * Mock `fetch`. `start` is the body returned by /api/start; `answers` is a queue of
  * `[httpStatus, body]` for /api/answer (the last one repeats); `heavies` likewise for /api/heavy.
  */
-export function mockFetch({ start = probe(), answers = [[200, passBody()]], heavies = [[200, passBody()]], pingDelay = 0, pingStatus = 204, upDelay = 0, upByteDelay = 0, upStatus = 204 } = {}) {
+export function mockFetch({ start = probe(), answers = [[200, passBody()]], heavies = [[200, passBody()]], pingDelay = 0, pingStatus = 204, upDelay = 0, upByteDelay = 0, upHang = Infinity, upStatus = 204 } = {}) {
   const log = [];
   let i = 0;
   let j = 0;
@@ -223,10 +223,24 @@ export function mockFetch({ start = probe(), answers = [[200, passBody()]], heav
       return reply(pingStatus);
     }
     if (u.pathname.startsWith(`${P}/api/up/`)) {
-      // Per chunk: `upDelay` ms plus `upByteDelay` ms per byte; `upStatus` is one status or one per chunk (the last repeats).
-      const status = Array.isArray(upStatus) ? upStatus[Math.min(k, upStatus.length - 1)] : upStatus;
-      k++;
-      await new Promise((r) => setTimeout(r, upDelay + upByteDelay * entry.bytes));
+      // Per chunk: `upDelay` ms plus `upByteDelay` ms per byte (a number, or a function of the chunk index);
+      // `upStatus` is one status or one per chunk (the last repeats); chunks from index `upHang` on never
+      // answer. The request rejects with an AbortError when its signal fires.
+      const idx = k++;
+      const status = Array.isArray(upStatus) ? upStatus[Math.min(idx, upStatus.length - 1)] : upStatus;
+      const perByte = typeof upByteDelay === 'function' ? upByteDelay(idx) : upByteDelay;
+      await new Promise((resolve, reject) => {
+        const abort = () => {
+          clearTimeout(timer);
+          reject(new DOMException('aborted', 'AbortError'));
+        };
+        const timer = idx >= upHang ? null : setTimeout(() => {
+          init.signal?.removeEventListener('abort', abort);
+          resolve();
+        }, upDelay + perByte * entry.bytes);
+        if (init.signal?.aborted) abort();
+        else init.signal?.addEventListener('abort', abort, { once: true });
+      });
       entry.doneAt = performance.now();
       if (status === 0) throw new TypeError('network down');
       return reply(status, status === 204 ? undefined : { v: 1, error: 'too_large' });

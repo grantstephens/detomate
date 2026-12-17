@@ -89,7 +89,10 @@ function pipe(req, res, path) {
     res.writeHead(r.statusCode, r.headers);
     r.pipe(res);
   });
-  up.on('error', () => { res.writeHead(502).end('service unavailable'); });
+  up.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end('service unavailable'); });
+  // A client that gives up mid-body (the upload test aborts a chunk at its time budget) must not
+  // leave the service waiting for the rest: closing the upstream request ends its body stream.
+  req.on('aborted', () => up.destroy());
   req.pipe(up);
 }
 
