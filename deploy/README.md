@@ -76,6 +76,16 @@ find /var/lib/docker/volumes/<stack>_detomate-data/_data/record -name 'record-*.
 - Rollback: set both tags back to the previous version and redeploy. The volume is compatible across versions that share a record format; the service ignores unknown config keys' absence but not their presence, so keep `detomate.prod.toml` and the image in step (they are, since the config is baked into the image).
 - The network data (ASN, geolocation, hosting ranges) is fetched when the image is built, so refreshing it means releasing a new tag.
 
+## The guard (`/block-test/`)
+
+A second container, `guard`, runs the same image with `detomate.guard.toml`: prefix `/__guard`, modules switched on, no gate, so a visitor it cannot clear is refused. It has its own volume (`guard-data`: `/data/secret`, `/data/record`). nginx asks it, with `auth_request`, before serving `/block-test/` and nowhere else; visitors who opted out are not asked and get the page unchecked. Add the `guard` service and the `guard-data` volume from `compose.example.yml` to an existing stack before updating `site` (nginx resolves `guard` per request, so the rest of the site keeps working while it is down, but `/block-test/` is then a 500). Check:
+
+```
+curl -s -o /dev/null -w '%{http_code}\n' https://detomate.hub13.xyz/block-test/             # 401 (check page) for curl
+curl -s -o /dev/null -w '%{http_code}\n' https://detomate.hub13.xyz/__guard/check           # 404
+docker exec <guard container> ls /data/record                                                # after the first visit
+```
+
 ## Opt-out and labels
 
-Visitors opt out at `/privacy/#opt-out` (cookie `detomate_optout`); the `Sec-GPC: 1` and `DNT: 1` headers are honoured too. Both skip the mirror and the widget. `/calibrate/` sets the `dlabel` cookie that ends up as the record's `label`, which is how known humans are tagged for tuning. Nothing else in the stack sets a cookie.
+Visitors opt out at `/privacy/#opt-out` (cookie `detomate_optout`); the `Sec-GPC: 1` and `DNT: 1` headers are honoured too. Both skip the mirror and the widget. `/calibrate/` sets the `dlabel` cookie that ends up as the record's `label`, which is how known humans are tagged for tuning. The guard sets `detomate_pass` only on `/block-test/` (below). Nothing else in the stack sets a cookie.

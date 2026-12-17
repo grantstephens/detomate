@@ -6,6 +6,8 @@
 #             view to `detomate` (fire and forget) and proxies the widget's allow-listed endpoints.
 #   detomate  the Rust service in record mode. Writes visit records to the detomate-data volume.
 #             Publishes nothing, so /__detomate/admin/* is unreachable from outside the stack.
+#   guard     the same image with detomate.guard.toml: enforces on /block-test/ only (the test page),
+#             under /__guard/. Its own secret and record, on the guard-data volume. Publishes nothing.
 #
 # Request path: browser -> Cloudflare -> Nginx Proxy Manager -> http://${SITE_BIND}:${SITE_PORT} (site).
 # See deploy/README.md for the NPM host settings.
@@ -16,6 +18,7 @@ services:
     restart: unless-stopped
     depends_on:
       - detomate
+      - guard
     ports:
       - "${SITE_BIND:-192.0.2.56}:${SITE_PORT:-8089}:8080"   # LAN address only, never 0.0.0.0
     networks: [internal]
@@ -49,8 +52,32 @@ services:
       - com.centurylinklabs.watchtower.enable=true
       - com.centurylinklabs.watchtower.scope=hourly
 
+  guard:
+    image: ghcr.io/grantstephens/detomate:latest         # pin the same version tag as `site`
+    restart: unless-stopped
+    command: ["--config", "/app/detomate.guard.toml"]
+    networks: [internal]
+    volumes:
+      - guard-data:/data      # /data/secret and /data/record of the guard
+    healthcheck:
+      test: ["CMD", "/app/detomate-service", "healthcheck", "--config", "/app/detomate.guard.toml"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+      - com.centurylinklabs.watchtower.scope=hourly
+
 volumes:
   detomate-data:
+  guard-data:
 
 networks:
   internal: {}   # private to this stack; `site` reaches `detomate` here

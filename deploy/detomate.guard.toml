@@ -1,0 +1,57 @@
+# The guard of detomate.hub13.xyz/block-test/: a second service instance that ENFORCES. It checks
+# only that one page (the main service, detomate.prod.toml, still only records). Same image, own
+# prefix, own secret and its own record, on its own volume.
+#
+# Modules marked "on" count toward the scores with their built-in weights, which are first guesses.
+# A visitor the checks cannot clear is refused (no gate is configured, so refusing is the default).
+# Real people can be refused by this: it guards a test page and nothing else.
+[service]
+listen = "0.0.0.0:8787"
+prefix = "/__guard"
+assets_dir = "/app/client/dist"
+secret_file = "/data/secret"   # created on first start inside the volume
+cookie_secure = true
+
+[net]
+trusted_proxies = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+asn_tsv = "/app/net/ip2asn-combined.tsv"
+geo_dir = "/app/net/geo"
+asn_types = "/app/net/peeringdb-net.json"
+hosting_dir = "/app/net/hosting"
+vpn_dir = "/app/net/vpn"
+
+# What the guard decided, one line per evaluated visit (same fields as the main record, no address).
+[record]
+dir = "/data/record"
+
+# [stage2], [heavy] and the thresholds keep their defaults (preset "balanced").
+
+# On: the modules whose evidence held up on real traffic so far.
+[engine.modules.asn_geo_rdns]
+mode = "on"
+[engine.modules.tls_ua_coherence]
+mode = "on"
+[engine.modules.resource_fetch_coherence]
+mode = "on"
+[engine.modules.hash_rate_vs_device]
+mode = "on"
+[engine.modules.clock_tz_consistency]
+mode = "on"
+[engine.modules.hidden_url_timing]
+mode = "on"
+[engine.modules.heavy_rate_vs_device]
+mode = "on"
+[engine.modules.hardware_probes]
+mode = "on"
+
+# Record only. latency_probe and upload_vs_network: their bands are not verified yet.
+# heavy_rate_vs_probe: a bot running a real browser solves the heavy puzzle at exactly the rate it
+# showed in the probe, so "matches the probe rate" says nothing about being a person. Left on, its
+# big human-direction evidence would let a datacenter browser pay the puzzle and walk in, which is
+# pricing, not blocking. It still records.
+[engine.modules.heavy_rate_vs_probe]
+mode = "record"
+[engine.modules.latency_probe]
+mode = "record"
+[engine.modules.upload_vs_network]
+mode = "record"
