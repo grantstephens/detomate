@@ -9,6 +9,17 @@
  *    clears the `dlabel` cookie, <button data-optout="on|off"> sets or clears `detomate_optout`.
  *    A <span data-status> near the button gets a short confirmation.
  * 3. Copy buttons on code blocks (added here, so they only exist when JavaScript runs).
+ * 4. The guided tour (/calibrate/): ONE press of <button data-tour="start"> sets the self-label
+ *    (device class detected, shown on the button) and then walks this tab through a fixed list of
+ *    pages by itself, waiting on the first page for the background measurement to finish. The press
+ *    is the human gesture: opening the link alone never labels anyone, so a crawler that follows
+ *    the link is not recorded as a person. Progress lives in sessionStorage (`detomate-tour`, one
+ *    tab, gone when the tab closes); the tour stops if the visitor leaves the planned path, opts
+ *    out, or presses Stop.
+ * 5. Visitor statistics: the owner's own Umami server (a7s.hub13.xyz, same domain, no third party)
+ *    is loaded here, not as a static tag, so that it obeys exactly the same opt-out rules as the
+ *    measurement: the opt-out cookie, Global Privacy Control and Do Not Track. Pressing "Don't
+ *    measure me" also sets Umami's own off switch (`umami.disabled`) so it stops at once.
  */
 (function () {
   'use strict';
@@ -25,6 +36,16 @@
   var MEASURE_EVERY_MS = 12 * 60 * 60 * 1000;
   var TRIES_WINDOW_MS = 60 * 60 * 1000;
   var MAX_TRIES = 3;
+  var TOUR_KEY = 'detomate-tour'; // sessionStorage: {"n": next stop index, "t": started ms}
+  var TOUR_STOPS = ['/', '/how-it-works/', '/docs/', '/field-notes/', '/research/', '/roadmap/'];
+  var TOUR_END = '/calibrate/?tour=done';
+  var TOUR_MAX_AGE_MS = 15 * 60 * 1000;
+  var TOUR_FIRST_WAIT_MS = 25000; // longest wait on the first stop for the measurement to finish
+  var TOUR_AFTER_DONE_MS = 2500; // dwell after the measurement finished
+  var TOUR_DWELL_MS = 3000; // plain dwell on a page (plus up to 1.5 s of jitter)
+  var UMAMI_SRC = 'https://a7s.hub13.xyz/script.js';
+  var UMAMI_ID = 'a58bfa8e-5c6a-49b7-b2b9-81e478658664';
+  var UMAMI_OFF_KEY = 'umami.disabled'; // Umami's documented switch: while set, its tracker sends nothing
   var WIDGET_SRC = '/__detomate/a/widget.js';
   var IDLE_TIMEOUT_MS = 1500;
   var LABELS = {
@@ -133,6 +154,150 @@
     else win.addEventListener('load', afterLoad, { once: true });
   }
 
+  // ---- visitor statistics (Umami, the owner's own server) ---------------------------------
+  function loadAnalytics() {
+    // A prerendered page runs scripts before the visitor is there: wait until it is shown.
+    if (doc.prerendering) {
+      doc.addEventListener('prerenderingchange', loadAnalytics, { once: true });
+      return;
+    }
+    if (optOutReason()) return;
+    var script = doc.createElement('script');
+    script.defer = true;
+    script.src = UMAMI_SRC;
+    script.setAttribute('data-website-id', UMAMI_ID);
+    script.setAttribute('data-do-not-track', 'true'); // belt and braces: Umami also checks DNT itself
+    doc.head.appendChild(script);
+  }
+
+  // ---- guided tour -------------------------------------------------------------------
+  // phone / tablet / desktop from the primary pointer and the short screen side (CSS pixels).
+  function deviceClass() {
+    var coarse = false;
+    try {
+      coarse = !!(win.matchMedia && win.matchMedia('(pointer: coarse)').matches);
+    } catch (e) {
+      coarse = false;
+    }
+    var short = Math.min(win.screen ? win.screen.width : 0, win.screen ? win.screen.height : 0);
+    if (coarse && short > 0 && short < 600) return 'human-phone';
+    if (coarse) return 'human-tablet';
+    return 'human-desktop';
+  }
+
+  function tourRead() {
+    try {
+      var s = JSON.parse(win.sessionStorage.getItem(TOUR_KEY) || 'null');
+      if (s && Number.isInteger(s.n) && s.n >= 0 && s.n < TOUR_STOPS.length && Date.now() - s.t < TOUR_MAX_AGE_MS && Date.now() >= s.t) return s;
+    } catch (e) {
+      /* blocked or malformed: no tour */
+    }
+    return null;
+  }
+
+  function tourWrite(state) {
+    try {
+      if (state) win.sessionStorage.setItem(TOUR_KEY, JSON.stringify(state));
+      else win.sessionStorage.removeItem(TOUR_KEY);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function startTour(button) {
+    if (optOutReason()) {
+      say(button, 'Your browser asks not to be measured (or you opted out), so a tour would measure nothing. Remove the opt-out below if you want to help.');
+      return;
+    }
+    var label = deviceClass();
+    if (!tourWrite({ n: 0, t: Date.now() })) {
+      say(button, 'Your browser blocks the storage the tour needs. Browse a few pages yourself instead, or use the buttons below.');
+      return;
+    }
+    writeCookie(LABEL_COOKIE, label, LABEL_MAX_AGE);
+    win.location.assign(TOUR_STOPS[0]);
+  }
+
+  function tourBanner(state) {
+    var bar = doc.createElement('div');
+    bar.className = 'tour-bar';
+    bar.setAttribute('role', 'status');
+    bar.setAttribute('aria-live', 'polite');
+    var text = doc.createElement('span');
+    text.textContent = 'Tour in progress, page ' + (state.n + 1) + ' of ' + TOUR_STOPS.length + '. It moves on by itself. ';
+    var stop = doc.createElement('button');
+    stop.type = 'button';
+    stop.setAttribute('data-tour-stop', '');
+    stop.textContent = 'Stop the tour';
+    bar.appendChild(text);
+    bar.appendChild(stop);
+    doc.body.appendChild(bar);
+    return bar;
+  }
+
+  function stopTour() {
+    tourWrite(null);
+    var bar = doc.querySelector('.tour-bar');
+    if (bar) bar.remove();
+  }
+
+  function pathOf(stop) {
+    return stop.split('?')[0];
+  }
+
+  // Runs on every page: when a tour is active and this is the page it expects, wait, then move on.
+  function resumeTour() {
+    var state = tourRead();
+    if (!state) {
+      tourWrite(null); // a stale or malformed record must not linger
+      return;
+    }
+    if (optOutReason() || win.location.pathname !== pathOf(TOUR_STOPS[state.n])) {
+      tourWrite(null); // opted out, or the visitor left the planned path: the tour is over
+      return;
+    }
+    tourBanner(state);
+    var firstWait = state.n === 0 && dueForMeasurement(); // the widget is about to run on this page
+    var moved = false;
+    function advance() {
+      if (moved || !tourRead()) return;
+      moved = true;
+      var next = state.n + 1;
+      if (next >= TOUR_STOPS.length) {
+        tourWrite(null);
+        win.location.assign(TOUR_END);
+      } else {
+        tourWrite({ n: next, t: state.t });
+        win.location.assign(TOUR_STOPS[next]);
+      }
+    }
+    var dwell = TOUR_DWELL_MS + Math.floor(Math.random() * 1500);
+    if (firstWait) {
+      // The measurement is what this page is for: leaving early aborts it. Wait for it to finish
+      // (the widget announces that), then linger a moment; give up after TOUR_FIRST_WAIT_MS.
+      doc.addEventListener('detomate:pass', function () {
+        win.setTimeout(advance, TOUR_AFTER_DONE_MS);
+      }, { once: true });
+      win.setTimeout(advance, TOUR_FIRST_WAIT_MS);
+    } else {
+      win.setTimeout(advance, dwell);
+    }
+  }
+
+  function showTourEnd() {
+    if (!/(^|[?&])tour=done($|&)/.test(win.location.search)) return;
+    var button = doc.querySelector('button[data-tour]');
+    if (button) say(button, 'Thanks, that is the tour done. For the next 24 hours your visits are labelled as ' + (LABELS[readCookie(LABEL_COOKIE)] || 'a person') + '. Press "Clear my label" below to remove it.');
+  }
+
+  function tourButtons() {
+    var buttons = doc.querySelectorAll('button[data-tour="start"]');
+    for (var i = 0; i < buttons.length; i++) {
+      buttons[i].textContent = 'Start the 30-second tour (you will be labelled as ' + LABELS[deviceClass()] + ')';
+    }
+  }
+
   // ---- buttons --------------------------------------------------------------------
   function statusFor(button) {
     var node = button.parentElement;
@@ -165,12 +330,19 @@
       writeCookie(OPTOUT_COOKIE, '1', OPTOUT_MAX_AGE);
       try {
         win.localStorage.removeItem(MEASURED_KEY);
+        win.localStorage.setItem(UMAMI_OFF_KEY, '1'); // stops Umami now, not only from the next page
       } catch (e) {
         /* nothing stored, nothing to remove */
       }
+      stopTour();
       say(button, 'Done. This browser will not be measured.');
     } else if (value === 'off') {
       writeCookie(OPTOUT_COOKIE, '', 0);
+      try {
+        win.localStorage.removeItem(UMAMI_OFF_KEY);
+      } catch (e) {
+        /* nothing to remove */
+      }
       say(button, 'Opt-out removed. This browser can be measured again.');
     }
   }
@@ -178,6 +350,9 @@
   doc.addEventListener('click', function (event) {
     var target = event.target instanceof Element ? event.target : null;
     if (!target) return;
+    var tourStart = target.closest('button[data-tour="start"]');
+    if (tourStart) return startTour(tourStart);
+    if (target.closest('button[data-tour-stop]')) return stopTour();
     var label = target.closest('button[data-dlabel]');
     if (label) return onLabel(label);
     var optout = target.closest('button[data-optout]');
@@ -206,6 +381,8 @@
       el = statusFor(optButtons[i]);
       if (el && !el.textContent && text) el.textContent = text;
     }
+    tourButtons();
+    showTourEnd();
     var statuses = doc.querySelectorAll('[data-status]');
     for (i = 0; i < statuses.length; i++) {
       statuses[i].setAttribute('role', 'status');
@@ -270,9 +447,11 @@
   function init() {
     showCurrentState();
     addCopyButtons();
+    resumeTour();
   }
 
   if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', init, { once: true });
   else init();
+  loadAnalytics();
   scheduleMeasurement();
 })();

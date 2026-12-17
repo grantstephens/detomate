@@ -26,7 +26,7 @@ A client leaves the funnel as soon as its score is low enough, and never moves b
 - **Cost-based.** The price of the work follows the evidence. Solving the puzzle is allowed; it just costs more the more automated the client looks.
 - **Measured, not guessed.** Every signal starts in record mode with zero weight and is counted on real traffic before it is given any. Several signals measure the machine rather than asking it.
 - **Privacy by design.** Decisions are per page load, with no cross-request history and no visitor identifier. The signed pass note carries no identifier.
-- **No third parties.** The service runs on your own server. This site loads nothing from anyone else: no CDN scripts, fonts or analytics.
+- **No third parties.** The service runs on your own server. This site loads nothing from anyone else: no CDN scripts or fonts. Its visitor statistics come from the owner's own Umami server on a `hub13.xyz` address, not from an analytics company.
 
 ## Status
 

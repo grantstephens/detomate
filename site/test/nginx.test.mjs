@@ -301,7 +301,9 @@ const denied = [
   const csp = h['content-security-policy'] || '';
   check('headers: page Cache-Control public, max-age=300', h['cache-control'] === 'public, max-age=300', h['cache-control']);
   check('headers: nosniff, Referrer-Policy, frame protections', h['x-content-type-options'] === 'nosniff' && h['referrer-policy'] === 'strict-origin-when-cross-origin' && h['x-frame-options'] === 'DENY', JSON.stringify(h));
-  check("headers: CSP allows only 'self' scripts (+wasm-unsafe-eval), worker-src 'self', nothing remote", /script-src 'self' 'wasm-unsafe-eval'/.test(csp) && /worker-src 'self'/.test(csp) && !/https?:|\*|unsafe-inline/.test(csp), csp);
+  // The single remote origin allowed is the owner's own Umami server; anything else remote, any wildcard or inline script fails.
+  const remote = (csp.match(/https?:\/\/[^\s;]+/g) ?? []).filter((o) => o !== 'https://a7s.hub13.xyz');
+  check("headers: CSP allows 'self' scripts (+wasm-unsafe-eval) and only the owner's Umami host, worker-src 'self', nothing else remote", /script-src 'self' 'wasm-unsafe-eval' https:\/\/a7s\.hub13\.xyz;/.test(csp) && /connect-src 'self' https:\/\/a7s\.hub13\.xyz;/.test(csp) && /worker-src 'self'/.test(csp) && remote.length === 0 && !/\*|unsafe-inline|unsafe-eval(?!')/.test(csp.replace(/'wasm-unsafe-eval'/g, '')), csp);
   check('headers: no Server version leaked', !/\d/.test(h.server || ''), h.server);
   check('headers: page is HTML with charset', /^text\/html; charset=utf-8$/.test(h['content-type']), h['content-type']);
   const dup = r.raw.filter((x, i) => i % 2 === 0 && x.toLowerCase() === 'content-security-policy').length;
