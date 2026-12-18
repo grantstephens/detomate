@@ -68,6 +68,12 @@ const RESERVED_KEYS: [&str; 13] = [
 pub const UP_CHUNK_MAX: usize = 262_144;
 /// Most client-measured round trips accepted in `latency_probe.rtts`.
 const MAX_RTTS: usize = 16;
+// UNVERIFIED: from one slow phone (500-800 ms round trips, first 32 KB chunk aborted at 1.9 s).
+/// Round trips added to the upload budget per client round trip: the first chunk pays for a new
+/// connection, slow start and its own acknowledgement before a byte counts.
+const UP_RTT_ROUNDS: f64 = 4.0;
+/// The upload budget never grows past this (when the configured one is smaller), in ms.
+const UP_BUDGET_MAX_MS: f64 = 6_000.0;
 /// Largest client-measured duration accepted (`rtts` entries, `up_ms`), in ms.
 const MAX_CLIENT_MS: f64 = 600_000.0;
 /// Largest accepted `nonces` array (the puzzle never asks for more).
@@ -577,13 +583,18 @@ impl Flow {
             .entry("clock_tz_consistency".into())
             .or_default()
             .insert("srv_dt_ms".into(), json!(elapsed));
-        payload
-            .entry("resource_fetch_coherence".into())
-            .or_default()
-            .insert(
-                "html_age_ms".into(),
-                json!(now_ms.saturating_sub(obs.created_ms)),
-            );
+        // Only the interstitial page carries the per-load sub-resource links, so only there can
+        // the absence of fetches mean anything. The widget has none: it would read as "no
+        // sub-resources fetched" on every visitor slow enough to pass the module's 3 s floor.
+        if req.mode == AnswerMode::Interstitial {
+            payload
+                .entry("resource_fetch_coherence".into())
+                .or_default()
+                .insert(
+                    "html_age_ms".into(),
+                    json!(now_ms.saturating_sub(obs.created_ms)),
+                );
+        }
 
         // A client that has to pay more needs what the heavy answer will be scored on.
         let kept = self.config.heavy.enabled.then(|| payload.clone());
@@ -988,6 +999,7 @@ impl Flow {
         };
         // The address is not needed to score the heavy answer; do not keep it.
         sig.ip = None;
+        let up_budget_ms = up_budget_ms(h.upload_budget_ms, &payload);
         let attach = HeavyAttach {
             sig,
             payload,
@@ -1010,7 +1022,7 @@ impl Flow {
             up: (h.upload_bytes > 0).then(|| UpInfo {
                 api: format!("{}/api/up/{load}", self.prefix()),
                 bytes: h.upload_bytes,
-                budget_ms: h.upload_budget_ms,
+                budget_ms: up_budget_ms,
             }),
         })
     }
@@ -1234,6 +1246,32 @@ pub fn parse_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiE
         _ => return Err(ApiError::BadRequest),
     }
     serde_json::from_value(value).map_err(|_| ApiError::BadRequest)
+}
+
+/// The upload budget handed to the client: `base` plus [`UP_RTT_ROUNDS`] of the client's fastest
+/// measured round trip, capped at [`UP_BUDGET_MAX_MS`] (a `base` above the cap stays as it is).
+/// Without client round trips it is `base`.
+fn up_budget_ms(
+    base: u32,
+    payload: &BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+) -> u32 {
+    let rtt = payload
+        .get("latency_probe")
+        .and_then(|m| m.get("rtts"))
+        .and_then(|v| v.as_array())
+        .and_then(|a| {
+            a.iter()
+                .filter_map(|x| x.as_f64())
+                .filter(|f| f.is_finite() && *f > 0.0)
+                .reduce(f64::min)
+        });
+    match rtt {
+        Some(r) => {
+            let grown = (f64::from(base) + UP_RTT_ROUNDS * r).min(UP_BUDGET_MAX_MS);
+            (grown.round() as u32).max(base)
+        }
+        None => base,
+    }
 }
 
 /// The client's `latency_probe.rtts`, when present, must be at most [`MAX_RTTS`] numbers in
@@ -1534,6 +1572,38 @@ mod tests {
         let (adj, detail) = chunk_spacing(&[(1, 90, 100)], 500, Some(10)).unwrap();
         assert_eq!((adj, detail), (10.0, vec![[1, 10, 0]]));
         assert!(chunk_spacing(&[], 0, Some(1)).is_none());
+    }
+
+    #[test]
+    fn upload_budget_grows_with_the_fastest_round_trip() {
+        let with = |rtts: &str| {
+            let lp = format!(r#"{{"rtts":{rtts}}}"#);
+            match serde_json::from_str::<serde_json::Value>(&lp).unwrap() {
+                serde_json::Value::Object(m) => BTreeMap::from([("latency_probe".to_owned(), m)]),
+                _ => unreachable!(),
+            }
+        };
+        let none = BTreeMap::new();
+        assert_eq!(
+            up_budget_ms(1500, &none),
+            1500,
+            "no round trips: the configured budget"
+        );
+        // The ZA phone: rtts 816 and 515 -> 1500 + 4 * 515.
+        assert_eq!(up_budget_ms(1500, &with("[816,515]")), 3560);
+        assert_eq!(up_budget_ms(1500, &with("[20,25]")), 1580);
+        assert_eq!(up_budget_ms(1500, &with("[5000]")), 6000, "capped");
+        assert_eq!(
+            up_budget_ms(8000, &with("[5000]")),
+            8000,
+            "a larger base is kept"
+        );
+        assert_eq!(up_budget_ms(1500, &with("[]")), 1500);
+        assert_eq!(
+            up_budget_ms(1500, &with("[0]")),
+            1500,
+            "a zero round trip says nothing"
+        );
     }
 
     #[test]

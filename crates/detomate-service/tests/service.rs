@@ -1080,7 +1080,10 @@ async fn record_mode_shows_what_the_server_injected() {
     assert_eq!(cli["clock_tz_consistency"]["srv_dt_ms"], 100);
     assert_eq!(cli["clock_tz_consistency"]["ts0"], 1);
     assert_eq!(cli["clock_tz_consistency"]["ts1"], 101);
-    assert_eq!(cli["resource_fetch_coherence"]["html_age_ms"], 100);
+    assert!(
+        cli["resource_fetch_coherence"].is_null(),
+        "the widget has no sub-resource links, so it gets no html age: {cli}"
+    );
     // 8 solutions of 5 bits, bracketed by the hidden hit and the answer: 60 ms.
     assert_eq!(
         cli["hash_rate_vs_device"]["hps"],
@@ -2222,6 +2225,44 @@ fn heavy_up_big() -> String {
 /// Probe answered, heavy offered: the `Next` and the upload endpoint.
 async fn heavy_next(env: &Env) -> (Value, String) {
     heavy_next_sized(env, 4096).await
+}
+
+#[tokio::test]
+async fn the_upload_budget_grows_with_the_clients_round_trips() {
+    let env = Env::new(HEAVY);
+    let probe = env.check("/", &[]).await.challenge();
+    env.advance(100);
+    let mut s1 = s1();
+    s1["latency_probe"] = json!({"rtts": [816, 515]});
+    let r = env
+        .post(ANSWER, BROWSER, &answer_body(&probe, "widget", &s0(), s1))
+        .await;
+    assert_eq!(r.json()["up"]["budget_ms"], 1500 + 4 * 515);
+}
+
+#[tokio::test]
+async fn interstitial_answers_carry_the_html_age() {
+    let toml = format!("{PROBE_PASS}\n[record]\ndir = \"x\"\n");
+    let env = Env::new(&toml);
+    let probe = env.check("/", &[]).await.challenge();
+    env.advance(100);
+    let r = env
+        .post(
+            ANSWER,
+            BROWSER,
+            &answer_body(&probe, "interstitial", &s0(), s1()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let dir = env.dir.path().join("record");
+    let text: String = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect();
+    assert!(
+        text.contains(r#""html_age_ms":100"#),
+        "an interstitial load has sub-resource links, so its age is reported: {text}"
+    );
 }
 
 async fn heavy_next_sized(env: &Env, bytes: u64) -> (Value, String) {

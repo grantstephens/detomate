@@ -22,4 +22,4 @@ This page calibrates {{name}} using your browser. It plays six short slides by i
 
 ## How your visits are labelled
 
-For 24 hours calibration labels your visits in this browser, so that the data has some ground truth. The label starts as `calibrate-` followed by your device type (phone, tablet or desktop): it says you followed this link, and does not claim you are a person. If your device then sees a real tap, click, key press or scroll wheel while calibration runs, the label becomes `human-` followed by the device type. You can clear it on [Help tune Detomate](/calibrate/).
+For 24 hours calibration labels your visits in this browser, so that the data has some ground truth. The label starts as `calibrate-` followed by your device type (phone, tablet or desktop): it says you followed this link, and does not claim you are a person. Slide 1 asks you to tap the screen once for exactly this reason. If your device then sees a real tap, click, key press or scroll wheel while calibration runs, the label becomes `human-` followed by the device type. You can clear it on [Help tune Detomate](/calibrate/).
