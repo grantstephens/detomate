@@ -1,6 +1,9 @@
 //! `resource_fetch_coherence`: does the client fetch the sub-resources a
 //! rendering browser would fetch after the HTML?
 //!
+//! Only the interstitial page carries the sub-resource links, so the service sends `html_age_ms`
+//! for interstitial loads only (a widget load answers `CouldNotAsk`).
+//!
 //! Known limit: this catches plain HTTP-library scrapers only; headless
 //! browsers fetch everything.
 

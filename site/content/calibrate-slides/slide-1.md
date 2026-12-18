@@ -14,4 +14,6 @@ slide: true
 
 Detomate is bot detection that makes a visit cost more the more automated it looks. To set its dials it needs to see real browsers, so this page runs the same checks it runs on every visitor.
 
+Tap the screen once, anywhere, while this runs. A tap is what tells us a person is here and not a program following a link, so it turns this run from "followed the link" into "a person" in the data.
+
 <p data-calibrate-status role="status" aria-live="polite"></p>

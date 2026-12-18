@@ -51,7 +51,7 @@ JA4 format `<proto><ver><sni><nciphers><next><alpn>_<hash>_<hash>`, e.g. `t13d15
 
 ## 3. `resource_fetch_coherence` (probe; inputs: `sig.fetches`, `cli["html_age_ms"]` **(svc)** = ms since the HTML of this load was served)
 This is the concrete rule for design open question 5. Fetches are those observed for this load's per-load-signed sub-resource requests; the service collects them. Observation window: only fetches with `dt_ms <= 10_000` count.
-- `html_age_ms` absent -> `CouldNotAsk`. `html_age_ms < 3_000` -> `Neutral` (too early to judge).
+- `html_age_ms` absent -> `CouldNotAsk` (the service omits it for widget-mode loads, which have no per-load sub-resources to fetch). `html_age_ms < 3_000` -> `Neutral` (too early to judge).
 - Let `kinds` = distinct kinds among `Css, Script, Font, Image, Favicon` inside the window (`Other` ignored).
 - Candidate bot findings (strongest wins):
   - `kinds` empty -> `str=0.4` "no sub-resources fetched" (deliberately mild: a returning visitor with warm cache fetches nothing; `hidden_url_timing`'s uncacheable beacon is the strong signal).
