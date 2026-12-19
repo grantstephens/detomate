@@ -1,0 +1,155 @@
+{
+  "name": "bot_evidence_survives_uncredited_human_items",
+  "note": "bot item +0.6; two uncredited human items add 0; the credited module subtracts 0.2",
+  "modules": [
+    {
+      "decl": {
+        "v": 1,
+        "n": "asn",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "bot"
+        ],
+        "silence": "mild",
+        "stage": "passive",
+        "w": 0.6,
+        "cap": 0.6
+      },
+      "mode": "on",
+      "out": {
+        "v": 1,
+        "ev": [
+          {
+            "val": null,
+            "dir": "bot",
+            "feed": "bot",
+            "str": 1.0,
+            "why": "datacenter address"
+          }
+        ],
+        "no": null
+      }
+    },
+    {
+      "decl": {
+        "v": 1,
+        "n": "fetch",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "bot"
+        ],
+        "silence": "mild",
+        "stage": "probe",
+        "w": 0.4,
+        "cap": 0.5
+      },
+      "mode": "on",
+      "out": {
+        "v": 1,
+        "ev": [
+          {
+            "val": null,
+            "dir": "human",
+            "feed": "bot",
+            "str": 1.0,
+            "why": "browser-like fetch pattern"
+          }
+        ],
+        "no": null
+      }
+    },
+    {
+      "decl": {
+        "v": 1,
+        "n": "rate",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "bot"
+        ],
+        "silence": "mild",
+        "stage": "probe",
+        "w": 0.6,
+        "cap": 0.6
+      },
+      "mode": "on",
+      "out": {
+        "v": 1,
+        "ev": [
+          {
+            "val": null,
+            "dir": "human",
+            "feed": "bot",
+            "str": 1.0,
+            "why": "fits claimed device"
+          }
+        ],
+        "no": null
+      }
+    },
+    {
+      "decl": {
+        "v": 1,
+        "n": "hw",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "bot"
+        ],
+        "silence": "mild",
+        "stage": "probe",
+        "w": 0.4,
+        "cap": 0.5
+      },
+      "mode": "on",
+      "human_credit": true,
+      "out": {
+        "v": 1,
+        "ev": [
+          {
+            "val": null,
+            "dir": "human",
+            "feed": "bot",
+            "str": 0.5,
+            "why": "hardware matches"
+          }
+        ],
+        "no": null
+      }
+    }
+  ],
+  "expect": {
+    "ver": "2",
+    "bot": 0.598687660112452,
+    "proxy": 0.5,
+    "auto": 0.598687660112452,
+    "reasons": [
+      {
+        "m": "asn",
+        "eff": 0.6
+      },
+      {
+        "m": "fetch",
+        "eff": 0.0
+      },
+      {
+        "m": "rate",
+        "eff": 0.0
+      },
+      {
+        "m": "hw",
+        "eff": -0.2
+      }
+    ]
+  }
+}

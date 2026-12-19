@@ -39,6 +39,10 @@ pub struct Ua {
     pub device: Device,
     /// UA says `HeadlessChrome`.
     pub headless: bool,
+    /// The engine is Chromium's: Chrome, Edge, Opera and Samsung Internet on a desktop or
+    /// Android, which all say `Chrome/`. Not Firefox, not Safari, and not the iOS builds of
+    /// Chrome and Edge (`CriOS`, `EdgiOS`), which run WebKit.
+    pub chromium: bool,
 }
 
 impl Ua {
@@ -137,12 +141,17 @@ pub fn parse(ua: &str) -> Ua {
         (Family::Other, None)
     };
 
+    let chromium = matches!(family, Family::Chrome | Family::Edge)
+        && !lower.contains("crios/")
+        && !lower.contains("edgios/");
+
     Ua {
         family,
         major,
         os,
         device,
         headless,
+        chromium,
     }
 }
 
@@ -194,6 +203,23 @@ mod tests {
         assert_eq!(parse("curl/8.5.0").family, Family::Library("curl"));
         assert!(parse(&CHROME_WIN.replace("Chrome/", "HeadlessChrome/")).headless);
         assert!(!parse("curl/8.5.0").claims_browser());
+    }
+
+    #[test]
+    fn chromium_family_only() {
+        assert!(parse(CHROME_WIN).chromium);
+        assert!(parse(CHROME_ANDROID).chromium);
+        assert!(parse(&format!("{CHROME_WIN} Edg/126.0.0.0")).chromium);
+        assert!(parse(&format!("{CHROME_WIN} OPR/110.0.0.0")).chromium);
+        assert!(parse(&format!("{CHROME_ANDROID} SamsungBrowser/25.0")).chromium);
+        assert!(!parse(SAFARI_IPHONE).chromium);
+        assert!(
+            !parse("Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0")
+                .chromium
+        );
+        // The iOS builds of Chrome and Edge run WebKit.
+        assert!(!parse("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/126.0.0.0 Mobile/15E148 Safari/604.1").chromium);
+        assert!(!parse("curl/8.5.0").chromium);
     }
 
     #[test]

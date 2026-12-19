@@ -22,8 +22,8 @@ use tokio::net::TcpListener;
 
 use crate::config::Config;
 use crate::flow::{
-    Answered, ApiError, BuildError, COOKIE_NAME, Checked, Clock, Continued, Flow, PeerInfo,
-    parse_body,
+    Answered, ApiError, BuildError, COOKIE_NAME, Checked, Clock, Continued, Flow, MAX_LABEL_BODY,
+    PeerInfo, parse_body,
 };
 use crate::observe::HiddenVariant;
 use crate::signals;
@@ -38,6 +38,7 @@ const HTML: &str = "text/html; charset=utf-8";
 const JSON: &str = "application/json";
 
 const REFUSED_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Access denied</title></head><body><main><h1>Access denied</h1><p>This request looks automated, so it was not let through. If you are a person, try again with a different browser or network.</p></main></body></html>";
+const NOSCRIPT_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>JavaScript required</title></head><body><main><h1>JavaScript required</h1><p>This page can only be checked by a browser with JavaScript turned on. Turn it on and reload the page.</p></main></body></html>";
 const EXPIRED_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Check expired</title></head><body><main><h1>Check expired</h1><p>This check took too long. Please reload the page.</p></main></body></html>";
 
 const CSS: &str = "html{font-family:system-ui,sans-serif;color:#222;background:#fff}\nbody{margin:0;display:flex;min-height:100vh;align-items:center;justify-content:center}\nmain{max-width:32rem;padding:1.5rem}\nh1{font-size:1.25rem}\n@media (prefers-color-scheme:dark){html{color:#eee;background:#111}}\n";
@@ -77,6 +78,7 @@ pub fn build(config: Config, clock: Clock, gates: GateSet) -> Result<Built, Buil
         .route("/api/answer", post(answer))
         .route("/api/heavy", post(heavy))
         .route("/api/verify", post(verify))
+        .route("/api/label", post(label))
         .route("/h/{load}", get(hidden_script))
         .route("/hi/{load}", get(hidden_image))
         .route("/ping/{load}", get(ping))
@@ -140,7 +142,12 @@ fn api_error(e: ApiError) -> Response {
     // Only the code: it says which step refused (a heavy answer that never lands shows up here).
     tracing::info!(code = e.code(), "api refused a request");
     let status = StatusCode::from_u16(e.status()).unwrap_or(StatusCode::BAD_REQUEST);
-    json_reply(status, &serde_json::json!({"v": 1, "error": e.code()}))
+    let mut r = json_reply(status, &serde_json::json!({"v": 1, "error": e.code()}));
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        r.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+    }
+    r
 }
 
 fn refused() -> Response {
@@ -311,7 +318,20 @@ async fn heavy(State(f): State<Arc<Flow>>, headers: HeaderMap, body: Body) -> Re
     let now = f.now_ms();
     let run = async {
         let raw = read_body(&headers, body, MAX_HEAVY_BYTES).await?;
-        f.heavy(&headers, &raw, now)
+        // Verifying a heavy answer burns CPU: it runs off the async threads, a few at a time, and
+        // a request that finds every slot taken is told to come back instead of queueing.
+        let permit = f
+            .heavy_permits
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ApiError::Busy)?;
+        let flow = f.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            flow.heavy(&headers, &raw, now)
+        })
+        .await
+        .map_err(|_| ApiError::Internal)?
     };
     match run.await {
         Ok(Answered { next, cookie_note }) => {
@@ -333,6 +353,35 @@ async fn verify(State(f): State<Arc<Flow>>, headers: HeaderMap, body: Body) -> R
     };
     match run.await {
         Ok(v) => json_reply(StatusCode::OK, &v),
+        Err(e) => api_error(e),
+    }
+}
+
+/// `POST P/api/label`: a signed development label as a cookie (record mode only).
+async fn label(
+    State(f): State<Arc<Flow>>,
+    ConnectInfo(peer): ConnectInfo<PeerInfo>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if !f.recording() {
+        return not_found();
+    }
+    let now = f.now_ms();
+    let run = async {
+        let raw = read_body(&headers, body, MAX_LABEL_BODY).await?;
+        f.issue_label(peer, &headers, &raw, now)
+    };
+    match run.await {
+        Ok(cookie) => {
+            let mut r = reply(
+                StatusCode::NO_CONTENT,
+                "text/plain; charset=utf-8",
+                Body::empty(),
+            );
+            set(&mut r, header::SET_COOKIE, &cookie);
+            r
+        }
         Err(e) => api_error(e),
     }
 }
@@ -493,6 +542,7 @@ async fn cont(
         Err(_) => internal(),
         Ok(Continued::Expired) => reply(StatusCode::GONE, HTML, EXPIRED_PAGE),
         Ok(Continued::Refuse) => refused(),
+        Ok(Continued::NoScript) => reply(StatusCode::FORBIDDEN, HTML, NOSCRIPT_PAGE),
         Ok(Continued::Go { to, note }) => {
             let mut r = redirect(&to);
             if let Some(note) = note
@@ -564,6 +614,13 @@ async fn admin_mix(State(f): State<Arc<Flow>>, headers: HeaderMap) -> Response {
     )
 }
 
-async fn healthz() -> Response {
-    reply(StatusCode::OK, "text/plain; charset=utf-8", "ok")
+/// Always `200` (a full record must not get the container killed); the body says `ok`, plus
+/// `record_capped: true` once the day's record limit has stopped further lines.
+async fn healthz(State(f): State<Arc<Flow>>) -> Response {
+    let body = if f.record_capped(f.now_ms()) {
+        "ok\nrecord_capped: true"
+    } else {
+        "ok"
+    };
+    reply(StatusCode::OK, "text/plain; charset=utf-8", body)
 }

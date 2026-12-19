@@ -2,9 +2,9 @@
 //! pass notes and the interstitial page. Nothing here touches sockets; every function takes
 //! `now_ms` as a parameter.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -14,6 +14,7 @@ use detomate_core::{
     StageMix, Trust, startup_report,
 };
 use detomate_modules::ua;
+use detomate_pow::Work;
 use detomate_pow::{DifficultyRange, HeavyRange};
 use detomate_proto::{Scores, Signals, Stage, Value};
 use detomate_token::{CHALLENGE_TTL_SECS, MAX_TOKEN_LEN, TokenError, TokenService};
@@ -24,11 +25,12 @@ use sha2::{Digest, Sha256};
 
 use crate::asn::{AsnDb, IpToAsnTsv, LayeredDb, NullAsnDb};
 use crate::asn_types::AsnTypes;
-use crate::config::{Config, ConfigError};
+use crate::config::{CheckSrc, Config, ConfigError, NoScript};
 use crate::geo::GeoDb;
-use crate::observe::{HeavyAttach, LoadStore, UploadRefused};
+use crate::observe::{HeavyAttach, LoadStore, Pending, UploadRefused, random_id};
+use crate::payload;
 use crate::prefixes::PrefixSet;
-use crate::record::Recorder;
+use crate::record::{Dec, ExpiredLine, LabelRec, Line, Price, Recorder, Src};
 use crate::signals::{self, EdgeConfig, RequestMeta};
 use crate::storage::FileSecretStorage;
 
@@ -51,9 +53,9 @@ pub const GATE_TOKEN_TTL_SECS: u64 = 300;
 /// Keys only the server may put into a module payload.
 const RESERVED_KEYS: [&str; 13] = [
     "hps",
+    "hashes",
     "srv_dt_ms",
     "html_age_ms",
-    "probe_hps",
     "heavy_hps",
     "srv_rtts",
     "bytes",
@@ -83,7 +85,26 @@ const MAX_HEAVY_NONCES: usize = detomate_pow::HEAVY_MAX_COUNT as usize;
 /// Nonces are JSON integers a browser can count to.
 const MAX_NONCE: u64 = 1 << 53;
 const MAX_RETURN_LEN: usize = 2048;
-const MAX_LABEL_LEN: usize = 64;
+/// Longest label header accepted (what the proxy forwards from the `dlabel` cookie).
+const MAX_LABEL_LEN: usize = 128;
+/// Name of the label cookie.
+pub const LABEL_COOKIE: &str = "dlabel";
+/// Lifetime of a label cookie, seconds.
+pub const LABEL_TTL_SECS: u64 = 86_400;
+/// Most labels issued to one client address per hour.
+const LABEL_ISSUES_PER_HOUR: usize = 6;
+/// Most client addresses tracked for the label rate limit.
+const LABEL_TRACKED_MAX: usize = 10_000;
+const HOUR_MS: u64 = 3_600_000;
+/// Longest label request body, bytes.
+pub const MAX_LABEL_BODY: usize = 256;
+const LABEL_KINDS: [&str; 2] = ["calibrate", "human"];
+const LABEL_DEVICES: [&str; 3] = ["phone", "tablet", "desktop"];
+/// How long the first and the render call of one challenge page may be apart and still be the
+/// same visit, ms.
+const RENDER_LINK_MS: u64 = 30_000;
+/// Most recent challenge pages remembered for the render call.
+const RENDER_LINKS_MAX: usize = 1024;
 
 const INTERSTITIAL: &str = include_str!("../templates/interstitial.html");
 
@@ -124,6 +145,10 @@ pub enum ApiError {
     BadSolution,
     UnknownLoad,
     Unsupported,
+    /// Every heavy verification slot is taken.
+    Busy,
+    /// Too many labels issued to this client address.
+    RateLimited,
     /// Our own failure (storage, randomness). Not in the contract's list; always a 500.
     Internal,
 }
@@ -138,6 +163,8 @@ impl ApiError {
             Self::BadSolution => "bad_solution",
             Self::UnknownLoad => "unknown_load",
             Self::Unsupported => "unsupported",
+            Self::Busy => "busy",
+            Self::RateLimited => "rate_limited",
             Self::Internal => "internal",
         }
     }
@@ -150,6 +177,7 @@ impl ApiError {
             Self::Replayed => 409,
             Self::BadSolution => 422,
             Self::UnknownLoad => 404,
+            Self::Busy | Self::RateLimited => 429,
             Self::Internal => 500,
         }
     }
@@ -270,7 +298,12 @@ pub struct Answered {
 pub enum Continued {
     Expired,
     Refuse,
-    Go { to: String, note: Option<String> },
+    /// `guard.noscript = "refuse"`: no pass without JavaScript.
+    NoScript,
+    Go {
+        to: String,
+        note: Option<String>,
+    },
 }
 
 enum Verdict {
@@ -289,6 +322,15 @@ struct AnswerBody {
     s0: String,
     #[serde(default)]
     s1: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+impl AnswerMode {
+    fn src(self) -> Src {
+        match self {
+            Self::Widget => Src::Widget,
+            Self::Interstitial => Src::Interstitial,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -320,9 +362,26 @@ pub struct Flow {
     pub asn: Arc<dyn AsnDb>,
     pub mix: StageMix,
     pub edge: EdgeConfig,
+    /// Slots for heavy verification; a request that finds none free gets `busy`.
+    pub heavy_permits: Arc<tokio::sync::Semaphore>,
     range: DifficultyRange,
     recorder: Option<Recorder>,
+    /// `<crate version>/<scoring config hash>`, the record's `rel`.
+    rel: String,
+    /// The last challenge pages handed out by `P/check`: `(client key, load, ms)`, oldest first.
+    render_links: Mutex<VecDeque<([u8; 32], String, u64)>>,
+    /// Label issue times per client address hash.
+    label_issues: Mutex<HashMap<[u8; 32], VecDeque<u64>>>,
     clock: Clock,
+}
+
+/// Per-request context of the record: where the evaluation comes from and whether it is a
+/// repeat of one already recorded (the render call of a challenge page).
+#[derive(Clone, Copy)]
+struct Visit<'h> {
+    src: Src,
+    headers: &'h HeaderMap,
+    quiet: bool,
 }
 
 impl Flow {
@@ -378,7 +437,7 @@ impl Flow {
             .record
             .dir
             .as_ref()
-            .map(Recorder::new)
+            .map(|d| Recorder::new(d, config.record.max_bytes_per_day))
             .transpose()
             .map_err(BuildError::io("record.dir"))?;
         let mut report = startup_report(&engine, &gates);
@@ -390,8 +449,17 @@ impl Flow {
                 report.warnings.push("net.mode is cdn but net.trusted_proxies is empty: every edge header will be ignored".into());
             }
         }
+        let rel = format!(
+            "{}/{}",
+            env!("CARGO_PKG_VERSION"),
+            config_hash(engine.config())
+        );
         let flow = Self {
             funnel: Funnel::new(engine.config()),
+            heavy_permits: Arc::new(tokio::sync::Semaphore::new(config.heavy.verify_parallelism)),
+            rel,
+            render_links: Mutex::new(VecDeque::new()),
+            label_issues: Mutex::new(HashMap::new()),
             range: DifficultyRange {
                 min_bits: config.stage2.min_bits,
                 max_bits: config.stage2.max_bits,
@@ -431,6 +499,7 @@ impl Flow {
         headers: &HeaderMap,
         now_ms: u64,
     ) -> Result<Checked, ApiError> {
+        self.flush_expired(now_ms);
         let uri = self
             .is_trusted(peer.addr.ip())
             .then(|| header_str(headers, "x-forwarded-uri"))
@@ -439,16 +508,48 @@ impl Flow {
         if uri.is_some_and(|u| self.is_service_path(u)) {
             return Ok(Checked::Open);
         }
-        if let Some(p) =
-            pass_cookies(headers).find_map(|n| self.tokens.verify_pass(n, now_ms / 1000).ok())
-        {
-            return Ok(Checked::Note { band: p.band });
+        let sig = self.extract(peer, headers, now_ms);
+        if let Some(band) = self.admit_note(headers, &sig, now_ms)? {
+            return Ok(Checked::Note { band });
         }
-        let (scores, _, verdict) = self.passive(peer, headers, now_ms)?;
+        // The proxy asks a second time to fetch the body of its own 401: the first call already
+        // recorded and counted this visit.
+        let render = self.is_trusted(peer.addr.ip())
+            && header_str(headers, "x-detomate-render") == Some("1");
+        let src = match self.config.record.check_src {
+            CheckSrc::Mirror => Src::Mirror,
+            CheckSrc::Guard => Src::Guard,
+        };
+        let visit = Visit {
+            src,
+            headers,
+            quiet: render,
+        };
+        let cli = BTreeMap::new();
+        let (scores, decision) = self.score(Stage::Passive, now_ms, &sig, &cli, true);
+        self.count(&visit, Stage::Passive, &decision);
+        let verdict = self.resolve(decision, &scores, &sig, true, now_ms)?;
+        let eval = Eval {
+            stage: Stage::Passive,
+            now_ms,
+            sig: &sig,
+            cli: &cli,
+            scores: &scores,
+        };
         Ok(match verdict {
-            Verdict::Pass(trust) => Checked::Clean { scores, trust },
             Verdict::Probe => {
-                let probe = self.issue_probe(now_ms, scores.auto)?;
+                // Only an enforcing check page is answered; a mirror's challenge never is.
+                let track = (src == Src::Guard && !render).then_some(src);
+                let reuse = if render {
+                    self.render_link(&sig, now_ms)
+                } else {
+                    None
+                };
+                let probe = self.issue_probe(now_ms, scores.auto, track, reuse)?;
+                if !render {
+                    self.link_render(&sig, &probe.load, now_ms);
+                }
+                self.record(&visit, &probe.load, &eval, Dec::Challenge, None);
                 let load = probe.load.clone();
                 let next = Next::new(NextKind::Probe(probe));
                 Checked::Interstitial(self.interstitial(
@@ -457,8 +558,14 @@ impl Flow {
                     uri.map_or("/", sanitize_return),
                 ))
             }
-            Verdict::Redirect(url) => Checked::Redirect(url),
-            Verdict::Refuse => Checked::Refuse,
+            other => {
+                self.record_verdict(&visit, None, &eval, &other, None);
+                match other {
+                    Verdict::Pass(trust) => Checked::Clean { scores, trust },
+                    Verdict::Redirect(url) => Checked::Redirect(url),
+                    Verdict::Probe | Verdict::Refuse => Checked::Refuse,
+                }
+            }
         })
     }
 
@@ -469,12 +576,38 @@ impl Flow {
         headers: &HeaderMap,
         now_ms: u64,
     ) -> Result<Next, ApiError> {
-        let (scores, sig, verdict) = self.passive(peer, headers, now_ms)?;
+        self.flush_expired(now_ms);
+        let sig = self.extract(peer, headers, now_ms);
+        let visit = Visit {
+            src: Src::Widget,
+            headers,
+            quiet: false,
+        };
+        let cli = BTreeMap::new();
+        let (scores, decision) = self.score(Stage::Passive, now_ms, &sig, &cli, true);
+        self.count(&visit, Stage::Passive, &decision);
+        let verdict = self.resolve(decision, &scores, &sig, true, now_ms)?;
+        let eval = Eval {
+            stage: Stage::Passive,
+            now_ms,
+            sig: &sig,
+            cli: &cli,
+            scores: &scores,
+        };
         Ok(Next::new(match verdict {
-            Verdict::Pass(trust) => self.pass_kind(&scores, &sig, trust, now_ms)?.0,
-            Verdict::Probe => NextKind::Probe(self.issue_probe(now_ms, scores.auto)?),
-            Verdict::Redirect(url) => NextKind::Gate { url },
-            Verdict::Refuse => NextKind::Refuse,
+            Verdict::Probe => {
+                let probe = self.issue_probe(now_ms, scores.auto, Some(Src::Widget), None)?;
+                self.record(&visit, &probe.load, &eval, Dec::Challenge, None);
+                NextKind::Probe(probe)
+            }
+            other => {
+                self.record_verdict(&visit, None, &eval, &other, None);
+                match other {
+                    Verdict::Pass(trust) => self.pass_kind(&scores, &sig, trust, now_ms)?.0,
+                    Verdict::Redirect(url) => NextKind::Gate { url },
+                    Verdict::Probe | Verdict::Refuse => NextKind::Refuse,
+                }
+            }
         }))
     }
 
@@ -509,6 +642,7 @@ impl Flow {
         now_ms: u64,
         arrival_ms: u64,
     ) -> Result<Answered, ApiError> {
+        self.flush_expired(now_ms);
         let req: AnswerBody = parse_body(body)?;
         if req.nonces.len() > MAX_NONCES
             || req.nonces.iter().any(|&n| n >= MAX_NONCE)
@@ -563,12 +697,19 @@ impl Flow {
             // No hit, or it overtook the answer (arrived during the grace): fall back.
             None => (elapsed, f64::from(sig.tcp_rtt_us.unwrap_or(0)) / 1000.0),
         };
-        let hps = detomate_pow::hash_rate(&ch.work, solve_ms as f64, rtt_ms);
+        let hps = detomate_pow::hash_rate(&ch.work, &req.nonces, solve_ms as f64, rtt_ms);
         if let Some(hps) = hps {
             payload
                 .entry("hash_rate_vs_device".into())
                 .or_default()
                 .insert("hps".into(), json!(hps));
+        }
+        // The work the solver actually did, derived from the nonces it found, not reported by it.
+        if let Some(hashes) = ch.work.hashes(&req.nonces) {
+            payload
+                .entry("hash_rate_vs_device".into())
+                .or_default()
+                .insert("hashes".into(), json!(hashes));
         }
         payload.entry("latency_probe".into()).or_default().insert(
             "srv_rtts".into(),
@@ -599,18 +740,40 @@ impl Flow {
         // A client that has to pay more needs what the heavy answer will be scored on.
         let kept = self.config.heavy.enabled.then(|| payload.clone());
         let cli = to_cli(payload);
-        let (scores, decision) =
-            self.evaluate(Stage::Probe, now_ms, &sig, &cli, true, self.label(headers));
-        if let (Decision::Heavy, Some(payload), Some(probe_hps)) = (decision, kept, hps) {
-            let info =
-                self.issue_heavy(&req.load, sig, payload, probe_hps, scores.proxy, now_ms)?;
+        let visit = Visit {
+            src: req.mode.src(),
+            headers,
+            quiet: false,
+        };
+        let (scores, decision) = self.score(Stage::Probe, now_ms, &sig, &cli, true);
+        self.count(&visit, Stage::Probe, &decision);
+        let eval = Eval {
+            stage: Stage::Probe,
+            now_ms,
+            sig: &sig,
+            cli: &cli,
+            scores: &scores,
+        };
+        let paid = Some(paid_price(&ch.work, solve_ms));
+        if let (Decision::Heavy, Some(payload), Some(_)) = (decision, kept, hps) {
+            let info = self.issue_heavy(
+                &req.load,
+                sig.clone(),
+                payload,
+                scores.proxy,
+                obs.pending.as_ref().map(|p| p.src),
+                now_ms,
+            )?;
+            self.record(&visit, &req.load, &eval, Dec::Challenge, paid);
             return Ok(Answered {
                 next: Next::new(NextKind::Heavy(info)),
                 cookie_note: None,
             });
         }
         self.loads.remove(&req.load);
-        let (kind, note) = match self.resolve(decision, &scores, &sig, true, now_ms)? {
+        let verdict = self.resolve(decision, &scores, &sig, true, now_ms)?;
+        self.record_verdict(&visit, Some(&req.load), &eval, &verdict, paid);
+        let (kind, note) = match verdict {
             Verdict::Pass(trust) => {
                 let (kind, note) = self.pass_kind(&scores, &sig, trust, now_ms)?;
                 (kind, Some(note))
@@ -625,12 +788,15 @@ impl Flow {
     }
 
     /// Redeem a solved heavy challenge, score the heavy-stage evidence and decide for good.
+    /// Verifying the puzzle is the expensive part: the HTTP layer runs this on a blocking thread
+    /// behind [`Flow::heavy_permits`].
     pub fn heavy(
         &self,
         headers: &HeaderMap,
         body: &[u8],
         now_ms: u64,
     ) -> Result<Answered, ApiError> {
+        self.flush_expired(now_ms);
         let req: HeavyBody = parse_body(body)?;
         if req.nonces.len() > MAX_HEAVY_NONCES
             || req.nonces.iter().any(|&n| n >= MAX_NONCE)
@@ -665,24 +831,24 @@ impl Flow {
         if ch.stage != Stage::Heavy || !bound_to(&ch.ctx, &req.load) {
             return Err(ApiError::BadRequest);
         }
-        let redeemed = self
-            .tokens
-            .redeem(&req.chal, [0; 32], &req.nonces, now_ms)
-            .map_err(token_err)?;
+        let redeemed = match self.tokens.redeem(&req.chal, [0; 32], &req.nonces, now_ms) {
+            Ok(r) => r,
+            Err(e @ TokenError::Pow(_)) => {
+                // A wrong answer burns nothing, but a load only gets so many.
+                self.loads
+                    .heavy_wrong(&req.load, self.config.heavy.max_wrong_answers, now_ms);
+                return Err(token_err(e));
+            }
+            Err(e) => return Err(token_err(e)),
+        };
 
         let sig = attach.sig.clone();
         let mut payload = attach.payload.clone();
         let rtt_ms = f64::from(sig.tcp_rtt_us.unwrap_or(0)) / 1000.0;
-        let compute_ms = redeemed.elapsed_ms(now_ms) as f64 - rtt_ms;
-        let heavy_hps = redeemed
-            .work
-            .hashes(&req.nonces)
-            .map(|h| h / (compute_ms / 1000.0))
-            .filter(|r| compute_ms > 0.0 && r.is_finite());
-        let slot = payload.entry("heavy_rate_vs_probe".into()).or_default();
-        slot.insert("probe_hps".into(), json!(attach.probe_hps));
-        if let Some(r) = heavy_hps {
-            slot.insert("heavy_hps".into(), json!(r));
+        let elapsed = redeemed.elapsed_ms(now_ms);
+        if let Some(r) =
+            detomate_pow::hash_rate(&redeemed.work, &req.nonces, elapsed as f64, rtt_ms)
+        {
             payload
                 .entry("heavy_rate_vs_device".into())
                 .or_default()
@@ -715,10 +881,31 @@ impl Flow {
         }
 
         let cli = to_cli(payload);
-        let (scores, decision) =
-            self.evaluate(Stage::Heavy, now_ms, &sig, &cli, true, self.label(headers));
+        let visit = Visit {
+            src: req.mode.src(),
+            headers,
+            quiet: false,
+        };
+        let (scores, decision) = self.score(Stage::Heavy, now_ms, &sig, &cli, true);
+        self.count(&visit, Stage::Heavy, &decision);
         self.loads.remove(&req.load);
-        let (kind, note) = match self.resolve(decision, &scores, &sig, true, now_ms)? {
+        let verdict = self.resolve(decision, &scores, &sig, true, now_ms)?;
+        let eval = Eval {
+            stage: Stage::Heavy,
+            now_ms,
+            sig: &sig,
+            cli: &cli,
+            scores: &scores,
+        };
+        let compute_ms = (elapsed as f64 - rtt_ms).max(0.0).round() as u64;
+        self.record_verdict(
+            &visit,
+            Some(&req.load),
+            &eval,
+            &verdict,
+            Some(paid_price(&redeemed.work, compute_ms)),
+        );
+        let (kind, note) = match verdict {
             Verdict::Pass(trust) => {
                 let (kind, note) = self.pass_kind(&scores, &sig, trust, now_ms)?;
                 (kind, Some(note))
@@ -778,6 +965,7 @@ impl Flow {
         ret: &str,
         now_ms: u64,
     ) -> Result<Continued, ApiError> {
+        self.flush_expired(now_ms);
         let Some(obs) = self.loads.get(load, now_ms) else {
             return Ok(Continued::Expired);
         };
@@ -792,26 +980,47 @@ impl Flow {
                 json!(now_ms.saturating_sub(obs.created_ms)),
             )]),
         )]));
-        let (scores, decision) =
-            self.evaluate(Stage::Probe, now_ms, &sig, &cli, false, self.label(headers));
+        let visit = Visit {
+            src: Src::Interstitial,
+            headers,
+            quiet: false,
+        };
+        let (scores, mut decision) = self.score(Stage::Probe, now_ms, &sig, &cli, false);
+        // The visit is scored and recorded as usual, but it never gets a pass.
+        let refuse_all = self.config.guard.noscript == NoScript::Refuse;
+        if refuse_all {
+            decision = Decision::Block;
+        }
+        self.count(&visit, Stage::Probe, &decision);
         self.loads.remove(load);
-        Ok(
-            match self.resolve(decision, &scores, &sig, false, now_ms)? {
-                Verdict::Pass(_) => {
-                    let (note, _) =
-                        self.issue_note(&scores, &sig, self.config.service.pass_ttl_secs, now_ms)?;
-                    Continued::Go {
-                        to: sanitize_return(ret).to_owned(),
-                        note: Some(note),
-                    }
+        let eval = Eval {
+            stage: Stage::Probe,
+            now_ms,
+            sig: &sig,
+            cli: &cli,
+            scores: &scores,
+        };
+        if refuse_all {
+            self.record(&visit, load, &eval, Dec::Refuse, None);
+            return Ok(Continued::NoScript);
+        }
+        let verdict = self.resolve(decision, &scores, &sig, false, now_ms)?;
+        self.record_verdict(&visit, Some(load), &eval, &verdict, None);
+        Ok(match verdict {
+            Verdict::Pass(_) => {
+                let (note, _) =
+                    self.issue_note(&scores, &sig, self.config.service.pass_ttl_secs, now_ms)?;
+                Continued::Go {
+                    to: sanitize_return(ret).to_owned(),
+                    note: Some(note),
                 }
-                Verdict::Redirect(url) => Continued::Go {
-                    to: url,
-                    note: None,
-                },
-                Verdict::Probe | Verdict::Refuse => Continued::Refuse,
+            }
+            Verdict::Redirect(url) => Continued::Go {
+                to: url,
+                note: None,
             },
-        )
+            Verdict::Probe | Verdict::Refuse => Continued::Refuse,
+        })
     }
 
     /// `P/api/verify` body for a request body.
@@ -825,26 +1034,6 @@ impl Flow {
             Ok(p) => json!({"v": 1, "ok": true, "band": p.band, "exp": p.exp}),
             Err(_) => json!({"v": 1, "ok": false}),
         })
-    }
-
-    /// Stage 1 for a request: scores, signals and what to do.
-    fn passive(
-        &self,
-        peer: PeerInfo,
-        headers: &HeaderMap,
-        now_ms: u64,
-    ) -> Result<(Scores, Signals, Verdict), ApiError> {
-        let sig = self.extract(peer, headers, now_ms);
-        let (scores, decision) = self.evaluate(
-            Stage::Passive,
-            now_ms,
-            &sig,
-            &BTreeMap::new(),
-            true,
-            self.label(headers),
-        );
-        let verdict = self.resolve(decision, &scores, &sig, true, now_ms)?;
-        Ok((scores, sig, verdict))
     }
 
     fn extract(&self, peer: PeerInfo, headers: &HeaderMap, now_ms: u64) -> Signals {
@@ -861,26 +1050,141 @@ impl Flow {
         ex.signals
     }
 
-    fn evaluate(
+    /// Run the engine and the funnel. No side effects: the caller counts and records.
+    fn score(
         &self,
         stage: Stage,
         now_ms: u64,
         sig: &Signals,
         cli: &BTreeMap<String, Value>,
         script_capable: bool,
-        label: Option<&str>,
     ) -> (Scores, Decision) {
         let out = self.engine.evaluate(stage, now_ms, sig, cli);
         let decision =
             self.funnel
                 .decide(stage, &out.scores, out.strong, script_capable, &self.gates);
-        if let Some(exit) = Exit::of(stage, &decision) {
+        (out.scores, decision)
+    }
+
+    /// Count an exit in the stage mix, unless this visit was already counted.
+    fn count(&self, visit: &Visit, stage: Stage, decision: &Decision) {
+        if !visit.quiet
+            && let Some(exit) = Exit::of(stage, decision)
+        {
             self.mix.record(exit);
         }
-        if let Some(r) = &self.recorder {
-            r.write(now_ms, stage, sig, cli, &out.scores, label);
+    }
+
+    /// Write one record line for `run`, unless recording is off or this visit was already written.
+    fn record(&self, visit: &Visit, run: &str, e: &Eval, dec: Dec, price: Option<Price>) {
+        let Some(r) = self.recorder.as_ref().filter(|_| !visit.quiet) else {
+            return;
+        };
+        r.write(&Line {
+            ts: e.now_ms,
+            stage: e.stage,
+            run,
+            src: visit.src,
+            rel: &self.rel,
+            dec,
+            price,
+            sig: e.sig,
+            cli: &payload::trim_cli(e.cli),
+            scores: e.scores,
+            label: &self.label_rec(visit.headers),
+        });
+    }
+
+    /// [`Flow::record`] for what a resolved verdict means. A visit without a load gets a fresh run id.
+    fn record_verdict(
+        &self,
+        visit: &Visit,
+        run: Option<&str>,
+        e: &Eval,
+        verdict: &Verdict,
+        price: Option<Price>,
+    ) {
+        if self.recorder.is_none() || visit.quiet {
+            return;
         }
-        (out.scores, decision)
+        let dec = match verdict {
+            Verdict::Pass(_) if e.stage == Stage::Passive => Dec::Allow,
+            Verdict::Pass(_) => Dec::Pass,
+            Verdict::Probe | Verdict::Redirect(_) => Dec::Challenge,
+            Verdict::Refuse => Dec::Refuse,
+        };
+        match run {
+            Some(run) => self.record(visit, run, e, dec, price),
+            None => self.record(visit, &random_id(), e, dec, price),
+        }
+    }
+
+    /// Write the `expired` lines of challenges that were never answered.
+    fn flush_expired(&self, now_ms: u64) {
+        let Some(r) = &self.recorder else { return };
+        for e in self.loads.take_expired(now_ms) {
+            r.write_expired(&ExpiredLine {
+                ts: e.ts,
+                stage: "expired",
+                run: &e.pending.run,
+                src: e.pending.src,
+                rel: &self.rel,
+                price: e.pending.price,
+                reached: e.pending.reached,
+                why: e.why.as_str(),
+            });
+        }
+    }
+
+    /// Whether the record is on.
+    pub fn recording(&self) -> bool {
+        self.recorder.is_some()
+    }
+
+    /// Whether the record has stopped taking lines for today (`record.max_bytes_per_day`).
+    pub fn record_capped(&self, now_ms: u64) -> bool {
+        self.recorder.as_ref().is_some_and(|r| r.capped(now_ms))
+    }
+
+    /// The client behind a challenge page, as a lookup key for the render call.
+    fn visit_key(sig: &Signals) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(sig.ip.as_deref().unwrap_or("").as_bytes());
+        h.update([0]);
+        h.update(sig.ua.as_deref().unwrap_or("").as_bytes());
+        h.finalize().into()
+    }
+
+    /// Remember the challenge page just handed to this client, for its render call.
+    fn link_render(&self, sig: &Signals, load: &str, now_ms: u64) {
+        let mut q = self
+            .render_links
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while q
+            .front()
+            .is_some_and(|(_, _, t)| now_ms.saturating_sub(*t) > RENDER_LINK_MS)
+            || q.len() >= RENDER_LINKS_MAX
+        {
+            q.pop_front();
+        }
+        q.push_back((Self::visit_key(sig), load.to_owned(), now_ms));
+    }
+
+    /// The load of the challenge page this client was just handed, if it is still alive.
+    fn render_link(&self, sig: &Signals, now_ms: u64) -> Option<String> {
+        let key = Self::visit_key(sig);
+        let load = {
+            let q = self
+                .render_links
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            q.iter()
+                .rev()
+                .find(|(k, _, t)| *k == key && now_ms.saturating_sub(*t) <= RENDER_LINK_MS)
+                .map(|(_, l, _)| l.clone())?
+        };
+        self.loads.get(&load, now_ms).map(|_| load)
     }
 
     /// Turn a funnel decision into something to act on. A `Heavy` decision that reaches this
@@ -927,9 +1231,18 @@ impl Flow {
         })
     }
 
-    /// A load and a challenge bound to it.
-    fn issue_probe(&self, now_ms: u64, auto: f32) -> Result<ProbeInfo, ApiError> {
-        let load = self.loads.create(now_ms);
+    /// A load and a challenge bound to it. `track` is the `src` to remember the challenge under, so
+    /// that an unanswered one is written as `expired`; `reuse` hands a second challenge to a load
+    /// that already exists (the render call of a challenge page).
+    fn issue_probe(
+        &self,
+        now_ms: u64,
+        auto: f32,
+        track: Option<Src>,
+        reuse: Option<String>,
+    ) -> Result<ProbeInfo, ApiError> {
+        let fresh = reuse.is_none();
+        let load = reuse.unwrap_or_else(|| self.loads.create(now_ms));
         let (bits, count) = (
             detomate_pow::difficulty(f64::from(auto), self.range),
             self.config.stage2.count,
@@ -942,10 +1255,29 @@ impl Flow {
         let (open, chal) = match issued {
             Ok(x) => x,
             Err(e) => {
-                self.loads.remove(&load);
+                if fresh {
+                    self.loads.remove(&load);
+                }
                 return Err(token_err(e));
             }
         };
+        if let (true, Some(src), true) = (fresh, track, self.recorder.is_some()) {
+            self.loads.set_pending(
+                &load,
+                Pending {
+                    run: load.clone(),
+                    src,
+                    price: Price {
+                        bits,
+                        mem_kib: 0,
+                        count,
+                        ms: None,
+                    },
+                    reached: Stage::Probe,
+                },
+                now_ms,
+            );
+        }
         let p = self.prefix();
         Ok(ProbeInfo {
             prefix: B64.encode(open.work.prefix()),
@@ -962,18 +1294,24 @@ impl Flow {
     }
 
     /// A heavy challenge bound to `load`, which stays in the store with what its answer needs.
+    /// `track` is the `src` the load's probe challenge was remembered under, if it was.
     fn issue_heavy(
         &self,
         load: &str,
         mut sig: Signals,
         payload: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
-        probe_hps: f64,
         proxy: f32,
+        track: Option<Src>,
         now_ms: u64,
     ) -> Result<HeavyInfo, ApiError> {
         let h = &self.config.heavy;
+        let hps = payload
+            .get("hash_rate_vs_device")
+            .and_then(|m| m.get("hps"))
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0);
         let base = detomate_pow::heavy_difficulty(
-            sizing_hps(h, sig.ua.as_deref(), probe_hps),
+            sizing_hps(h, sig.ua.as_deref(), hps),
             h.target_ms,
             h.mem_log2,
             h.count,
@@ -1003,12 +1341,29 @@ impl Flow {
         let attach = HeavyAttach {
             sig,
             payload,
-            probe_hps,
             issued_ms: now_ms,
             up: None,
+            wrong: 0,
         };
         if !self.loads.attach_heavy(load, attach, now_ms) {
             return Err(ApiError::UnknownLoad);
+        }
+        if let (Some(src), true) = (track, self.recorder.is_some()) {
+            self.loads.set_pending(
+                load,
+                Pending {
+                    run: load.to_owned(),
+                    src,
+                    price: Price {
+                        bits,
+                        mem_kib: heavy_mem_kib(h.mem_log2),
+                        count: h.count,
+                        ms: None,
+                    },
+                    reached: Stage::Heavy,
+                },
+                now_ms,
+            );
         }
         Ok(HeavyInfo {
             load: load.to_owned(),
@@ -1051,7 +1406,7 @@ impl Flow {
         ))
     }
 
-    /// A pass note and its expiry (unix seconds).
+    /// A pass note and its expiry (unix seconds), bound to the client's device class and network.
     fn issue_note(
         &self,
         scores: &Scores,
@@ -1061,24 +1416,65 @@ impl Flow {
     ) -> Result<(String, u64), ApiError> {
         let cfg = self.engine.config();
         let band = band(scores.auto, cfg.low(), cfg.high());
-        let ua = sig.ua.as_deref().map(ua::parse);
-        let features = match ua {
-            Some(u) => format!("v1|{:?}|{:?}", u.device, u.os).to_ascii_lowercase(),
-            None => "v1|unknown|other".to_owned(),
-        };
         let now = now_ms / 1000;
-        let hw = self
-            .tokens
-            .hw_class_hash(features.as_bytes())
-            .map_err(token_err)?;
         let note = self
             .tokens
-            .issue_pass(band, hw, ttl_secs, now)
+            .issue_pass(
+                band,
+                self.hw_hash(sig)?,
+                self.tokens.asn_hash(sig.asn).map_err(token_err)?,
+                ttl_secs,
+                now,
+            )
             .map_err(token_err)?;
         Ok((note, now + ttl_secs))
     }
 
-    /// Validate `s0` and `s1` and merge them per module; only modules the engine has are kept.
+    /// The keyed hash of the client's claimed device class, the hardware half of a note's binding.
+    fn hw_hash(&self, sig: &Signals) -> Result<[u8; 16], ApiError> {
+        let features = match sig.ua.as_deref().map(ua::parse) {
+            Some(u) => format!("v1|{:?}|{:?}", u.device, u.os).to_ascii_lowercase(),
+            None => "v1|unknown|other".to_owned(),
+        };
+        self.tokens
+            .hw_class_hash(features.as_bytes())
+            .map_err(token_err)
+    }
+
+    /// The band of the first pass cookie that verifies, was issued to this device class and
+    /// network, and still has uses left; counts the use.
+    fn admit_note(
+        &self,
+        headers: &HeaderMap,
+        sig: &Signals,
+        now_ms: u64,
+    ) -> Result<Option<u8>, ApiError> {
+        let mut notes = pass_cookies(headers).peekable();
+        if notes.peek().is_none() {
+            return Ok(None);
+        }
+        let now = now_ms / 1000;
+        let hw = self.hw_hash(sig)?;
+        let asn = self.tokens.asn_hash(sig.asn).map_err(token_err)?;
+        for note in notes {
+            let Ok(p) = self.tokens.verify_pass(note, now) else {
+                continue;
+            };
+            if p.hw != hw || p.asn != asn {
+                continue;
+            }
+            let left = self
+                .tokens
+                .spend_pass(note, &p, self.config.service.pass_max_uses, now)
+                .map_err(token_err)?;
+            return Ok(left.then_some(p.band));
+        }
+        Ok(None)
+    }
+
+    /// Validate `s0` and `s1` and merge them per module. Only modules the engine has are kept, and
+    /// of each only the keys a client may report (`payload::client_keys`); a module whose kept
+    /// payload is over [`payload::MAX_MODULE_BYTES`] is dropped whole.
     fn merge_payload(
         &self,
         s0: &[u8],
@@ -1092,6 +1488,9 @@ impl Flow {
         }
         let mut out: BTreeMap<String, serde_json::Map<String, serde_json::Value>> = BTreeMap::new();
         for (name, v) in s0.into_iter().chain(s1) {
+            let Some(keys) = payload::client_keys(&name) else {
+                continue;
+            };
             if !self.engine.decls().any(|d| d.n == name) {
                 continue;
             }
@@ -1100,20 +1499,167 @@ impl Flow {
             };
             let slot = out.entry(name).or_default();
             for (k, x) in m {
+                if !keys.contains(&k.as_str()) {
+                    continue;
+                }
                 if slot.insert(k, x).is_some() {
                     return Err(ApiError::BadRequest);
                 }
             }
         }
+        out.retain(|_, m| {
+            !m.is_empty()
+                && serde_json::to_vec(m).is_ok_and(|b| b.len() <= payload::MAX_MODULE_BYTES)
+        });
         Ok(out)
     }
 
-    /// The development label header, only read in record mode.
-    fn label<'h>(&self, headers: &'h HeaderMap) -> Option<&'h str> {
-        self.recorder
-            .as_ref()
-            .and_then(|_| header_str(headers, "x-detomate-label"))
-            .filter(|l| l.len() <= MAX_LABEL_LEN)
+    /// What the label header of a request says (record mode only). A label is trusted only with a
+    /// valid MAC; the configured unsigned prefixes (`test-`) are kept as written, unverified.
+    fn label_rec(&self, headers: &HeaderMap) -> LabelRec {
+        let Some(v) = header_str(headers, "x-detomate-label") else {
+            return LabelRec::default();
+        };
+        if v.len() <= MAX_LABEL_LEN {
+            if let Some((label, run)) = self.verify_label(v) {
+                return LabelRec {
+                    label: Some(label),
+                    label_ok: Some(true),
+                    label_run: Some(run),
+                    label_bad: None,
+                };
+            }
+            if self
+                .config
+                .record
+                .unsigned_label_prefixes
+                .iter()
+                .any(|p| v.starts_with(p.as_str()))
+            {
+                return LabelRec {
+                    label: Some(v.to_owned()),
+                    label_ok: Some(false),
+                    ..LabelRec::default()
+                };
+            }
+        }
+        LabelRec {
+            label_ok: Some(false),
+            label_bad: Some(true),
+            ..LabelRec::default()
+        }
+    }
+
+    /// `(<kind>-<device>, <run>)` of a label `<kind>-<device>.<run>.<mac>` with a valid MAC.
+    fn verify_label(&self, value: &str) -> Option<(String, String)> {
+        let mut parts = value.split('.');
+        let (label, run, mac) = (parts.next()?, parts.next()?, parts.next()?);
+        if parts.next().is_some() {
+            return None;
+        }
+        let (kind, device) = label.split_once('-')?;
+        if !LABEL_KINDS.contains(&kind)
+            || !LABEL_DEVICES.contains(&device)
+            || run.len() != 12
+            || !run
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        {
+            return None;
+        }
+        let mac = from_hex8(mac)?;
+        let signed = format!("{label}.{run}");
+        self.tokens
+            .label_mac_ok(signed.as_bytes(), &mac)
+            .ok()?
+            .then(|| (label.to_owned(), run.to_owned()))
+    }
+
+    /// Issue a signed label for `POST P/api/label`; the value of the `Set-Cookie` header.
+    /// A valid existing `calibrate` label of the request upgrades to `human` keeping its run;
+    /// anything else starts a new run. At most [`LABEL_ISSUES_PER_HOUR`] per client address.
+    pub fn issue_label(
+        &self,
+        peer: PeerInfo,
+        headers: &HeaderMap,
+        body: &[u8],
+        now_ms: u64,
+    ) -> Result<String, ApiError> {
+        #[derive(Deserialize)]
+        struct Body {
+            kind: String,
+            device: String,
+            #[serde(default)]
+            v: Option<u8>,
+        }
+        let b: Body = serde_json::from_slice(body).map_err(|_| ApiError::BadRequest)?;
+        match b.v {
+            None | Some(1) => {}
+            Some(v) if v > 1 => return Err(ApiError::Unsupported),
+            Some(_) => return Err(ApiError::BadRequest),
+        }
+        if !LABEL_KINDS.contains(&b.kind.as_str()) || !LABEL_DEVICES.contains(&b.device.as_str()) {
+            return Err(ApiError::BadRequest);
+        }
+        let client = self
+            .extract(peer, headers, now_ms)
+            .ip
+            .unwrap_or_else(|| peer.addr.ip().to_string());
+        if !self.label_allowed(&client, now_ms) {
+            return Err(ApiError::RateLimited);
+        }
+        let run = label_cookies(headers)
+            .find_map(|c| self.verify_label(c))
+            .filter(|(label, _)| label.starts_with("calibrate-") && b.kind == "human")
+            .map(|(_, run)| run);
+        let run = match run {
+            Some(r) => r,
+            None => new_run_id()?,
+        };
+        let signed = format!("{}-{}.{run}", b.kind, b.device);
+        let mac = self
+            .tokens
+            .label_mac(signed.as_bytes())
+            .map_err(token_err)?;
+        let secure = if self.config.service.cookie_secure {
+            "; Secure"
+        } else {
+            ""
+        };
+        Ok(format!(
+            "{LABEL_COOKIE}={signed}.{}; Path=/; Max-Age={LABEL_TTL_SECS}{secure}; SameSite=Lax",
+            to_hex(&mac)
+        ))
+    }
+
+    /// Count one label issue for `client`; `false` when it already had its share this hour.
+    fn label_allowed(&self, client: &str, now_ms: u64) -> bool {
+        let key: [u8; 32] = Sha256::digest(client.as_bytes()).into();
+        let mut m = self
+            .label_issues
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if m.len() >= LABEL_TRACKED_MAX {
+            m.retain(|_, t| {
+                t.back()
+                    .is_some_and(|t| now_ms.saturating_sub(*t) < HOUR_MS)
+            });
+        }
+        if m.len() >= LABEL_TRACKED_MAX && !m.contains_key(&key) {
+            return false;
+        }
+        let times = m.entry(key).or_default();
+        while times
+            .front()
+            .is_some_and(|t| now_ms.saturating_sub(*t) >= HOUR_MS)
+        {
+            times.pop_front();
+        }
+        if times.len() >= LABEL_ISSUES_PER_HOUR {
+            return false;
+        }
+        times.push_back(now_ms);
+        true
     }
 
     /// Whether the original path lies inside the service prefix and cannot be a path trick.
@@ -1146,6 +1692,67 @@ impl Flow {
             ],
         )
     }
+}
+
+/// What a puzzle that was just answered cost: its parameters and the solve time `ms`.
+fn paid_price(work: &Work, ms: u64) -> Price {
+    Price {
+        bits: work.bits(),
+        mem_kib: match work {
+            Work::Hashcash(_) => 0,
+            Work::Heavy(p) => heavy_mem_kib(p.mem_log2()),
+        },
+        count: work.count(),
+        ms: Some(ms),
+    }
+}
+
+/// KiB of memory a heavy puzzle of `2^mem_log2` blocks of 32 bytes needs.
+fn heavy_mem_kib(mem_log2: u8) -> u32 {
+    u32::try_from((1u64 << mem_log2) * 32 / 1024).unwrap_or(u32::MAX)
+}
+
+/// What one evaluation looked at, for the record.
+struct Eval<'a> {
+    stage: Stage,
+    now_ms: u64,
+    sig: &'a Signals,
+    cli: &'a BTreeMap<String, Value>,
+    scores: &'a Scores,
+}
+
+/// First 8 hex characters of the hash of the scoring configuration: modes, weights, caps,
+/// thresholds and presets, nothing about paths or secrets.
+fn config_hash(cfg: &detomate_core::Config) -> String {
+    let bytes = serde_json::to_vec(cfg).unwrap_or_default();
+    let d = Sha256::digest(bytes);
+    to_hex(&d[..4])
+}
+
+fn to_hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// 16 lowercase hex characters as 8 bytes.
+fn from_hex8(s: &str) -> Option<[u8; 8]> {
+    if s.len() != 16 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let mut out = [0u8; 8];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// A run id: 12 characters of `[a-z0-9]`.
+fn new_run_id() -> Result<String, ApiError> {
+    let mut raw = [0u8; 12];
+    getrandom::fill(&mut raw).map_err(|_| ApiError::Internal)?;
+    Ok(raw
+        .iter()
+        .map(|b| char::from(b"abcdefghijklmnopqrstuvwxyz0123456789"[usize::from(*b) % 36]))
+        .collect())
 }
 
 /// Whether a challenge context is `SHA256(load)`.
@@ -1234,6 +1841,16 @@ fn pass_cookies(headers: &HeaderMap) -> impl Iterator<Item = &str> {
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .filter_map(|kv| kv.trim().strip_prefix(COOKIE_NAME)?.strip_prefix('='))
+}
+
+/// Every `dlabel` cookie value, across all `Cookie` headers.
+fn label_cookies(headers: &HeaderMap) -> impl Iterator<Item = &str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().strip_prefix(LABEL_COOKIE)?.strip_prefix('='))
 }
 
 /// Parse a JSON body: any `v` above 1 is `unsupported`, anything else wrong is `bad_request`.
@@ -1617,9 +2234,9 @@ mod tests {
             r#"{"m":{"x":[{"y":{"html_age_ms":1}}]}}"#
         )));
         assert!(has_reserved(&obj(r#"{"srv_dt_ms":1}"#)));
-        assert!(has_reserved(&obj(r#"{"m":{"probe_hps":1}}"#)));
+        assert!(has_reserved(&obj(r#"{"m":{"hashes":1}}"#)));
         assert!(has_reserved(&obj(
-            r#"{"heavy_rate_vs_probe":{"heavy_hps":1}}"#
+            r#"{"hash_rate_vs_device":{"hashes":1}}"#
         )));
         assert!(!has_reserved(&obj(r#"{"m":{"ts1":1,"p1":2.5,"s":"hps"}}"#)));
         // The hardware probe's own wall time is not the upload module's `ms`.

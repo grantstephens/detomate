@@ -5,9 +5,11 @@
  *    (the widget fires `detomate:pass`), not when it starts: a visitor who clicks on within
  *    a second or two aborts the run, and that must not cost them their measurement. Aborted
  *    runs are retried on later pages, at most 3 starts per hour.
- * 2. Buttons: <button data-dlabel="human-desktop|human-phone|human-tablet|clear"> sets or
- *    clears the `dlabel` cookie, <button data-optout="on|off"> sets or clears `detomate_optout`.
- *    A <span data-status> near the button gets a short confirmation.
+ * 2. Buttons: <button data-dlabel="human-desktop|human-phone|human-tablet"> asks the service for a signed
+ *    label (POST /__detomate/api/label; the service answers 204 and sets the `dlabel` cookie itself, this
+ *    script never writes a label), <button data-dlabel="clear"> removes the cookie, and
+ *    <button data-optout="on|off"> sets or clears `detomate_optout`. A <span data-status> near the
+ *    button gets a short confirmation. A label is a visitor's own statement: anyone can ask for one.
  * 3. Copy buttons on code blocks (added here, so they only exist when JavaScript runs).
  * 4. Calibration in one press (/calibrate/): ONE press of <button data-calibrate="start"> sets the self-label
  *    (device class detected, shown on the button) and then walks this tab through a fixed list of
@@ -16,11 +18,14 @@
  *    the link is not recorded as a person. Progress lives in sessionStorage (`detomate-calibration`, one
  *    tab, gone when the tab closes); calibration stops if the visitor leaves the planned path, opts
  *    out, or presses Stop.
- *    /calibrate/start/ starts the same calibration with no press: a short visible countdown (Stop cancels it), then it
- *    moves on by itself. With no human gesture there the label is `calibrate-<device>` (followed the
- *    link; NOT claimed to be a person), and it is upgraded to `human-<device>` when a real
- *    (trusted) tap, click, key press or wheel event is seen while calibration runs. The button
- *    press on /calibrate/ is itself that gesture and labels `human-<device>` at once.
+ *    /calibrate/start/ starts the same calibration with no press for a visitor who has NOT opted out: a
+ *    short visible countdown (3 s, Stop cancels it), then it moves on by itself. With no human gesture
+ *    there the label is `calibrate-<device>` (followed the link; NOT claimed to be a person), and it is
+ *    upgraded to `human-<device>` when a real (trusted) tap, click, key press or wheel event is seen
+ *    while calibration runs. The button press on /calibrate/ is itself that gesture and labels
+ *    `human-<device>` at once. A visitor who HAS opted out (cookie, GPC or DNT) is never started by
+ *    the page: it shows a notice and a "Start anyway" button, and only a press starts the countdown.
+ *    Labels come from POST /__detomate/api/label; if that call fails the run goes on unlabelled.
  * 5. Visitor statistics: the owner's own Umami server (a7s.hub13.xyz, same domain, no third party)
  *    is loaded here, not as a static tag, so that it obeys exactly the same opt-out rules as the
  *    measurement: the opt-out cookie, Global Privacy Control and Do Not Track. Pressing "Don't
@@ -35,7 +40,9 @@
   var OPTOUT_COOKIE = 'detomate_optout';
   var LABEL_COOKIE = 'dlabel';
   var OPTOUT_MAX_AGE = 31536000; // one year
-  var LABEL_MAX_AGE = 86400; // 24 hours
+  var LABEL_URL = '/__detomate/api/label'; // the service signs the label and sets the cookie (Max-Age 24 hours)
+  var LABEL_TIMEOUT_MS = 3000; // longest wait for that call before a run goes on without a label
+  var LABEL_KEY = 'detomate-label'; // sessionStorage: the label the service last accepted in this tab
   var MEASURED_KEY = 'detomate-measured';
   var TRIES_KEY = 'detomate-tries'; // "<starts>:<window start ms>"
   var MEASURE_EVERY_MS = 12 * 60 * 60 * 1000;
@@ -49,9 +56,8 @@
   var CALIBRATION_END = '/calibrate/?calibration=done';
   var OVERRIDE_COOKIE = 'detomate_calibrating';
   var OVERRIDE_MAX_AGE = 180; // seconds: longer than a run, short enough to lapse if the tab is closed
-  var CALIBRATION_AUTO_DELAY_OVERRIDE_MS = 5000; // longer countdown when it overrides an opt-out
   var CALIBRATION_DONE_KEY = 'detomate-calibration-done'; // sessionStorage: this tab already ran calibration
-  var CALIBRATION_AUTO_DELAY_MS = 3000; // visible countdown on /calibrate/start/ before it starts by itself
+  var CALIBRATION_AUTO_DELAY_MS = 3000; // visible countdown on /calibrate/start/ before the run starts
   var CALIBRATION_LABELS = {
     'calibrate-desktop': 'a visitor on a desktop or laptop who followed the calibration link',
     'calibrate-phone': 'a visitor on a phone who followed the calibration link',
@@ -218,6 +224,47 @@
     return 'human-desktop';
   }
 
+  // Asks the service for a signed label: `label` is "human-<device>" or "calibrate-<device>". Resolves true
+  // when the service accepted it (it sets the dlabel cookie itself), false on any failure, a refusal
+  // (for instance the hourly limit) or after LABEL_TIMEOUT_MS. Never rejects: callers carry on unlabelled.
+  function requestLabel(label) {
+    var m = /^(human|calibrate)-(phone|tablet|desktop)$/.exec(label);
+    if (!m || typeof win.fetch !== 'function') return Promise.resolve(false);
+    return new Promise(function (resolve) {
+      var timer = win.setTimeout(function () {
+        resolve(false);
+      }, LABEL_TIMEOUT_MS);
+      win
+        .fetch(LABEL_URL, {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: m[1], device: m[2] }),
+        })
+        .then(
+          function (res) {
+            win.clearTimeout(timer);
+            if (res.ok) rememberLabel(label);
+            resolve(res.ok);
+          },
+          function () {
+            win.clearTimeout(timer);
+            resolve(false);
+          },
+        );
+    });
+  }
+
+  function rememberLabel(label) {
+    try {
+      if (label) win.sessionStorage.setItem(LABEL_KEY, label);
+      else win.sessionStorage.removeItem(LABEL_KEY);
+    } catch (e) {
+      /* no storage: only the thank-you text is less specific */
+    }
+  }
+
   function calibrationRead() {
     try {
       var s = JSON.parse(win.sessionStorage.getItem(CALIBRATION_KEY) || 'null');
@@ -248,8 +295,12 @@
     var human = deviceClass();
     if (!calibrationWrite({ n: 0, t: Date.now(), g: verified })) return false;
     if (override) writeCookie(OVERRIDE_COOKIE, '1', OVERRIDE_MAX_AGE);
-    writeCookie(LABEL_COOKIE, verified ? human : human.replace(/^human-/, 'calibrate-'), LABEL_MAX_AGE);
-    win.location.assign(CALIBRATION_STOPS[0]);
+    rememberLabel('');
+    // Wait for the answer so the cookie is in place for the first slide; a failed call is not an error.
+    function go() {
+      win.location.assign(CALIBRATION_STOPS[0]);
+    }
+    requestLabel(verified ? human : human.replace(/^human-/, 'calibrate-')).then(go, go);
     return true;
   }
 
@@ -338,7 +389,7 @@
     if (!verified) {
       watchGesture(function () {
         verified = true;
-        writeCookie(LABEL_COOKIE, deviceClass(), LABEL_MAX_AGE); // calibrate-<device> becomes human-<device>
+        requestLabel(deviceClass()); // calibrate-<device> becomes human-<device> (the service keeps the run)
         calibrationWrite({ n: state.n, t: state.t, g: true });
       });
     }
@@ -398,11 +449,22 @@
   function showCalibrationEnd() {
     if (!/(^|[?&])calibration=done($|&)/.test(win.location.search)) return;
     var button = doc.querySelector('button[data-calibrate]');
-    var cookie = readCookie(LABEL_COOKIE);
-    if (button) say(button, 'Thanks, that is calibration done. For the next 24 hours your visits are labelled as ' + (LABELS[cookie] || CALIBRATION_LABELS[cookie] || 'a visitor') + '. Press "Clear my label" below to remove it.');
+    var label = '';
+    try {
+      label = win.sessionStorage.getItem(LABEL_KEY) || '';
+    } catch (e) {
+      label = '';
+    }
+    var what = LABELS[label] || CALIBRATION_LABELS[label];
+    if (!button) return;
+    if (what) say(button, 'Thanks, that is calibration done. For the next 24 hours your visits are labelled as ' + what + '. The label is your own statement, not a check. Press "Clear my label" below to remove it.');
+    else say(button, 'Thanks, that is calibration done. The label could not be set (the service did not accept it), so your visits stay unlabelled.');
   }
 
-  // /calibrate/start/: no press needed. A visible countdown, then calibration starts by itself.
+  // /calibrate/start/: no press needed, unless the visitor opted out. Without an opt-out signal: a visible
+  // countdown, then calibration starts by itself. With one (cookie, GPC or DNT): nothing starts by itself,
+  // because inactivity is not agreement; the page says so and offers a "Start anyway" button, and only a
+  // press of it starts the countdown (the same 3 seconds, with Stop). The opt-out itself is never changed.
   function autoCalibration() {
     var box = doc.querySelector('[data-calibrate-auto]');
     if (!box) return;
@@ -413,8 +475,6 @@
     function say2(text) {
       box.textContent = text;
     }
-    // Someone who opened this link came here to be measured, so a standing opt-out is paused for this
-    // one run, with a longer countdown and a notice. Stop keeps the opt-out; the opt-out is not changed.
     var overriding = optOutSignal() !== '';
     try {
       if (win.sessionStorage.getItem(CALIBRATION_DONE_KEY)) {
@@ -426,35 +486,53 @@
       return;
     }
     if (calibrationRead()) return; // already running
-    var left = Math.round((overriding ? CALIBRATION_AUTO_DELAY_OVERRIDE_MS : CALIBRATION_AUTO_DELAY_MS) / 1000);
-    var gesture = false;
-    var timer = 0;
-    watchGesture(function () {
-      gesture = true;
-    });
-    var text = doc.createElement('span');
-    var stop = doc.createElement('button');
-    stop.type = 'button';
-    stop.textContent = 'Stop';
-    stop.addEventListener('click', function () {
-      win.clearTimeout(timer);
-      say2(overriding ? 'Stopped. Your opt-out stays in force. Nothing was started or labelled.' : 'Stopped. Nothing was started or labelled. Reload this page to start calibration, or browse normally.');
+
+    function countdown(gesture) {
+      var left = Math.round(CALIBRATION_AUTO_DELAY_MS / 1000);
+      var timer = 0;
+      watchGesture(function () {
+        gesture = true;
+      });
+      var text = doc.createElement('span');
+      var stop = doc.createElement('button');
+      stop.type = 'button';
+      stop.textContent = 'Stop';
+      stop.addEventListener('click', function () {
+        win.clearTimeout(timer);
+        say2(overriding ? 'Stopped. Your opt-out stays in force. Nothing was started or labelled. Reload this page to see the button again.' : 'Stopped. Nothing was started or labelled. Reload this page to start calibration, or browse normally.');
+      });
+      box.textContent = '';
+      box.appendChild(text);
+      box.appendChild(stop);
+      function tick() {
+        if (left <= 0) {
+          if (!beginCalibration(gesture, overriding)) say2('Your browser blocks the storage calibration needs, so it was not started.');
+          return;
+        }
+        text.textContent = overriding
+          ? 'Your opt-out is paused for this one run, because you pressed Start anyway. It starts in ' + left + (left === 1 ? ' second' : ' seconds') + '; press Stop to keep your opt-out as it is. '
+          : 'Calibration starts by itself in ' + left + (left === 1 ? ' second. ' : ' seconds. ');
+        left--;
+        timer = win.setTimeout(tick, 1000);
+      }
+      tick();
+    }
+
+    if (!overriding) {
+      countdown(false);
+      return;
+    }
+    var notice = doc.createElement('span');
+    notice.textContent = 'Your browser asks not to be measured, or you opted out here, so calibration does not start by itself. If you want to help anyway, press Start anyway: it pauses your opt-out for this one run only (a 3 second countdown first, and Stop keeps your opt-out). ';
+    var go = doc.createElement('button');
+    go.type = 'button';
+    go.textContent = 'Start anyway';
+    go.addEventListener('click', function (event) {
+      countdown(event.isTrusted); // the press is the human gesture
     });
     box.textContent = '';
-    box.appendChild(text);
-    box.appendChild(stop);
-    function tick() {
-      if (left <= 0) {
-        if (!beginCalibration(gesture, overriding)) say2('Your browser blocks the storage calibration needs, so it was not started.');
-        return;
-      }
-      text.textContent = overriding
-        ? 'Your browser asks not to be measured, or you opted out here. This calibration link measures it anyway, for this run only, because you opened it. It starts in ' + left + (left === 1 ? ' second' : ' seconds') + '; press Stop to keep your opt-out. '
-        : 'Calibration starts by itself in ' + left + (left === 1 ? ' second. ' : ' seconds. ');
-      left--;
-      timer = win.setTimeout(tick, 1000);
-    }
-    tick();
+    box.appendChild(notice);
+    box.appendChild(go);
   }
 
   function calibrationButtons() {
@@ -483,10 +561,13 @@
     var value = button.getAttribute('data-dlabel');
     if (value === 'clear') {
       writeCookie(LABEL_COOKIE, '', 0);
+      rememberLabel('');
       say(button, 'Label cleared. Your visits are not labelled.');
     } else if (Object.prototype.hasOwnProperty.call(LABELS, value)) {
-      writeCookie(LABEL_COOKIE, value, LABEL_MAX_AGE);
-      say(button, 'Done. For the next 24 hours your visits to this site are labelled as ' + LABELS[value] + '.');
+      say(button, 'Asking for the label\u2026');
+      requestLabel(value).then(function (ok) {
+        say(button, ok ? 'Done. For the next 24 hours your visits to this site are labelled as ' + LABELS[value] + '. The label is your own statement; nothing checks it.' : 'The label could not be set (the service did not accept it, for instance after too many tries this hour). Your visits stay unlabelled.');
+      });
     }
   }
 
@@ -529,7 +610,7 @@
   function showCurrentState() {
     var i, el;
     var labelButtons = doc.querySelectorAll('button[data-dlabel]');
-    var current = readCookie(LABEL_COOKIE);
+    var current = String(readCookie(LABEL_COOKIE) || '').split('.')[0]; // <kind>-<device>.<run>.<mac>
     for (i = 0; i < labelButtons.length; i++) {
       el = statusFor(labelButtons[i]);
       if (el && !el.textContent && current && Object.prototype.hasOwnProperty.call(LABELS, current)) {

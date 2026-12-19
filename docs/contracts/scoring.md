@@ -1,9 +1,9 @@
-# Scoring contract (v1)
+# Scoring contract (v2)
 
 Normative for `detomate-core` (M2) and every wrapper. Pinned by `conformance/score/*.json`. Resolves design open question 1 (proxy context) as a **proposal**; constants are tunable in M5 but the shape is fixed.
 
 ## Inputs to the scorer
-Per module: its `ModuleDecl`, its owner config (`mode`, optional `weight`, optional `cap`), and its validated `ModuleOutput` (see `detomate-proto`). Modules that are `off` or self-disabled (unmet needs) never reach the scorer.
+Per module: its `ModuleDecl`, its owner config (`mode`, optional `weight`, optional `cap`), whether the owner lists it in `human_credit_modules`, and its validated `ModuleOutput` (see `detomate-proto`). Modules that are `off` or self-disabled (unmet needs) never reach the scorer.
 
 ## Units
 Evidence is measured in **nats of log-odds**. `sigma(x) = 1 / (1 + e^-x)`. The prior is 0 (score 0.5, "unknown = middle"), so missing information starts a client at the middle of the funnel.
@@ -15,8 +15,11 @@ For each `Evidence` item `e` of a module with weight `w` and cap `cap` (config o
 mag = min(clamp(e.str, 0, 1) * w, cap)
 c   = +mag if e.dir == bot, -mag if e.dir == human
 eff = 0 if mode == record else c
+eff = 0 if e.dir == human and the module is not in human_credit_modules
 ```
-`eff` is added to the log-odds of `e.feed` (bot or proxy). The reason always lists the item, with `eff` (0 in record mode) and the raw `str`.
+`eff` is added to the log-odds of `e.feed` (bot or proxy). The reason always lists the item, with `eff` (0 in record mode, or for an uncredited human-direction item) and the raw `str`; an uncredited human-direction item's `why` carries the suffix " (no credit: not a human-credit module)".
+
+**Bot-only scoring (v2).** Human-direction evidence lowers a score only when its module is named in `Config::human_credit_modules` (default `["hardware_probes"]`). A bot that drives a real browser passes every check a person passes, so passing earns no credit, and several of those checks are one fact ("our script ran in a browser") counted again and again; only facts that are costly to fake (an ARM CPU and a mobile GPU behind a phone user agent) are allowed to move a score toward human. This applies to both feeds.
 
 ## Silence (`ModuleOutput.no`)
 | no | effect |
@@ -42,20 +45,32 @@ gate    = sigma(L_bot - b0)
 L_auto  = L_bot + k * max(0, L_proxy) * gate
 auto    = sigma(L_auto)
 ```
-Defaults: `k = 0.5`, `b0 = 0.5`. Unknown bot evidence (`L_bot = 0`) gives `gate = 0.38`; a human on a VPN (`L_bot = -1.2`) gives `gate = 0.15`, so a VPN costs about `0.5 * 1.0 * 0.15 = 0.08` nats; two corroborating bot items (`L_bot = 1.2`) give `gate = 0.67`. A datacenter ASN is expressed as direct bot-feed evidence by its module, not through `k`. Human-like proxy evidence never lowers the automation score.
+Defaults: `k = 0.5`, `b0 = 0.5`. Unknown bot evidence (`L_bot = 0`) gives `gate = 0.38`; with credited human evidence (`L_bot = -1.2`, only possible from a human-credit module) `gate = 0.15`; two corroborating bot items (`L_bot = 1.2`) give `gate = 0.67`. A datacenter ASN is expressed as direct bot-feed evidence by its module, not through `k`. Human-like proxy evidence never lowers the automation score.
+
+A VPN or relay alone (`vpn` class: proxy item `0.8 * 0.6 = 0.48`, `L_bot = 0`) scores `sigma(0.5 * 0.48 * 0.378) = 0.5227`: under every preset's `high` (0.70 to 0.90), but above an explicit `high` of 0.52 such as the guard's. A VPN is not bot evidence, so it must never be refused on that score: at the passive stage no bot module corroborates it (so it is challenged), and after the probe `L_bot_pos = 0` passes it. Pinned for every preset and the guard's thresholds by `crates/detomate-modules/tests/hardening.rs`.
 
 ## Invariants (core tests must enforce)
 1. **Bounded:** `|eff| <= cap` per item, and a module returns at most one item per feed (validation rejects duplicates, `MAX_EVIDENCE = 2`), so `cap` bounds a module's total contribution to each score; `cap` is further clamped to a global `MAX_CAP` (default 1.5) so a custom module cannot declare itself unbounded.
 2. **No single-signal crossing:** every default cap `<= 0.6`, and `0.6 < logit(high)` for the *strict* preset's high threshold, so one module at its cap cannot reach the high threshold from the middle.
 3. Record mode changes no score.
 4. Scores are deterministic: same inputs, same bytes out, across platforms (compute in `f64`, round only at the API boundary).
-5. Every output carries the verdict version string; any change to a constant above bumps it.
+5. Every output carries the verdict version string (`"2"`: bot-only scoring); any change to a constant above bumps it. Score fixtures pin it (`expect.ver`).
+6. **No human credit without being named:** a module outside `human_credit_modules` never changes `L_bot` or `L_proxy` through a human-direction item, in any mode.
 
 ## Reasons
 Ordered by module declaration order, then evidence index. Each reason: module, feed, direction, raw `str`, `eff`, text, mode, optional raw value (record mode only; never persisted by the library).
 
 ## Pass line after the probe
-Clean-looking evidence is small by design, so a client that paid the probe and looks entirely clean still projects at about 0.415 and could never get under `low` (0.35-0.45). From `Stage::Probe` on the funnel passes a client below `low + probe_margin` (`Config::probe_margin`, default 0.07: 0.42 strict, 0.47 balanced, 0.52 relaxed); the passive stage keeps `low`. Validation requires `probe_margin` finite, not negative, and `low + probe_margin < high`. Thresholds on the `Scores` themselves are unchanged. Clients that stay above the line go to the heavy stage, or to a gate where heavy is not built.
+Evidence that a client looks human is small by design, and since v2 almost none of it counts, so the question after the probe is whether anything accuses the client. From `Stage::Probe` on the funnel passes a client iff
+
+```
+L_bot_pos = sum of eff over reasons with feed == bot and eff > 0
+pass iff L_bot_pos <= probe_pass_bot_nats          (Config, default 0.15)
+```
+The score itself is not consulted for the pass: a client that paid the probe and carries no more than 0.15 nats of bot evidence passes, whatever its proxy evidence or credited human evidence says (a VPN alone has `L_bot_pos = 0`; credited human evidence never cancels an accusation). 0.15 nats leaves room for one faint tell and stays below a lone known-tool user agent (0.24). `probe_pass_bot_nats` must be finite and not negative; `0` means any bot evidence blocks the pass. The passive stage keeps `low`: it passes below `low`. A client above the line goes on as before: probe to heavy to gate, and a score at or above `high` refuses (to the cheapest reachable gate) exactly as in v1, so no refusal above `high` changes except at the passive stage (next section). `probe_margin` is gone.
+
+## Corroboration at the passive stage
+At `Stage::Passive` a score at or above `high` leaves the funnel (a gate or, with none configured, a refusal) only when at least `passive_refuse_min_modules` (default 2) **distinct modules** contributed positive `eff` on the bot feed. Otherwise the visitor is challenged (probe) as if it had scored below `high`; the refusal can still come after the probe. A bot-direction item whose `why` is one of `detomate_core::TOOL_UA_REASONS` ("self-declared HTTP library", "headless browser user agent", both from `tls_ua_coherence`) counts as one extra module of its own, so `curl` and its kin are refused on a single request. `0` and `1` disable the rule. Proxy-feed evidence, items with `eff = 0` and a second item of the same module do not count. `min_stage_to_skip_to_gate` keeps its meaning (which stage may reach a gate at all), and clients that cannot run script are not held to corroboration.
 
 ## Not decided here
 Funnel thresholds and presets (M2), default weights and caps per module (M5, from data).

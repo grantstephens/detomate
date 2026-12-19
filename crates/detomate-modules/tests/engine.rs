@@ -35,7 +35,7 @@ fn builtin_set_is_valid_unique_and_within_the_single_signal_bound() {
     let engine =
         Engine::new(config(Mode::On), detomate_modules::all()).expect("registry accepts all");
     let caps: Vec<f32> = engine.decls().map(|d| d.cap).collect();
-    assert_eq!(caps.len(), 11);
+    assert_eq!(caps.len(), 10);
     assert!(caps.iter().all(|c| *c <= 0.6), "{caps:?}");
 }
 
@@ -74,7 +74,7 @@ fn the_measurement_modules_move_nothing_for_classes_they_do_not_speak_for() {
     let with = Engine::new(config(Mode::On), detomate_modules::all()).unwrap();
     let mut base = detomate_modules::all();
     base.retain(|m| m.decl().n != "latency_probe" && m.decl().n != "upload_vs_network");
-    assert_eq!(base.len(), 9);
+    assert_eq!(base.len(), 8);
     // `config` names every module; the subset engine needs its own list.
     let mut cfg = config(Mode::On);
     cfg.modules.remove("latency_probe");
@@ -123,11 +123,11 @@ fn the_measurement_modules_move_nothing_for_classes_they_do_not_speak_for() {
     assert_eq!(with.rejected(), 0);
 }
 
-/// On a residential address a line-like round trip and upload rate give small human evidence on the
-/// proxy feed: it lowers the proxy score and, by the scoring contract (human-like proxy evidence never
-/// lowers the automation score), moves neither the bot score nor `auto`.
+/// On a residential address a line-like round trip and upload rate are human-direction evidence
+/// from modules that are not human-credit modules: they are listed with `eff = 0` and move no
+/// score, because a bot driving a real browser on a home line measures the same.
 #[test]
-fn line_like_measurements_lower_only_the_proxy_score() {
+fn line_like_measurements_earn_no_credit() {
     use detomate_proto::Value;
     let with = Engine::new(config(Mode::On), detomate_modules::all()).unwrap();
     let mut base = detomate_modules::all();
@@ -171,22 +171,28 @@ fn line_like_measurements_lower_only_the_proxy_score() {
         let a = with.evaluate(stage, 0, &sig, &cli);
         let b = without.evaluate(stage, 0, &sig, &BTreeMap::new());
         assert_eq!(
-            (a.scores.bot, a.scores.auto),
-            (b.scores.bot, b.scores.auto),
+            (a.scores.bot, a.scores.proxy, a.scores.auto),
+            (b.scores.bot, b.scores.proxy, b.scores.auto),
             "{stage:?}"
         );
-        assert!(
-            a.scores.proxy < b.scores.proxy,
-            "{stage:?}: {} vs {}",
-            a.scores.proxy,
-            b.scores.proxy
-        );
     }
-    // At the probe stage only the latency module is due: 0.3 * 0.4 = 0.12 nats toward human.
     let a = with.evaluate(Stage::Probe, 0, &sig, &cli);
-    let b = without.evaluate(Stage::Probe, 0, &sig, &BTreeMap::new());
+    let r = a
+        .scores
+        .reasons
+        .iter()
+        .find(|r| r.m == "latency_probe")
+        .expect("the measurement is still listed");
+    assert_eq!(r.eff, 0.0);
+    assert!(r.str > 0.0 && r.why.ends_with(detomate_core::scorer::NO_CREDIT_NOTE));
+
+    // The owner can still opt a module in.
+    let mut credited = config(Mode::On);
+    credited.human_credit_modules.push("latency_probe".into());
+    let credited = Engine::new(credited, detomate_modules::all()).unwrap();
+    let c = credited.evaluate(Stage::Probe, 0, &sig, &cli);
     let shift = |p: f32| (f64::from(p) / (1.0 - f64::from(p))).ln();
-    assert!((shift(b.scores.proxy) - shift(a.scores.proxy) - 0.12).abs() < 1e-4);
+    assert!((shift(a.scores.proxy) - shift(c.scores.proxy) - 0.12).abs() < 1e-4);
 }
 
 const PHONE_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";

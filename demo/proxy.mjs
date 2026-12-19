@@ -32,8 +32,9 @@ const labelOf = (req) => {
 };
 const IP = /^[0-9a-fA-F:.]{3,45}$/;
 
-/** Request came over the tailnet (Tailscale adds identity headers there; public Funnel traffic has none). */
-const viaTailnet = (req) => 'tailscale-user-login' in req.headers;
+/** Request came over a private overlay network: the overlay adds an identity header (name in DEMO_PRIVATE_HEADER); public traffic has none. */
+const PRIVATE_HEADER = (process.env.DEMO_PRIVATE_HEADER || '').toLowerCase();
+const viaPrivate = (req) => PRIVATE_HEADER !== '' && PRIVATE_HEADER in req.headers;
 
 // IPv4 ranges from the same iptoasn table the service uses, for the whoami diagnostic only.
 const ASN_FILE = join(fileURLToPath(new URL('.', import.meta.url)), 'data', 'ip2asn-combined.tsv');
@@ -62,7 +63,7 @@ const clientIp = (req) => {
   if (process.env.DEMO_FORCE_IP) return process.env.DEMO_FORCE_IP; // local harness only: every request poses as this address
   if (process.env.DEMO_ALLOW_FAKE_IP && IP.test(req.headers['x-demo-ip'] || '')) return req.headers['x-demo-ip'];
   if (process.env.TRUST_CF && IP.test(req.headers['cf-connecting-ip'] || '')) return req.headers['cf-connecting-ip'];
-  // Tailscale Funnel (TRUST_XFF=1) appends the client address; the proxy only listens on loopback.
+  // A public tunnel (TRUST_XFF=1) appends the client address; the proxy only listens on loopback.
   const xff = process.env.TRUST_XFF && (req.headers['x-forwarded-for'] || '').split(',').pop().trim();
   if (xff && IP.test(xff)) return xff;
   return req.socket.remoteAddress;
@@ -74,11 +75,11 @@ function toService(req, path, { method = req.method, bodyless = false, extra = {
   // DEMO_ALLOW_LABEL_HEADER=1 (local harness use).
   if (!process.env.DEMO_ALLOW_LABEL_HEADER) delete headers['x-detomate-label'];
   delete headers['x-demo-ip'];
-  // Tailnet traffic reaches the demo through Tailscale, so its address and ASN say nothing about the
+  // Overlay traffic reaches the demo through a tunnel, so its address and ASN say nothing about the
   // device's real network; keep it apart in the records.
   const label = labelOf(req);
   const suffix = process.env.DEMO_LABEL_SUFFIX || ''; // e.g. -dc for a hosting-address harness run
-  if (label) headers['x-detomate-label'] = viaTailnet(req) ? `${label}-tailnet`.slice(0, 64) : `${label}${suffix}`.slice(0, 64);
+  if (label) headers['x-detomate-label'] = viaPrivate(req) ? `${label}-private`.slice(0, 64) : `${label}${suffix}`.slice(0, 64);
   delete headers.connection;
   if (bodyless) for (const h of ['content-length', 'content-type', 'transfer-encoding']) delete headers[h];
   return { host: SERVICE.hostname, port: SERVICE.port, method, path, headers };
@@ -129,7 +130,7 @@ const HUMAN_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" c
 <a class="b" href="/__demo/label?l=human-tablet">Tablet</a>`;
 
 // Throwaway spike for the throughput/upload test: how fast does each real network upload to this
-// server, and does it separate classes? Development only, outside the funnel; bodies are discarded.
+// server, and does it separate classes? Development only, outside the scoring path; bodies are discarded.
 const UP_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Upload probe</title>
 <style>body{font:15px/1.4 system-ui,sans-serif;max-width:36rem;margin:1.5rem auto;padding:0 1rem}td,th{padding:.2rem .6rem;text-align:right}pre{white-space:pre-wrap}</style>
 <h1>Upload probe</h1><p id="s">Measuring (about 10 seconds, uploads about 4 MB)...</p><table id="t"></table><pre id="o"></pre>
@@ -172,13 +173,13 @@ createServer(async (req, res) => {
     if (pathname === '/__demo/up/report' && req.method === 'POST') {
       const body = await new Promise((ok) => { let b = ''; req.on('data', (c) => { if (b.length < 8192) b += c; }); req.on('end', () => ok(b)); });
       const ip = clientIp(req);
-      const line = { ts: Date.now(), label: searchParams.get('l') || labelOf(req) || null, via: viaTailnet(req) ? 'tailnet' : 'public', asn: asnOf(ip), ua: (req.headers['user-agent'] || '').slice(0, 200), res: JSON.parse(body) };
+      const line = { ts: Date.now(), label: searchParams.get('l') || labelOf(req) || null, via: viaPrivate(req) ? 'private' : 'public', asn: asnOf(ip), ua: (req.headers['user-agent'] || '').slice(0, 200), res: JSON.parse(body) };
       await appendFile(join(dirname(fileURLToPath(import.meta.url)), 'record-data', `upload-${new Date().toISOString().slice(0, 10)}.jsonl`), `${JSON.stringify(line)}\n`);
       return res.writeHead(204).end();
     }
     if (pathname === '/__demo/whoami') {
       // What this proxy believes about the caller (shown to the caller only), for checking tunnels.
-      return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ip: clientIp(req), peer: req.socket.remoteAddress, label: labelOf(req) || null, path: viaTailnet(req) ? 'tailnet' : 'public', asn: asnOf(clientIp(req)), via: Object.fromEntries(Object.entries(req.headers).filter(([k]) => /^(x-forwarded|tailscale-|cf-|forwarded|x-real|via)/.test(k))) }));
+      return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ip: clientIp(req), peer: req.socket.remoteAddress, label: labelOf(req) || null, path: viaPrivate(req) ? 'private' : 'public', asn: asnOf(clientIp(req)), via: Object.fromEntries(Object.entries(req.headers).filter(([k]) => /^(x-forwarded|cf-|forwarded|x-real|via)/.test(k))) }));
     }
     if (pathname === '/__demo/human') {
       return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(HUMAN_PAGE);

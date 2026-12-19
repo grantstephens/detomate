@@ -1,6 +1,6 @@
 ---
 title: Modules
-description: The eleven built-in Detomate modules, what each measures and concludes, and its default weight and cap.
+description: The ten built-in Detomate modules, what each measures and concludes, and its default weight and cap.
 section: docs
 order: 40
 ---
@@ -11,7 +11,7 @@ A module looks at one kind of evidence and returns at most one finding per score
 
 ## How a finding becomes a score
 
-Evidence is measured in nats of log-odds. For each finding the contribution is `min(strength x weight, cap)`, positive if it points to automation and negative if it points to a person. In `record` mode the contribution is recorded as zero and the finding is only listed. The `cap` is also clamped to 1.5, and every default cap is 0.6 or less, so no single module at its cap can push a visitor over the `strict` preset's `high` threshold on its own.
+Evidence is measured in nats of log-odds. Since version 2 of the verdict, evidence that points to a person counts only from the modules listed in `human_credit_modules` (by default only `hardware_probes`: a mobile graphics chip or an ARM processor is costly to fake). Every other module's human-direction findings stay in the reason list with a contribution of zero and a note, because a client can supply those values itself. For each finding the contribution is `min(strength x weight, cap)`, positive if it points to automation and negative if it points to a person. In `record` mode the contribution is recorded as zero and the finding is only listed. The `cap` is also clamped to 1.5, and every default cap is 0.6 or less, so no single module at its cap can push a visitor over the `strict` preset's `high` threshold on its own.
 
 Each module feeds the **bot** score, the **proxy** score, or both. The automation score combines them: proxy evidence counts only when it looks proxy-like, and only in proportion to how elevated the bot evidence already is. Human-looking proxy evidence never lowers the automation score.
 
@@ -29,11 +29,10 @@ When a module was expected to answer and did not, its **silence** setting decide
 | `hidden_url_timing` | probe | bot | 0.6 | 0.6 | mild |
 | `hardware_probes` | probe | bot | 0.4 | 0.5 | ignore |
 | `latency_probe` | probe | proxy | 0.4 | 0.4 | ignore |
-| `heavy_rate_vs_probe` | heavy | bot | 0.6 | 0.6 | mild |
 | `heavy_rate_vs_device` | heavy | bot | 0.6 | 0.6 | ignore |
 | `upload_vs_network` | heavy | proxy | 0.4 | 0.4 | ignore |
 
-Status: all eleven are built and tested. All run in `record` mode by default, and the strengths below are unverified first guesses pending calibration on real traffic. The strengths quoted are the raw confidence between 0 and 1, before the weight.
+Status: all ten are built and tested. All run in `record` mode by default, and the strengths below are unverified first guesses pending calibration on real traffic. The strengths quoted are the raw confidence between 0 and 1, before the weight.
 
 A note on stages: the passive stage sees only the request. The probe stage adds what the browser reports and the small puzzle. The heavy stage adds the memory-hard puzzle and the upload test.
 
@@ -99,12 +98,6 @@ A note on stages: the passive stage sees only the request. The probe stage adds 
 
 **Concludes:** one small rule, on the proxy score only: a residential or mobile address with at least three server-timed round trips whose smallest is between 15 and 150 ms, human 0.3 ("round trip fits a residential or mobile line"). Otherwise it records the measurement with strength zero. It never accuses anyone. At its weight, the rule is worth 0.12 nats.
 
-## `heavy_rate_vs_probe` (heavy)
-
-**Measures** the ratio of the heavy puzzle's hash rate to the probe's.
-
-**Concludes:** a ratio between 0.3 and 20: human 0.8 ("heavy solve matches the probe rate"). Anything else is no opinion; this module gives human evidence only. A bot that solves both stages on the same fast machine passes with a consistent ratio, so accusations come from the next module. Silence is `mild`.
-
 ## `heavy_rate_vs_device` (heavy)
 
 **Measures** the heavy puzzle's hash rate and compares it with the claimed device class.
@@ -119,4 +112,4 @@ A note on stages: the passive stage sees only the request. The probe stage adds 
 
 ## Writing your own
 
-The modules are Rust types implementing the `Module` trait in `detomate-core`. The service runs exactly the eleven built-in modules above; running a custom one means changing the service's source. A loadable plugin interface is not built.
+The modules are Rust types implementing the `Module` trait in `detomate-core`. The service runs exactly the ten built-in modules above; running a custom one means changing the service's source. A loadable plugin interface is not built.

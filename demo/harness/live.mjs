@@ -1,38 +1,140 @@
 #!/usr/bin/env node
 // Who has visited a live record-mode site? Reads record-*.jsonl[.gz] files (e.g. pulled from the
-// site's /data/record volume) and sorts every line into a bucket.
-//   node live.mjs <dir-or-file>... [--since <iso>] [--infra-asn 13335,132892] [--drop-ua <regex>] [--list] | --selftest
+// site's /data/record volume) and sorts every visit into a bucket.
+//   node live.mjs <dir-or-file>... [--since <iso>] [--infra-asn 13335,132892] [--drop-ua <regex>] [--list] | --selftest | --help
+//
+// Labels are SELF-DECLARED evidence. A bot can request one, so `human` means "claimed human", never verified
+// ground truth. Since v0.2.0 the service signs labels: a line carries `label_ok: true` only when the signature
+// verified. Lines written before that (no `label_ok` field) cannot be checked; they are bucketed by their label
+// as before and the number of them is printed as "unverifiable".
 //
 // Buckets, first match wins:
-//   infra        no user agent AND an ASN in --infra-asn (default Cloudflare: 13335, 132892).
-//                Cloudflare's own Early Hints / edge fetches look like "hosting, no UA" visits but are
-//                not visitors. Excluded from every other count. A UA-less client from any other
-//                network is NOT infra: that is exactly the kind of visitor this site collects.
-//   human        carries a human-* label (a /calibrate/ button, or a real tap/click/key seen during calibration).
-//   calibrate    carries a calibrate-* label: followed the /calibrate/start/ link, presumed human but NOT verified (no
-//                gesture seen). Kept apart so it is never counted as a confirmed person.
-//   bot-ish      no UA, a UA naming a tool (curl, python, go-http, wget, scrapy, headless, ...),
-//                a bare "(compatible)" UA, or any other UA from a hosting/VPN network (labelled lines
-//                are never bot-ish: human and calibrate come first).
-//   browser      everything else: a browser-looking UA from a residential/mobile/unknown network.
-// --drop-ua removes lines whose UA matches (use it for your own test traffic) before bucketing.
+//   (dropped)       label starts with test- (harness traffic), or an expired-challenge line (no visitor evidence).
+//   infra           no user agent AND an ASN in --infra-asn (default Cloudflare: 13335, 132892).
+//                   Cloudflare's own Early Hints / edge fetches look like "hosting, no UA" visits but are
+//                   not visitors. Excluded from every other count. A UA-less client from any other
+//                   network is NOT infra: that is exactly the kind of visitor this site collects.
+//   human           a human-* label that is `label_ok: true`, or an old line without `label_ok`.
+//                   `label_ok: false` or `label_bad` lines are never labelled.
+//   calibrate       a calibrate-* label under the same rule: followed the /calibrate/start/ link, presumed human
+//                   but NOT verified (no gesture seen). Kept apart so it is never counted as a confirmed person.
+//   bot-ish         no UA, a UA naming a tool or a link-preview/audit fetcher (curl, python, go-http, wget,
+//                   scrapy, headless, WhatsApp, Slackbot, Discordbot, facebookexternalhit, Twitterbot,
+//                   TelegramBot, Chrome-Lighthouse, Google-InspectionTool, PageSpeed, ...), a bare
+//                   "(compatible)" UA, or any other UA from a hosting/VPN network.
+//   unknown-network a browser-looking UA from an ASN class `unknown`, or with no ASN: no evidence either way.
+//   browser         everything else: a browser-looking UA from a residential/mobile/business network.
+//
+// Counts are VISITS. Lines that carry a `run` id are grouped by it (the passive, probe and heavy lines of one
+// load share it); the visit takes the strongest bucket of its lines (human, calibrate, bot-ish,
+// unknown-network, browser, infra). Old lines without `run`: each passive line opens a visit and later probe/heavy lines with the same UA and ASN join the latest one
+// (a best guess; two simultaneous visitors behind one UA and ASN merge).
+// Old guard lines were written twice per request (the challenge render re-evaluated the load); lines without
+// `src` with the same stage, UA and ASN within 2 ms of an earlier kept line are dropped as duplicates.
+//
+// Human buckets also print n (visits with a recorded decision `dec`), the refused count, and the one-sided 95%
+// Clopper-Pearson upper bound on the refusal rate, computed exactly. 0 refusals of n=25 only shows the rate is
+// below 11.3%; of n=300, below 1%. Lines that predate `dec` are reported as "no decision recorded".
+//
+// --drop-ua removes lines whose UA matches (use it for your own test traffic) before bucketing. Chrome's
+// reduced UA string is shared by millions of people: a regex that matches your browser also matches strangers.
 // Lines carry no IP address; networks come from the ASN fields only.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 
-const TOOL = /curl|wget|python|go-http|java\/|libwww|scrapy|httpx|aiohttp|okhttp|node-fetch|axios|headless|phantom|puppeteer|playwright|selenium|bot\b|spider|crawl/i;
+const TOOL = /curl|wget|python|go-http|java\/|libwww|scrapy|httpx|aiohttp|okhttp|node-fetch|axios|headless|phantom|puppeteer|playwright|selenium|bot\b|spider|crawl|WhatsApp\/|Slackbot|Discordbot|facebookexternalhit|Twitterbot|TelegramBot|Chrome-Lighthouse|Google-InspectionTool|PageSpeed/i;
 
+export const ORDER = ['human', 'calibrate', 'bot-ish', 'unknown-network', 'browser', 'infra'];
+const DEDUPE_MS = 2;
+
+const isStr = (v) => typeof v === 'string' && v !== '';
+/** Label that counts: signed (`label_ok`) or, for lines that predate signing, any label. Never test-*. */
+function effectiveLabel(line) {
+  if (!isStr(line.label) || line.label.startsWith('test-')) return null;
+  if (line.label_ok === false || line.label_bad === true) return null;
+  return line.label;
+}
+/** True when a label is present on a line that cannot prove it (written before label signing). */
+export const unverifiable = (line) => effectiveLabel(line) !== null && line.label_ok === undefined;
+
+/** Bucket of one line, or null when the line is dropped (test traffic, expired challenge). */
 export function bucket(line, { infraAsn = new Set([13335, 132892]) } = {}) {
+  if (line.stage === 'expired') return null;
+  if (isStr(line.label) && line.label.startsWith('test-')) return null;
   const sig = line.sig ?? {};
   const ua = typeof sig.ua === 'string' ? sig.ua : '';
   if (ua === '' && infraAsn.has(sig.asn)) return 'infra';
-  if (typeof line.label === 'string' && line.label.startsWith('human-')) return 'human';
-  if (typeof line.label === 'string' && line.label.startsWith('calibrate-')) return 'calibrate';
+  const label = effectiveLabel(line);
+  if (label?.startsWith('human-')) return 'human';
+  if (label?.startsWith('calibrate-')) return 'calibrate';
   if (ua === '' || TOOL.test(ua) || /^Mozilla\/5\.0 \(compatible\)$/.test(ua)) return 'bot-ish';
   if (sig.asn_class === 'hosting' || sig.asn_class === 'vpn') return 'bot-ish';
+  if (sig.asn_class === 'unknown' || sig.asn == null) return 'unknown-network';
   return 'browser';
+}
+
+/** Drop guard double-evaluations on old data (no `src`): same stage, UA and ASN within DEDUPE_MS of a kept line. */
+export function dedupe(lines) {
+  const kept = [];
+  const last = new Map();
+  let removed = 0;
+  for (const l of [...lines].sort((a, b) => a.ts - b.ts)) {
+    if (l.src === undefined) {
+      const k = `${l.stage}\u0000${l.sig?.ua ?? ''}\u0000${l.sig?.asn ?? ''}`;
+      const prev = last.get(k);
+      if (prev !== undefined && l.ts - prev <= DEDUPE_MS) { removed++; continue; }
+      last.set(k, l.ts);
+    }
+    kept.push(l);
+  }
+  return { lines: kept, removed };
+}
+
+/** Group lines into visits: by `run` when present, else passive line + the probe/heavy lines that follow it with the same UA and ASN. */
+export function visits(lines, opts) {
+  const byRun = new Map();
+  const byKey = new Map();
+  const out = [];
+  for (const l of lines) {
+    const b = bucket(l, opts);
+    if (b === null) continue;
+    if (isStr(l.run)) {
+      let v = byRun.get(l.run);
+      if (!v) { v = { bucket: b, lines: [] }; byRun.set(l.run, v); out.push(v); }
+      if (ORDER.indexOf(b) < ORDER.indexOf(v.bucket)) v.bucket = b;
+      v.lines.push(l);
+    } else {
+      // Old data, no run id: a passive line opens a visit; later probe/heavy lines with the same UA and ASN join the latest one.
+      const k = `${l.sig?.ua ?? ''}\u0000${l.sig?.asn ?? ''}`;
+      let v = l.stage === 'passive' ? undefined : byKey.get(k);
+      if (!v) { v = { bucket: b, lines: [] }; out.push(v); byKey.set(k, v); }
+      if (ORDER.indexOf(b) < ORDER.indexOf(v.bucket)) v.bucket = b;
+      v.lines.push(l);
+    }
+  }
+  return out;
+}
+
+/** Exact one-sided Clopper-Pearson upper bound at confidence 1-alpha: the p with P(X <= k | n, p) = alpha. */
+export function cpUpper(k, n, alpha = 0.05) {
+  if (n <= 0) return NaN;
+  if (k >= n) return 1;
+  if (k === 0) return 1 - alpha ** (1 / n);
+  const lf = [0];
+  for (let i = 1; i <= n; i++) lf[i] = lf[i - 1] + Math.log(i);
+  const cdf = (p) => {
+    let s = 0;
+    for (let i = 0; i <= k; i++) s += Math.exp(lf[n] - lf[i] - lf[n - i] + i * Math.log(p) + (n - i) * Math.log1p(-p));
+    return s;
+  };
+  let lo = k / n, hi = 1; // cdf falls as p rises; find cdf(p) = alpha
+  for (let i = 0; i < 200; i++) {
+    const mid = (lo + hi) / 2;
+    if (cdf(mid) > alpha) lo = mid; else hi = mid;
+  }
+  return (lo + hi) / 2;
 }
 
 export function read(paths) {
@@ -61,24 +163,45 @@ function family(ua) {
   return ua.slice(0, 40);
 }
 
-function summarise(lines, opts) {
+function summarise(vs) {
   const by = new Map();
-  for (const l of lines) {
-    const b = bucket(l, opts);
-    const e = by.get(b) ?? { lines: 0, stages: { passive: 0, probe: 0, heavy: 0 }, nets: new Map(), uas: new Map(), rows: [] };
-    by.set(b, e);
-    e.lines++;
-    e.stages[l.stage] = (e.stages[l.stage] ?? 0) + 1;
-    const net = `${l.sig?.asn ?? '-'} ${l.sig?.asn_class ?? '-'} ${l.sig?.cc ?? '-'}`;
+  for (const v of vs) {
+    const e = by.get(v.bucket) ?? { visits: 0, lines: 0, stages: { passive: 0, probe: 0, heavy: 0 }, nets: new Map(), uas: new Map(), rows: [], vs: [] };
+    by.set(v.bucket, e);
+    e.visits++;
+    e.vs.push(v);
+    for (const l of v.lines) {
+      e.lines++;
+      e.stages[l.stage] = (e.stages[l.stage] ?? 0) + 1;
+      e.rows.push(l);
+    }
+    const first = v.lines[0];
+    const net = `${first.sig?.asn ?? '-'} ${first.sig?.asn_class ?? '-'} ${first.sig?.cc ?? '-'}`;
     e.nets.set(net, (e.nets.get(net) ?? 0) + 1);
-    const fam = family(l.sig?.ua);
+    const fam = family(first.sig?.ua);
     e.uas.set(fam, (e.uas.get(fam) ?? 0) + 1);
-    e.rows.push(l);
   }
   return by;
 }
 
+/** Refusal figures for a bucket's visits: n with a recorded decision, refused, bound. */
+export function refusal(vs) {
+  const known = vs.filter((v) => v.lines.some((l) => l.dec !== undefined));
+  const refused = known.filter((v) => v.lines.some((l) => l.dec === 'refuse')).length;
+  return { n: known.length, refused, upper: known.length ? cpUpper(refused, known.length) : NaN, unknown: vs.length - known.length };
+}
+
 const top = (m, n = 6) => [...m].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => `${k} x${v}`).join(', ');
+const pct = (x) => `${(100 * x).toFixed(2)}%`;
+
+const USAGE = `usage: node live.mjs <dir-or-file>... [--since <iso>] [--infra-asn a,b] [--drop-ua <regex>] [--list] | --selftest | --help
+  <dir-or-file>   directory of record-*.jsonl[.gz] files, or files
+  --since <iso>   ignore lines before this time
+  --infra-asn     ASNs whose UA-less lines are infrastructure (default 13335,132892)
+  --drop-ua <re>  drop lines whose UA matches, to remove your own test traffic. WARNING: Chrome's reduced UA
+                  string is shared by millions of people; a pattern matching your browser matches strangers too.
+  --list          print every line per bucket
+Counts are visits (grouped by run id). human = claimed human: labels are self-declared.`;
 
 function main(argv) {
   const paths = [];
@@ -88,6 +211,7 @@ function main(argv) {
   let list = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (a === '--help' || a === '-h') { console.log(USAGE); return; }
     if (a === '--since') since = Date.parse(argv[++i]);
     else if (a === '--infra-asn') opts.infraAsn = new Set(argv[++i].split(',').filter(Boolean).map(Number));
     else if (a === '--drop-ua') dropUa = new RegExp(argv[++i], 'i');
@@ -95,19 +219,33 @@ function main(argv) {
     else if (a.startsWith('--')) throw new Error(`unknown option ${a}`);
     else paths.push(a);
   }
-  if (paths.length === 0) throw new Error('usage: node live.mjs <dir-or-file>... [--since <iso>] [--infra-asn a,b] [--drop-ua <regex>] [--list]');
+  if (paths.length === 0) throw new Error(USAGE);
   let lines = read(paths).filter((l) => !(l.ts < since));
   const total = lines.length;
   if (dropUa) lines = lines.filter((l) => !dropUa.test(l.sig?.ua ?? ''));
   const dropped = total - lines.length;
-  const by = summarise(lines, opts);
-  console.log(`${total} lines${dropped ? `, ${dropped} dropped by --drop-ua` : ''}; ${by.get('infra')?.lines ?? 0} excluded as infrastructure`);
-  for (const name of ['human', 'calibrate', 'bot-ish', 'browser', 'infra']) {
+  const dd = dedupe(lines);
+  const expired = dd.lines.filter((l) => l.stage === 'expired').length;
+  const testLines = dd.lines.filter((l) => isStr(l.label) && l.label.startsWith('test-')).length;
+  const vs = visits(dd.lines, opts);
+  const by = summarise(vs);
+  console.log(`${total} lines${dropped ? `, ${dropped} dropped by --drop-ua` : ''}${dd.removed ? `, ${dd.removed} duplicate guard evaluations removed` : ''}${testLines ? `, ${testLines} test-* lines dropped` : ''}${expired ? `, ${expired} expired-challenge lines not counted` : ''}`);
+  console.log(`${vs.length} visits; ${by.get('infra')?.visits ?? 0} excluded as infrastructure`);
+  const unver = dd.lines.filter(unverifiable).length;
+  const noRun = dd.lines.filter((l) => !isStr(l.run) && l.stage !== 'expired').length;
+  if (unver) console.log(`${unver} labelled lines predate label signing and are unverifiable (self-declared); treat human/calibrate as claims.`);
+  if (noRun) console.log(`${noRun} lines have no run id (old data): visits for those are inferred from passive lines and the same UA and ASN.`);
+  for (const name of ORDER) {
     const e = by.get(name);
     if (!e) continue;
-    console.log(`\n${name}${name === 'infra' ? ' (excluded)' : ''}: ${e.lines} lines  [passive ${e.stages.passive}, probe ${e.stages.probe}, heavy ${e.stages.heavy}]`);
+    console.log(`\n${name}${name === 'infra' ? ' (excluded)' : ''}: ${e.visits} visits, ${e.lines} lines  [passive ${e.stages.passive}, probe ${e.stages.probe}, heavy ${e.stages.heavy}]`);
     console.log(`  networks: ${top(e.nets)}`);
     console.log(`  clients:  ${top(e.uas)}`);
+    if (name === 'human' || name === 'calibrate') {
+      const r = refusal(e.vs);
+      if (r.n === 0) console.log(`  refusal:  no decision recorded on any of ${e.visits} visits (old data); cannot bound the false-refusal rate`);
+      else console.log(`  refusal:  n=${r.n}, refused ${r.refused} (${pct(r.refused / r.n)}), one-sided 95% Clopper-Pearson upper bound ${pct(r.upper)}${r.unknown ? `; ${r.unknown} visits without a recorded decision not counted` : ''}`);
+    }
     if (list) {
       for (const l of e.rows) {
         console.log(`    ${new Date(l.ts).toISOString().slice(5, 19)}  ${l.stage.padEnd(7)} ${family(l.sig?.ua).padEnd(26)} ${l.sig?.asn ?? '-'} ${l.sig?.asn_class ?? '-'} ${l.sig?.cc ?? '-'}`);
@@ -117,24 +255,90 @@ function main(argv) {
 }
 
 function selftest() {
-  const L = (sig, label) => ({ ts: 1, stage: 'passive', label, sig });
+  const L = (sig, label, extra = {}) => ({ ts: 1, stage: 'passive', label, sig, ...extra });
+  const CH = 'Mozilla/5.0 (X11; Linux x86_64) Chrome/159.0';
+  const PH = 'Mozilla/5.0 (Linux; Android 10) Chrome/159.0 Mobile';
   assert.equal(bucket(L({ ua: null, asn: 13335 })), 'infra');
   assert.equal(bucket(L({ asn: 132892 })), 'infra');
   assert.equal(bucket(L({ ua: null, asn: 64500, asn_class: 'hosting' })), 'bot-ish', 'UA-less from another network is a visitor');
   assert.equal(bucket(L({ ua: null, asn: null })), 'bot-ish');
-  assert.equal(bucket(L({ ua: 'Mozilla/5.0 (Linux; Android 10) Chrome/159.0 Mobile', asn: 64501, asn_class: 'residential' }, 'human-phone')), 'human');
+  assert.equal(bucket(L({ ua: PH, asn: 64501, asn_class: 'residential' }, 'human-phone')), 'human', 'old line without label_ok');
   assert.equal(bucket(L({ ua: 'curl/8.0', asn: 64500, asn_class: 'residential' })), 'bot-ish');
   assert.equal(bucket(L({ ua: 'Mozilla/5.0 (compatible)', asn: 14618, asn_class: 'hosting' })), 'bot-ish');
-  assert.equal(bucket(L({ ua: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/159.0', asn: 14618, asn_class: 'hosting' })), 'bot-ish', 'browser UA from a datacenter');
-  assert.equal(bucket(L({ ua: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/159.0', asn: 64500, asn_class: 'residential' })), 'browser');
+  assert.equal(bucket(L({ ua: CH, asn: 14618, asn_class: 'hosting' })), 'bot-ish', 'browser UA from a datacenter');
+  assert.equal(bucket(L({ ua: CH, asn: 64500, asn_class: 'residential' })), 'browser');
   assert.equal(bucket(L({ ua: 'Mozilla/5.0 (X11) Chrome/159.0', asn: 13335 }, 'human-desktop')), 'human', 'a labelled human is never infra when it has a UA');
   assert.equal(bucket(L({ ua: null, asn: 13335 }, 'human-phone')), 'infra', 'no UA from Cloudflare is infra even with a label');
-  assert.equal(bucket(L({ ua: 'Mozilla/5.0 (Linux; Android 10) Chrome/159.0 Mobile', asn: 64501, asn_class: 'residential' }, 'calibrate-phone')), 'calibrate');
-  assert.equal(bucket(L({ ua: 'Mozilla/5.0 (X11) Chrome/159.0', asn: 15169, asn_class: 'hosting' }, 'calibrate-desktop')), 'calibrate', 'a calibrate label is not overridden by a datacenter network: it is its own bucket, to be inspected');
+  assert.equal(bucket(L({ ua: PH, asn: 64501, asn_class: 'residential' }, 'calibrate-phone')), 'calibrate');
+  assert.equal(bucket(L({ ua: CH, asn: 15169, asn_class: 'hosting' }, 'calibrate-desktop')), 'calibrate', 'a calibrate label is not overridden by a datacenter network');
   assert.equal(bucket(L({ ua: null, asn: 13335 }, 'calibrate-phone')), 'infra', 'Cloudflare infrastructure is still excluded');
   assert.equal(bucket(L({ ua: null, asn: 99 })), 'bot-ish');
   assert.equal(bucket(L({ ua: null, asn: 99 }), { infraAsn: new Set([99]) }), 'infra', '--infra-asn overrides the default list');
   assert.equal(bucket(L({ ua: null, asn: 13335 }), { infraAsn: new Set([99]) }), 'bot-ish', 'and replaces it');
+
+  // label_ok: signed labels count, unsigned ones never do, test-* is dropped.
+  const res = { ua: CH, asn: 64500, asn_class: 'residential' };
+  assert.equal(bucket(L(res, 'human-desktop', { label_ok: true })), 'human');
+  assert.equal(bucket(L(res, 'calibrate-desktop', { label_ok: true })), 'calibrate');
+  assert.equal(bucket(L(res, 'human-desktop', { label_ok: false })), 'browser', 'unsigned human label is not human');
+  assert.equal(bucket(L(res, undefined, { label_ok: false, label_bad: true })), 'browser');
+  assert.equal(bucket(L(res, 'human-desktop', { label_bad: true })), 'browser');
+  assert.equal(bucket(L(res, 'test-upload-cf')), null, 'test-* dropped');
+  assert.equal(bucket(L(res, 'test-x', { label_ok: false })), null);
+  assert.equal(bucket({ ts: 1, stage: 'expired', run: 'r', sig: res }), null, 'expired lines are not visitors');
+  assert.equal(unverifiable(L(res, 'human-desktop')), true, 'old labelled line');
+  assert.equal(unverifiable(L(res, 'human-desktop', { label_ok: true })), false);
+  assert.equal(unverifiable(L(res)), false);
+
+  // tool / link-preview patterns
+  for (const ua of ['WhatsApp/2.24 A', 'Slackbot-LinkExpanding 1.0', 'Mozilla/5.0 (compatible; Discordbot/2.0)', 'facebookexternalhit/1.1',
+    'Twitterbot/1.0', 'TelegramBot (like TwitterBot)', 'Mozilla/5.0 Chrome-Lighthouse', 'Mozilla/5.0 (compatible; Google-InspectionTool/1.0)',
+    'Mozilla/5.0 Chrome/120 PageSpeed Insights']) {
+    assert.equal(bucket(L({ ua, asn: 64500, asn_class: 'residential' })), 'bot-ish', ua);
+  }
+
+  // unknown-network
+  assert.equal(bucket(L({ ua: CH, asn: 64500, asn_class: 'unknown' })), 'unknown-network');
+  assert.equal(bucket(L({ ua: CH, asn: null, asn_class: 'residential' })), 'unknown-network', 'null ASN');
+  assert.equal(bucket(L({ ua: CH })), 'unknown-network', 'no network fields at all');
+  assert.equal(bucket(L({ ua: CH, asn: 64500, asn_class: 'unknown' }, 'human-desktop', { label_ok: true })), 'human', 'a label wins over unknown network');
+  assert.equal(bucket(L({ ua: 'curl/8', asn: 64500, asn_class: 'unknown' })), 'bot-ish', 'tool UA wins over unknown network');
+
+  // dedupe: old guard lines written twice, 0 and 1 ms apart; src-carrying lines are never deduped
+  const g = (ts, extra = {}) => ({ ts, stage: 'passive', sig: { ua: 'curl/8', asn: 1 }, ...extra });
+  assert.equal(dedupe([g(100), g(101), g(1000), g(1000)]).lines.length, 2);
+  assert.equal(dedupe([g(100), g(101), g(1000), g(1000)]).removed, 2);
+  assert.equal(dedupe([g(100, { src: 'guard' }), g(100, { src: 'guard' })]).removed, 0, 'new lines carry src and are exact');
+  assert.equal(dedupe([g(100), { ...g(100), stage: 'probe' }]).removed, 0, 'different stage');
+  assert.equal(dedupe([g(100), { ...g(100), sig: { ua: 'other', asn: 1 } }]).removed, 0, 'different UA');
+  assert.equal(dedupe([g(100), g(103)]).removed, 0, 'further apart than 2 ms is a new request');
+
+  // visits: by run when present, passive lines otherwise; strongest bucket wins; test/expired excluded
+  const v = visits([
+    { ts: 1, stage: 'passive', run: 'a', sig: res },
+    { ts: 2, stage: 'probe', run: 'a', label: 'human-desktop', label_ok: true, sig: res },
+    { ts: 3, stage: 'passive', run: 'b', sig: res },
+    { ts: 4, stage: 'expired', run: 'b', sig: res },
+    { ts: 5, stage: 'passive', sig: res },
+    { ts: 6, stage: 'probe', sig: res },
+    { ts: 7, stage: 'passive', run: 'c', label: 'test-x', sig: res },
+  ]);
+  assert.deepEqual(v.map((x) => x.bucket), ['human', 'browser', 'browser']);
+  assert.equal(v[0].lines.length, 2, 'two lines, one visit');
+  assert.equal(v[2].lines.length, 2, 'runless probe joins the passive line before it');
+
+  // Clopper-Pearson one-sided 95% upper bound, exact
+  const near = (a, b, tol) => assert.ok(Math.abs(a - b) <= tol, `${a} vs ${b}`);
+  near(cpUpper(0, 25), 0.1129, 0.002);
+  near(cpUpper(0, 59), 0.0495, 0.001);
+  near(cpUpper(0, 300), 0.00994, 0.0001);
+  near(cpUpper(0, 4), 0.527, 0.001);
+  near(cpUpper(2, 20), 0.2826, 0.001); // known exact value (R: qbeta(.95, 3, 18))
+  assert.equal(cpUpper(5, 5), 1);
+  const r = refusal([
+    { lines: [{ dec: 'allow' }] }, { lines: [{ dec: 'challenge' }, { dec: 'refuse' }] }, { lines: [{}] },
+  ]);
+  assert.deepEqual([r.n, r.refused, r.unknown], [2, 1, 1], 'old lines without dec are not counted as allowed');
   console.log('selftest ok');
 }
 

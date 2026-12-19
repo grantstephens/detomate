@@ -38,6 +38,7 @@ impl Scorer for CoreScorer {
             mode: m.mode,
             w: m.w,
             cap: m.cap,
+            human_credit: m.human_credit,
             out: &m.out,
         });
         Ok(scorer::score(stage, params, inputs))
@@ -49,7 +50,7 @@ fn all_conformance_score_fixtures_pass() {
     let dir = fixture_root().join("score");
     let fails = run_score_cases(&dir, &CoreScorer);
     assert!(fails.is_empty(), "{fails:#?}");
-    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 13);
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 15);
 }
 
 fn one(
@@ -84,9 +85,83 @@ fn cap_clamps_and_owner_cap_is_clamped_to_max_cap() {
 fn human_evidence_is_capped_too() {
     let d = decl("a", Stage::Passive, 2.0, 0.6);
     let out = detomate_proto::ModuleOutput::evidence(vec![ev(Direction::Human, Feed::Bot, 1.0)]);
-    let o = one(cfg_with(&[("a", Mode::On)]), d, out);
+    let mut cfg = cfg_with(&[("a", Mode::On)]);
+    cfg.human_credit_modules = vec!["a".into()];
+    let o = one(cfg, d, out);
     assert_eq!(o.scores.reasons[0].eff, -0.6);
     assert!(o.scores.bot < 0.5);
+}
+
+#[test]
+fn human_evidence_counts_only_from_human_credit_modules() {
+    // `a` is credited, `b` is not; both say "human" on both feeds, `b` also accuses.
+    let both = |dir| {
+        detomate_proto::ModuleOutput::evidence(vec![
+            ev(dir, Feed::Bot, 1.0),
+            ev(dir, Feed::Proxy, 1.0),
+        ])
+    };
+    let mut da = decl("a", Stage::Passive, 1.0, 0.6);
+    da.feeds = vec![Feed::Bot, Feed::Proxy];
+    let mut db = decl("b", Stage::Passive, 1.0, 0.6);
+    db.feeds = vec![Feed::Bot, Feed::Proxy];
+    let (a, _) = fake(da, both(Direction::Human));
+    let (b, _) = fake(db, both(Direction::Human));
+    let (c, _) = fake(decl("c", Stage::Passive, 1.0, 0.6), bot_out(0.5));
+    let mut cfg = cfg_with(&[("a", Mode::On), ("b", Mode::On), ("c", Mode::On)]);
+    cfg.human_credit_modules = vec!["a".into()];
+    let s = eval(&engine(cfg, vec![a, b, c]), Stage::Probe, &script_sig()).scores;
+    let eff: Vec<_> = s
+        .reasons
+        .iter()
+        .map(|r| (r.m.as_str(), r.feed, r.eff))
+        .collect();
+    assert_eq!(
+        eff,
+        vec![
+            ("a", Feed::Bot, -0.6),
+            ("a", Feed::Proxy, -0.6),
+            ("b", Feed::Bot, 0.0),
+            ("b", Feed::Proxy, 0.0),
+            ("c", Feed::Bot, 0.5),
+        ]
+    );
+    // The uncredited items are still listed, with a note saying why they weigh nothing.
+    assert!(s.reasons[0].why == "because");
+    assert!(
+        s.reasons[2].why.ends_with(scorer::NO_CREDIT_NOTE),
+        "{}",
+        s.reasons[2].why
+    );
+    assert!((f64::from(s.bot) - scorer::sigma(-0.1)).abs() < 1e-6);
+}
+
+#[test]
+fn bot_direction_evidence_never_needs_credit() {
+    let d = decl("x", Stage::Passive, 1.0, 0.6);
+    let o = one(cfg_with(&[("x", Mode::On)]), d, bot_out(1.0));
+    assert_eq!(o.scores.reasons[0].eff, 0.6);
+    assert_eq!(o.scores.reasons[0].why, "because");
+}
+
+#[test]
+fn only_hardware_probes_gets_human_credit_by_default() {
+    let c = Config::default();
+    assert!(c.human_credit("hardware_probes"));
+    for m in [
+        "asn_geo_rdns",
+        "tls_ua_coherence",
+        "resource_fetch_coherence",
+        "hash_rate_vs_device",
+        "clock_tz_consistency",
+        "hidden_url_timing",
+        "heavy_rate_vs_device",
+        "latency_probe",
+        "upload_vs_network",
+    ] {
+        assert!(!c.human_credit(m), "{m}");
+    }
+    assert_eq!(VERDICT_VERSION, "2");
 }
 
 #[test]
@@ -363,7 +438,8 @@ fn proxy_context_scales_with_bot_evidence() {
     let (a, _) = fake(decl("a", Stage::Passive, 1.0, 0.6), human());
     let (b, _) = fake(decl("b", Stage::Passive, 1.0, 0.6), human());
     let (c, _) = fake(p, proxy);
-    let cfg = cfg_with(&[("a", Mode::On), ("b", Mode::On), ("p", Mode::On)]);
+    let mut cfg = cfg_with(&[("a", Mode::On), ("b", Mode::On), ("p", Mode::On)]);
+    cfg.human_credit_modules = vec!["a".into(), "b".into()];
     let o = eval(&engine(cfg, vec![a, b, c]), Stage::Probe, &script_sig()).scores;
     // L_bot = -1.2, L_proxy = 0.6: gate = sigma(-1.7) = 0.1544, L_auto = -1.2 + 0.5*0.6*0.1544.
     let expect = scorer::sigma(-1.2 + 0.3 * scorer::sigma(-1.7));

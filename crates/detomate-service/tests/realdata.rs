@@ -53,11 +53,12 @@ fn addresses_we_have_seen_read_correctly() {
             .unwrap_or_else(|| panic!("{ip}: no record"))
     };
 
-    // A the mobile operator mobile range: announced by an Austrian-registered ASN, used in the UK.
-    let the mobile operator = look("198.18.48.1");
+    // A broadband range announced by a Lithuanian-registered ASN, used in the UK: the country is the
+    // address's, not the ASN's.
+    let lumina = look("82.39.66.1");
     assert_eq!(
-        (the mobile operator.asn, the mobile operator.class, the mobile operator.cc.as_deref()),
-        (64501, AsnClass::Residential, Some("GB"))
+        (lumina.asn, lumina.class, lumina.cc.as_deref()),
+        (215294, AsnClass::Residential, Some("GB"))
     );
     // A UK home ISP (a UK ISP): "Ltd" in the name no longer makes it a business.
     let zen = db.lookup(first_address_of(&tsv, 64500)).unwrap();
@@ -69,11 +70,15 @@ fn addresses_we_have_seen_read_correctly() {
     for (ip, asn) in [
         ("52.95.110.1", 16509),
         ("34.102.136.180", 396982),
-        ("1.0.0.1", 13335),
+        ("104.16.0.1", 13335),
     ] {
         let r = look(ip);
         assert_eq!((r.asn, r.class), (asn, AsnClass::Hosting), "{ip}");
     }
+    // PeeringDB calls Cloudflare a Content network, which fronts real people on relays: outside the
+    // published ranges that is no evidence either way.
+    let resolver = look("1.0.0.1");
+    assert_eq!((resolver.asn, resolver.class), (13335, AsnClass::Unknown));
     // A VPN provider's range is its own class: proxy evidence, not bot evidence.
     let vpn_ip = std::fs::read_to_string(d.join("vpn/x4bnet-vpn.txt"))
         .ok()

@@ -38,6 +38,10 @@ curl -fsSL https://ip-ranges.amazonaws.com/ip-ranges.json \
 curl -fsSL https://www.gstatic.com/ipranges/cloud.json \
   | jq -r '.prefixes[] | (.ipv4Prefix // .ipv6Prefix)' | sort -u > hosting/gcp.txt
 { curl -fsSL https://www.cloudflare.com/ips-v4; echo; curl -fsSL https://www.cloudflare.com/ips-v6; } > hosting/cloudflare.txt
+# Apple publishes its iCloud Private Relay egress ranges for exactly this use. They go in the VPN
+# feed (proxy evidence, never bot evidence). A failed download leaves that feed without Apple ranges.
+curl -fsSL https://mask-api.icloud.com/egress-ip-ranges.csv -o vpn/apple-egress.csv \
+  || { echo "warning: Apple egress list not fetched" >&2; rm -f vpn/apple-egress.csv; }
 
 if [ "${1:-}" = "--with-x4bnet" ]; then
   echo "X4BNet lists (no licence: private testing only)"

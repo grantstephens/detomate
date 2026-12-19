@@ -1,6 +1,6 @@
 //! The staged funnel: what to do with a client given its running scores.
 
-use detomate_proto::{Scores, Stage};
+use detomate_proto::{Feed, Scores, Stage};
 
 use crate::{
     config::Config,
@@ -29,22 +29,58 @@ pub enum Decision {
     Block,
 }
 
+/// The `why` of a bot-direction item that names a known tool in the user agent (a self-declared
+/// HTTP library, a headless browser). Such an item is its own corroboration at the passive
+/// stage: nobody has to be asked twice about `curl`.
+pub const TOOL_UA_REASONS: &[&str] = &["self-declared HTTP library", "headless browser user agent"];
+
 /// Thresholds and reach rules, copied from the [`Config`].
 #[derive(Clone, Copy, Debug)]
 pub struct Funnel {
     low: f32,
-    /// The pass line from the probe stage on (`low` plus the probe margin).
-    probe_low: f32,
+    /// From the probe stage on, pass when the positive bot evidence sums to at most this (nats).
+    probe_pass_bot_nats: f64,
+    /// Distinct modules with positive bot evidence needed to refuse at the passive stage.
+    passive_refuse_min_modules: usize,
     high: f32,
     block: Option<f32>,
     min_stage_to_skip: Stage,
+}
+
+/// Sum of the positive effective contributions on the bot feed (`L_bot_pos`, nats).
+fn bot_evidence(scores: &Scores) -> f64 {
+    scores
+        .reasons
+        .iter()
+        .filter(|r| r.feed == Feed::Bot && r.eff > 0.0)
+        .map(|r| f64::from(r.eff))
+        .sum()
+}
+
+/// How many independent sources put positive evidence on the bot feed: distinct modules, plus
+/// one when a known-tool user agent is among the reasons.
+fn corroboration(scores: &Scores) -> usize {
+    let mut modules: Vec<&str> = Vec::new();
+    let mut tool = false;
+    for r in scores
+        .reasons
+        .iter()
+        .filter(|r| r.feed == Feed::Bot && r.eff > 0.0)
+    {
+        if !modules.contains(&r.m.as_str()) {
+            modules.push(&r.m);
+        }
+        tool |= TOOL_UA_REASONS.contains(&r.why.as_str());
+    }
+    modules.len() + usize::from(tool)
 }
 
 impl Funnel {
     pub fn new(config: &Config) -> Self {
         Self {
             low: config.low(),
-            probe_low: config.probe_low(),
+            probe_pass_bot_nats: f64::from(config.probe_pass_bot_nats),
+            passive_refuse_min_modules: config.passive_refuse_min_modules as usize,
             high: config.high(),
             block: config.block,
             min_stage_to_skip: config.min_stage_to_skip_to_gate,
@@ -52,8 +88,10 @@ impl Funnel {
     }
 
     /// Decide for a client whose scores were computed at `stage`. A client passes below `low`
-    /// at the passive stage and below `low + probe_margin` from the probe stage on. The decision
-    /// only ever moves forward: `Probe` is never returned after the passive
+    /// at the passive stage, and from the probe stage on when the positive bot evidence against it
+    /// is at most `probe_pass_bot_nats`. At the passive stage a score at or above `high` refuses
+    /// only with `passive_refuse_min_modules` corroborating modules, else the client is probed.
+    /// The decision only ever moves forward: `Probe` is never returned after the passive
     /// stage and `Heavy` only after the probe stage.
     ///
     /// Gate choice is the cheapest reachable gate, first in config order on ties.
@@ -69,17 +107,18 @@ impl Funnel {
         gates: &GateSet,
     ) -> Decision {
         let s = scores.auto;
-        // A client that paid the probe and still looks clean cannot score under `low`, so
-        // from the probe stage on the pass line is `low + probe_margin`.
-        let low = if stage >= Stage::Probe {
-            self.probe_low
-        } else {
-            self.low
-        };
         if strong && self.block.is_some_and(|b| s >= b) {
             return Decision::Block;
         }
-        if s < low {
+        // Evidence that a client looks human is small by design, so a client that paid the probe
+        // and looks clean cannot score under `low`: from the probe stage on the question is
+        // whether anything accuses it.
+        let clean = if stage >= Stage::Probe {
+            bot_evidence(scores) <= self.probe_pass_bot_nats
+        } else {
+            s < self.low
+        };
+        if clean {
             let trust = if script_capable {
                 Trust::Full
             } else {
@@ -92,6 +131,9 @@ impl Funnel {
         }
         let early = |stage_next: Decision| {
             if s < self.high {
+                return stage_next;
+            }
+            if stage == Stage::Passive && corroboration(scores) < self.passive_refuse_min_modules {
                 return stage_next;
             }
             let reach = |c: GateCost| self.reachable(stage, c);

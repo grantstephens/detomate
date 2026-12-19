@@ -2,7 +2,7 @@
 // it makes the requests, solves the puzzles itself and prints one JSON line per run. Used from a
 // wired LAN host to get fixed-line datapoints for the latency and upload modules.
 //
-//   node run.mjs --target https://demo.demo.example.com [--n 3] [--label bot-lan] [--pings 1] [--upload 1]
+//   node run.mjs --target https://demo.example.com [--n 3] [--label bot-lan] [--pings 1] [--upload 1]
 //
 // Needs Node 20+ and the harness lib/ next to it (../lib/pow.mjs, ../lib/heavy.mjs).
 import { solveHeavy } from '../lib/heavy.mjs';

@@ -148,7 +148,13 @@ for (const m of sitemap.matchAll(/<loc>([^<]*)<\/loc>/g)) {
 if (fileSet.has('robots.txt')) {
   const robots = await readFile(path.join(distDir, 'robots.txt'), 'utf8');
   if (!robots.includes(`Sitemap: ${origin}/sitemap.xml`)) err('robots.txt', 'does not point at sitemap.xml');
-  if (/^\s*Disallow:\s*\S/m.test(robots)) err('robots.txt', 'must allow all crawlers');
+  const disallowed = [...robots.matchAll(/^\s*Disallow:\s*(\S*)/gm)].map((m) => m[1]).filter(Boolean);
+  const want = ['/calibrate/', '/block-test/'];
+  if (disallowed.join(' ') !== want.join(' ')) err('robots.txt', `must disallow exactly ${want.join(' and ')}, found: ${disallowed.join(' ') || 'nothing'}`);
+  for (const m of sitemap.matchAll(/<loc>([^<]*)<\/loc>/g)) {
+    const u = m[1].startsWith(origin) ? m[1].slice(origin.length) || '/' : '';
+    if (want.some((d) => u.startsWith(d))) err('sitemap.xml', `lists ${m[1]} which robots.txt disallows`);
+  }
 }
 
 if (errors.length) {

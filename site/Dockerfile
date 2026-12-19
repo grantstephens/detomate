@@ -17,7 +17,7 @@ RUN node build.mjs ${BUILD_ARGS} && node check.mjs ${CHECK_ARGS}
 
 FROM nginxinc/nginx-unprivileged:stable-alpine
 COPY nginx/site.conf /etc/nginx/conf.d/default.conf
-COPY nginx/headers.conf nginx/proxy-headers.conf nginx/upstream.conf /etc/nginx/detomate/
+COPY nginx/headers.conf nginx/proxy-headers.conf nginx/upstream.conf nginx/trusted-proxies.conf /etc/nginx/detomate/
 COPY --from=build /site/dist /usr/share/nginx/html
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

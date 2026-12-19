@@ -19,6 +19,7 @@ pub struct Config {
     pub heavy: HeavyCfg,
     pub engine: detomate_core::Config,
     pub record: RecordCfg,
+    pub guard: GuardCfg,
     /// `[[gates]]`, in order. None configured means refuse.
     pub gates: Vec<crate::gates::GateCfg>,
 }
@@ -35,6 +36,9 @@ pub struct ServiceCfg {
     /// Deployment secret; created on first start, mode 0600.
     pub secret_file: PathBuf,
     pub pass_ttl_secs: u64,
+    /// How many times one pass note is accepted by `P/check` before the visitor is challenged
+    /// again. Counted per note until it expires.
+    pub pass_max_uses: u32,
     pub cookie_secure: bool,
     /// Bearer token for `<prefix>/admin/mix`; the endpoint is off when unset.
     pub admin_token: Option<String>,
@@ -53,9 +57,10 @@ impl Default for ServiceCfg {
             assets_dir: "client/dist".into(),
             secret_file: "detomate.secret".into(),
             pass_ttl_secs: 3600,
+            pass_max_uses: 300,
             cookie_secure: true,
             admin_token: None,
-            max_loads: 100_000,
+            max_loads: 20_000,
             hidden_grace_ms: 1000,
         }
     }
@@ -154,6 +159,11 @@ pub struct HeavyCfg {
     /// Time budget of the upload test in ms, handed to the client (`up.budget_ms`); the client
     /// stops sending chunks once it is spent. 100..=10000.
     pub upload_budget_ms: u32,
+    /// A load is dropped after this many wrong heavy answers.
+    pub max_wrong_answers: u8,
+    /// Heavy answers verified at the same time (each runs on a blocking thread); a request that
+    /// finds every slot taken gets `429 busy` instead of waiting.
+    pub verify_parallelism: usize,
 }
 
 impl Default for HeavyCfg {
@@ -172,16 +182,66 @@ impl Default for HeavyCfg {
             proxy_max_extra_bits: 4,
             upload_bytes: 524_288,
             upload_budget_ms: 1500,
+            max_wrong_answers: 2,
+            verify_parallelism: 2,
         }
     }
 }
 
+/// Where a `P/check` evaluation comes from, as written in the record's `src`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckSrc {
+    /// The proxy mirrors page views to `P/check` and ignores the answer (record-only instance).
+    Mirror,
+    /// The proxy asks `P/check` as forward-auth and enforces the answer.
+    #[default]
+    Guard,
+}
+
 /// `[record]`
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RecordCfg {
     /// Development only: append every evaluated load, with its measurements, to a file here.
     pub dir: Option<PathBuf>,
+    /// Most bytes written to the record per UTC day; `0` is unlimited. Past it lines are dropped
+    /// (one warning per day) and `P/healthz` says `record_capped: true`.
+    pub max_bytes_per_day: u64,
+    /// A label header starting with one of these is recorded as written, unsigned (`label_ok:
+    /// false`): the harness and live tests label their own traffic this way.
+    pub unsigned_label_prefixes: Vec<String>,
+    /// The `src` of the lines `P/check` writes.
+    pub check_src: CheckSrc,
+}
+
+impl Default for RecordCfg {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            max_bytes_per_day: 50_000_000,
+            unsigned_label_prefixes: vec!["test-".into()],
+            check_src: CheckSrc::default(),
+        }
+    }
+}
+
+/// What `P/continue` (the no-script path of the check page) does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoScript {
+    /// Evaluate the visitor without script and let them through if the evidence is clean.
+    #[default]
+    Allow,
+    /// Never issue a pass without script: a browser with JavaScript is required.
+    Refuse,
+}
+
+/// `[guard]`
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GuardCfg {
+    pub noscript: NoScript,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -271,6 +331,23 @@ impl Config {
         }
         if self.service.max_loads == 0 {
             return bad("service.max_loads must be positive");
+        }
+        if self.service.pass_max_uses == 0 {
+            return bad("service.pass_max_uses must be positive");
+        }
+        if h.max_wrong_answers == 0 {
+            return bad("heavy.max_wrong_answers must be positive");
+        }
+        if !(1..=64).contains(&h.verify_parallelism) {
+            return bad("heavy.verify_parallelism must be 1..=64");
+        }
+        if self
+            .record
+            .unsigned_label_prefixes
+            .iter()
+            .any(|p| p.is_empty())
+        {
+            return bad("record.unsigned_label_prefixes must not hold an empty prefix");
         }
         if self
             .service
@@ -362,10 +439,52 @@ mod tests {
             "[heavy]\nupload_budget_ms = 99",
             "[heavy]\nupload_budget_ms = 10001",
             "[heavy]\nbogus = 1",
+            "[heavy]\nmax_wrong_answers = 0",
+            "[heavy]\nverify_parallelism = 0",
+            "[heavy]\nverify_parallelism = 65",
+            "[service]\npass_max_uses = 0",
+            "[record]\nunsigned_label_prefixes = [\"\"]",
+            "[record]\ncheck_src = \"nginx\"",
+            "[guard]\nnoscript = \"maybe\"",
             "[net]\nheader_allowlist = [\"bad header\"]",
         ] {
             assert!(Config::from_toml(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn hardening_defaults_and_keys() {
+        let c = Config::default();
+        assert_eq!(c.service.pass_max_uses, 300);
+        assert_eq!(c.service.max_loads, 20_000);
+        assert_eq!(c.heavy.max_wrong_answers, 2);
+        assert_eq!(c.heavy.verify_parallelism, 2);
+        assert_eq!(c.record.max_bytes_per_day, 50_000_000);
+        assert_eq!(c.record.unsigned_label_prefixes, ["test-"]);
+        assert_eq!(c.record.check_src, CheckSrc::Guard);
+        assert_eq!(c.guard.noscript, NoScript::Allow);
+        let c = Config::from_toml(
+            "[guard]\nnoscript = \"refuse\"\n[record]\ncheck_src = \"mirror\"\nmax_bytes_per_day = 0",
+        )
+        .unwrap();
+        assert_eq!(c.guard.noscript, NoScript::Refuse);
+        assert_eq!(c.record.check_src, CheckSrc::Mirror);
+        assert_eq!(c.record.max_bytes_per_day, 0);
+    }
+
+    #[test]
+    fn shipped_deploy_configs_parse() {
+        for text in [
+            include_str!("../../../deploy/detomate.prod.toml"),
+            include_str!("../../../deploy/detomate.guard.toml"),
+        ] {
+            Config::from_toml(text).unwrap();
+        }
+        let guard = Config::from_toml(include_str!("../../../deploy/detomate.guard.toml")).unwrap();
+        assert_eq!(guard.guard.noscript, NoScript::Refuse);
+        assert_eq!(guard.record.check_src, CheckSrc::Guard);
+        let prod = Config::from_toml(include_str!("../../../deploy/detomate.prod.toml")).unwrap();
+        assert_eq!(prod.record.check_src, CheckSrc::Mirror);
     }
 
     #[test]

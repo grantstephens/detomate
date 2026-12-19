@@ -28,7 +28,7 @@ Four loads, then 25 probe loads once more had been collected. Four loads is far 
 - Every human load read human on every module that had an opinion.
 - One desktop load got a "no answer" from the hidden-request check because the hidden hit and the answer travel on different connections and can arrive in either order. The service now waits up to a second for the hit.
 - The address classifier made mistakes. A UK residential ISP was read as a business. A UK address announced by an Austrian-registered network was given the wrong country, because the free ASN data gives the network's registration country, not the address's. We layered country data, PeeringDB types and published prefix lists to fix it. Small ISPs still fall through to a keyword guess.
-- Of the loads away from home networks, most reported a South African timezone matching their VPN exit, so the timezone check stayed silent for them. A "mobile" network in that country gave human credit to a VPN exit.
+- Of the loads away from home networks, most reported the same foreign timezone matching their VPN exit, so the timezone check stayed silent for them. A "mobile" network in that country gave human credit to a VPN exit.
 
 ## From a hosting address
 
@@ -62,7 +62,7 @@ An early analysis concluded that clean humans projecting at 0.415 against a `low
 
 - Probe-stage scores are measured after the client has paid the probe. "Below low" there means let in after paying, not skipping the probe. Passive-stage scores never fall below low for anyone, because only the network module speaks then.
 - Since the same low applied at every stage, and a clean human projected at 0.415 against the balanced low of 0.40, every human would have gone on to the heavy stage and the default gate would have refused them. The presets were not fine as they stood.
-- The fix was a post-probe pass line: `low + probe_margin`, default 0.07, from the probe stage on. Projected on the recorded loads: home phone loads 100% let in after the probe at every preset, home desktop 50%, away phone loads 31 to 46%. VPN and hosting-exit humans mostly do not clear it (62% of away loads at balanced) and reach heavy or a gate.
+- The fix at the time was a post-probe pass line: `low + probe_margin`, default 0.07, from the probe stage on (replaced in 0.2.0 by a rule on the total bot evidence, `probe_pass_bot_nats`). Projected on the recorded loads: home phone loads 100% let in after the probe at every preset, home desktop 50%, away phone loads 31 to 46%. VPN and hosting-exit humans mostly do not clear it (62% of away loads at balanced) and reach heavy or a gate.
 - Moving `low` or scaling human evidence cannot separate stealth bots from home humans; they score the same because a competent bot on real hardware produces the same human-direction evidence. Human-direction items therefore stay small. The calibration work that matters is new bot-side signals.
 
 That projection is circular in one place: the bands for latency and upload were read off the same loads they were replayed over.

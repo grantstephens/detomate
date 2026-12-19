@@ -7,10 +7,10 @@ secret_file = "/data/secret"   # created on first start inside the volume
 cookie_secure = true
 
 [net]
-# Every private range: the compose network, the Nginx Proxy Manager host. The client address is the
+# Every private range: the compose network, the reverse proxy in front of it. The client address is the
 # rightmost X-Forwarded-For entry not listed here. It is used for network lookups only and never
 # stored. Docker hands out 172.16/12, 192.168/16 and 10/8 subnets depending on the host's address
-# pools (this stack landed on 10.99.0.0/20), and a peer outside this list has its forwarded
+# pools (a stack can land on any of them), and a peer outside this list has its forwarded
 # address ignored, so every visitor then reads as an unknown private address. This is safe: the
 # service publishes no port, so only the site container can reach it.
 trusted_proxies = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
@@ -20,8 +20,10 @@ asn_types = "/app/net/peeringdb-net.json"
 hosting_dir = "/app/net/hosting"
 vpn_dir = "/app/net/vpn"   # empty in the image; may be bind-mounted with a licensed list
 
+# `check_src` marks the lines of /check as page-view mirrors; the guard instance says "guard".
 [record]
 dir = "/data/record"
+check_src = "mirror"
 
 # [stage2], [heavy] (including the upload test) and [engine] keep their defaults.
 
@@ -36,8 +38,6 @@ mode = "record"
 [engine.modules.clock_tz_consistency]
 mode = "record"
 [engine.modules.hidden_url_timing]
-mode = "record"
-[engine.modules.heavy_rate_vs_probe]
 mode = "record"
 [engine.modules.heavy_rate_vs_device]
 mode = "record"

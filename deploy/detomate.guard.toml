@@ -21,22 +21,34 @@ hosting_dir = "/app/net/hosting"
 vpn_dir = "/app/net/vpn"
 
 # What the guard decided, one line per evaluated visit (same fields as the main record, no address).
+# `check_src` marks the lines of /check as forward-auth ("guard"); the main service says "mirror".
 [record]
 dir = "/data/record"
+check_src = "guard"
 
-# [stage2] and [heavy] keep their defaults. The thresholds are explicit: `low` and the probe margin are
-# the "balanced" ones (a visitor scoring under 0.47 after the probe passes), but `high` is 0.52 instead
-# of 0.8. Above `high` a visitor is refused right after the probe, without being offered the heavy
-# puzzle: this page blocks, it does not charge. Between 0.47 and 0.52 the heavy stage still gives a
+# A visitor without JavaScript cannot be checked beyond the request itself, so the no-script path of
+# the check page never issues a pass here: they get a 403 page that says a browser with JavaScript
+# is needed. (The default, "allow", lets a client that fetched the page's resources through.)
+[guard]
+noscript = "refuse"
+
+# [stage2] and [heavy] keep their defaults. The thresholds are explicit: `low` is 0.4 and `high` is 0.52
+# instead of 0.8. From the probe on, a visitor whose bot evidence is small (`probe_pass_bot_nats`,
+# default 0.15) passes; above `high` it is refused right after the probe, without being offered the
+# heavy puzzle: this page blocks, it does not charge. Between the two the heavy stage still gives a
 # borderline visitor a last chance.
 #
-# `min_stage_to_skip_to_gate = "passive"` lets that happen on the very first request too: a visitor
-# whose address and headers alone put it at 0.52 or more (a datacenter, a command-line client) is
-# refused at once with a plain 403 page, no JavaScript needed. (Found when PageSpeed screenshotted
-# the check page before the refusal could show.)
+# `min_stage_to_skip_to_gate = "passive"` lets a refusal happen on the very first request too: a plain
+# 403 page, no JavaScript needed. The library default needs two modules to agree
+# (`passive_refuse_min_modules = 2`) so that one weak signal alone is challenged, not refused. This TEST
+# page sets it to 1: a datacenter address alone is refused at once, because PageSpeed and Lighthouse
+# screenshot the check page before a later refusal could show. That is safe enough here only because
+# CDN networks are no longer classed as datacenters and Apple's Private Relay ranges are a VPN class
+# (proxy evidence, never bot evidence). A real deployment should keep the default of 2.
 [engine]
 threshold = { explicit = { low = 0.4, high = 0.52 } }
 min_stage_to_skip_to_gate = "passive"
+passive_refuse_min_modules = 1
 
 # On: the modules whose evidence held up on real traffic so far.
 [engine.modules.asn_geo_rdns]
@@ -57,12 +69,6 @@ mode = "on"
 mode = "on"
 
 # Record only. latency_probe and upload_vs_network: their bands are not verified yet.
-# heavy_rate_vs_probe: a bot running a real browser solves the heavy puzzle at exactly the rate it
-# showed in the probe, so "matches the probe rate" says nothing about being a person. Left on, its
-# big human-direction evidence would let a datacenter browser pay the puzzle and walk in, which is
-# pricing, not blocking. It still records.
-[engine.modules.heavy_rate_vs_probe]
-mode = "record"
 [engine.modules.latency_probe]
 mode = "record"
 [engine.modules.upload_vs_network]

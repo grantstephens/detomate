@@ -1,4 +1,4 @@
-# Hardware probes contract (v1)
+# Hardware probes contract (v2)
 
 Normative for `client/src/loader.js` (+ tests), `crates/detomate-modules`, `crates/detomate-service` (payload handling only), `demo/detomate.toml`, `demo/harness/report.mjs` and the module docs. Design: `docs/design.md` "Hardware probes" ("judge the claim, never a fixed threshold; probes cross-check each other; about 50 ms"). Ships **record-first**: the module is `record` mode in the demo like the others, and its rules are small and about *mismatches between the claim (user agent) and the hardware*, never fixed speed thresholds.
 
@@ -25,14 +25,14 @@ No new endpoint. The payload arrives in `s0`/`s1` like any module payload; the s
 ## 3. Module `hardware_probes` (stage `Probe`, needs `ClientScript`, feeds `[Bot]`, weight 0.4, cap 0.5, silence `Ignore`)
 Inputs: `cli` = the payload above (the module's own payload, not nested), `sig.ua` via `ua::parse` (device class Phone/Tablet/Desktop/Unknown and OS family; extend `ua.rs` only as needed, with tests). Numbers and strings are read defensively (wrong types, NaN, huge strings are ignored; strings are matched on their first 200 characters, case-insensitively).
 - `cli` absent or no usable field (`nan`, `gl`, `chase` all unusable) -> `NoAnswer`.
-- Facts: `x86 = (nan == 255)`, `arm = (nan == 127)`; `renderer` = `gl.renderer`; `software = renderer matches swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic`; `desktop_gpu = renderer matches nvidia|geforce|quadro|radeon|amd |rtx|gtx|iris|uhd|intel(r)|intel\(r\)|arc ` ; `mobile_gpu = renderer matches adreno|mali|powervr|apple gpu|apple a|apple m`; `mobile_ua = device in {Phone, Tablet}`; `desktop_ua = device == Desktop`.
+- Facts: `chromium` = the UA is Chromium-family (`ua::parse(..).chromium`: Chrome, Edge, Opera, Samsung Internet; not Firefox, not Safari, not the WebKit-based iOS builds `CriOS`/`EdgiOS`); `x86 = chromium && nan == 255`, `arm = chromium && nan == 127` (Firefox and Safari canonicalize the NaN bit pattern, so the byte says nothing about their CPU; it is still recorded in `val`); `renderer` = `gl.renderer`; `software = renderer matches swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic`; `desktop_gpu = renderer matches nvidia|geforce|quadro|radeon|amd |rtx|gtx|iris|uhd|intel(r)|intel\(r\)|arc ` ; `mobile_gpu = renderer matches adreno|mali|powervr|apple gpu|apple a|apple m`; `mobile_ua = device in {Phone, Tablet}`; `desktop_ua = device == Desktop`.
 - Rules, one evidence item (the strongest applicable bot rule; else the human rule; else a zero-strength datapoint), all feed `Bot`:
   1. `mobile_ua && desktop_gpu && !mobile_gpu` -> bot `str 0.7` "mobile agent with a desktop GPU".
   2. `mobile_ua && x86 (nan present)` -> bot `str 0.5` "mobile agent on x86 floating point". (Android-x86 emulators and desktops spoofing a mobile UA; an ARM phone reads 127.)
   3. `software` -> bot `str 0.5` "software-rendered GPU".
   4. `desktop_ua && mobile_gpu && !desktop_gpu && renderer does not match apple` -> bot `str 0.4` "desktop agent with a mobile GPU". (Apple GPUs appear on Macs with an Intel UA, so Apple strings are excluded.)
   5. `gl == null` (context creation failed, key present) and the UA claims a browser -> bot `str 0.2` "no WebGL".
-  6. Human: `mobile_ua && arm && mobile_gpu` -> human `str 0.2` "hardware matches the claimed mobile device"; `desktop_ua && x86 && desktop_gpu && !software` -> human `str 0.2` "hardware matches the claimed desktop".
+  6. Human (the only human-direction item that lowers the score by default: `hardware_probes` is the one module in `human_credit_modules`, since an ARM CPU with a mobile GPU behind a phone user agent is costly to fake; it needs a Chromium UA, so Firefox and Safari phones earn no credit): `mobile_ua && arm && mobile_gpu` -> human `str 0.2` "hardware matches the claimed mobile device"; `desktop_ua && x86 && desktop_gpu && !software` -> human `str 0.2` "hardware matches the claimed desktop".
   7. Otherwise `str 0.0`, dir Human, why "hardware measured".
 - `val` always: `{ "nan", "renderer", "vendor", "gl_null" (bool, true when the key is present and null), "c16", "c64", "c256", "c1024" (ns per hop, Nil when absent), "r1024_16" (c1024 / c16 when both usable and c16 > 0, else Nil), "cores", "touch", "mem", "ms", "dev" (device class word), "net" is not used }`; missing fields are Nil.
 - No rule uses the chase timings, `cores`, `touch` or `mem` in v1: they are datapoints for later. Never a fixed speed threshold.

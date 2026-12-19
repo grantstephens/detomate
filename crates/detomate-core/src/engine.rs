@@ -122,6 +122,7 @@ impl Engine {
                 mode: *mode,
                 w: cfg.and_then(|c| c.w),
                 cap: cfg.and_then(|c| c.cap),
+                human_credit: self.config.human_credit(&d.n),
                 out,
             }
         });

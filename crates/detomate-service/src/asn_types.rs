@@ -106,7 +106,8 @@ impl AsnTypes {
                 }
             }
             Kind::Educational => AsnClass::Education,
-            Kind::Content => AsnClass::Hosting,
+            // A content network fronts real people (CDNs, relays): evidence neither way.
+            Kind::Content => AsnClass::Unknown,
             Kind::Enterprise => AsnClass::Business,
         })
     }
@@ -156,7 +157,7 @@ mod tests {
         assert_eq!(t.len(), 4);
         assert_eq!(t.class_of(1, "x"), Some(AsnClass::Residential));
         assert_eq!(t.class_of(2, "x"), Some(AsnClass::Education));
-        assert_eq!(t.class_of(3, "x"), Some(AsnClass::Hosting));
+        assert_eq!(t.class_of(3, "x"), Some(AsnClass::Unknown));
         assert_eq!(t.class_of(4, "x"), Some(AsnClass::Business));
         assert_eq!(t.class_of(5, "x"), None);
     }
@@ -200,7 +201,7 @@ mod tests {
             Some(AsnClass::Residential)
         );
         assert_eq!(t.class_of(1, ""), Some(AsnClass::Residential));
-        assert_eq!(t.class_of(2, "mobile cloud"), Some(AsnClass::Hosting));
+        assert_eq!(t.class_of(2, "mobile cloud"), Some(AsnClass::Unknown));
         assert_eq!(t.class_of(3, "mobile corp"), Some(AsnClass::Business));
     }
 
@@ -215,9 +216,9 @@ mod tests {
         ]"#);
         assert_eq!(t.class_of(1, ""), Some(AsnClass::Residential));
         assert_eq!(t.class_of(2, ""), Some(AsnClass::Education));
-        assert_eq!(t.class_of(3, ""), Some(AsnClass::Hosting));
+        assert_eq!(t.class_of(3, ""), Some(AsnClass::Unknown));
         assert_eq!(t.class_of(4, ""), Some(AsnClass::Business));
-        assert_eq!(t.class_of(5, ""), Some(AsnClass::Hosting));
+        assert_eq!(t.class_of(5, ""), Some(AsnClass::Unknown));
     }
 
     #[test]
@@ -228,9 +229,9 @@ mod tests {
             {"asn":3,"info_type":"Content","info_types":[]},
             {"asn":4,"info_type":"Content","info_types":["Enterprise"]}
         ]"#);
-        assert_eq!(t.class_of(1, ""), Some(AsnClass::Hosting));
-        assert_eq!(t.class_of(2, ""), Some(AsnClass::Hosting));
-        assert_eq!(t.class_of(3, ""), Some(AsnClass::Hosting));
+        assert_eq!(t.class_of(1, ""), Some(AsnClass::Unknown));
+        assert_eq!(t.class_of(2, ""), Some(AsnClass::Unknown));
+        assert_eq!(t.class_of(3, ""), Some(AsnClass::Unknown));
         assert_eq!(t.class_of(4, ""), Some(AsnClass::Business));
     }
 
@@ -260,7 +261,7 @@ mod tests {
             {"asn":4294967295,"info_types":["Enterprise"]}
         ]"#);
         assert_eq!(t.len(), 2);
-        assert_eq!(t.class_of(10, ""), Some(AsnClass::Hosting));
+        assert_eq!(t.class_of(10, ""), Some(AsnClass::Unknown));
         assert_eq!(t.class_of(u32::MAX, ""), Some(AsnClass::Business));
         assert_eq!(t.class_of(0, ""), None);
         assert_eq!(t.class_of(11, ""), None);
@@ -307,7 +308,7 @@ mod tests {
         std::fs::write(&ok, bytes).unwrap();
         assert_eq!(
             AsnTypes::load(&ok).unwrap().class_of(1, ""),
-            Some(AsnClass::Hosting)
+            Some(AsnClass::Unknown)
         );
 
         let bad = dir.join("bad.json");

@@ -11,25 +11,25 @@ order: 4
 
 ## Calibrate in one press
 
-One press, and it does the rest. Calibration labels this browser as a person (the device type is detected and shown on the button), then plays six short slides by itself, about 40 seconds in all, explaining what is being measured while it is measured, and ends back here with a thank-you. On the first slide it waits for the background measurement to finish, because leaving early would cut it short. A bar at the bottom of every slide shows progress and has a "Stop calibration" button.
+One press, and it does the rest. Calibration asks the service for a label that says you are a person (the device type is detected and shown on the button; the label is your own statement, see below), then plays six short slides by itself, about 40 seconds in all, explaining what is being measured while it is measured, and ends back here with a thank-you. On the first slide it waits for the background measurement to finish, because leaving early would cut it short. A bar at the bottom of every slide shows progress and has a "Stop calibration" button.
 
 <p>
 <button type="button" class="calibrate-start" data-calibrate="start">Start calibration</button>
 <span data-status role="status"></span>
 </p>
 
-Opening this page on its own does not label you, on purpose: a `human-…` label means "a person pressed or touched something", so a crawler that follows the link is not recorded as one. The label lasts 24 hours and you can clear it below.
+Opening this page on its own does not label you, on purpose: a `human-…` label means "a person pressed or touched something", so a crawler that follows the link is not recorded as one. (Crawlers are also asked to stay away from this page and the calibration pages in `robots.txt`.) The label lasts 24 hours and you can clear it below.
 
-To send this to someone without asking them to click anything, give them [the calibration link](/calibrate/start/). It starts the same calibration by itself after a five-second countdown, and labels their visits `calibrate-…` (they followed the link; no claim that they are a person), changing to `human-…` if their device sees a real tap, click or key press.
+To send this to someone without asking them to click anything, give them [the calibration link](/calibrate/start/). It starts the same calibration by itself after a three-second countdown with a Stop button, and labels their visits `calibrate-…` (they followed the link; no claim that they are a person), changing to `human-…` if their device sees a real tap, click or key press. **If their browser has opted out** (Global Privacy Control, Do Not Track or the opt-out button), the link does not start by itself: it shows a notice and a "Start anyway" button, and only a click starts calibration, with the same three-second countdown.
 
 ## What happens when you visit
 
 This site runs Detomate in record mode. It never blocks, delays or changes what you see.
 
-- Each page view is passively logged by the server, including from crawlers and visitors without JavaScript.
+- Each page view is passively logged by the server, including from crawlers and visitors without JavaScript. Raw lines are kept for 90 days; the owner deletes older ones by hand.
 - If you have JavaScript on, a script loads in the background after the page has finished loading, once per browser per 12 hours (a check that is cut short, for example because you click to another page quickly, is retried, at most three times an hour). It runs the checks described in [how it works](/how-it-works/): round-trip pings, a few hardware probes, a small puzzle, a heavy puzzle and an upload test of up to 512 KiB. You see nothing, and its outcome is ignored.
 - The site also keeps ordinary visitor statistics (which pages are viewed, the referrer, browser, device type, country) in an [Umami](https://umami.is) server the owner runs on a `hub13.xyz` address. It uses no cookies. See the [privacy notice](/privacy/#visitor-statistics-umami).
-- Nothing is measured, and no statistics are collected, if you have opted out, or if your browser sends Global Privacy Control or Do Not Track. The one exception is a calibration run you start from [the calibration link](/calibrate/start/): it pauses your opt-out for that run only, tells you so first, and "Stop" keeps it.
+- Nothing is measured, and no statistics are collected, if you have opted out, or if your browser sends Global Privacy Control or Do Not Track. The one exception is a calibration run you start by pressing "Start anyway" on [the calibration link](/calibrate/start/): it pauses your opt-out for that run only, tells you so first, and "Stop" keeps it. Nothing starts without that press.
 
 [What is stored](/data/) lists every field, and the [privacy notice](/privacy/) explains purposes and your rights. Your IP address is used for network lookups and is never written to disk.
 
@@ -39,7 +39,7 @@ The data is used to calibrate a bot-detection system: to see how real browsers, 
 
 ## Tell us what you are
 
-If you are a person using this device, a label gives the data ground truth. Pick the one that fits. It sets a cookie called `dlabel` for 24 hours, and it is attached to records made while it is set. It is only used for this.
+If you are a person using this device, a label tells the data so. Pick the one that fits. The service signs it and sets a cookie called `dlabel` for 24 hours, and it is attached to records made while it is set. It is only used for this. A label is your own statement, not proof: anyone, including a program, can ask for one, so the data treats it as "claimed to be a person" and never as verified.
 
 <p>
 <button type="button" data-dlabel="human-desktop">I'm a person on a desktop or laptop</button>
@@ -49,7 +49,7 @@ If you are a person using this device, a label gives the data ground truth. Pick
 <span data-status role="status"></span>
 </p>
 
-Visit a few more pages, from different networks if you can (home wifi, mobile data, a VPN). Labels need JavaScript to be set.
+Visit a few more pages, from different networks if you can (home wifi, mobile data, a VPN). Labels need JavaScript to be set. The service issues at most six labels per address per hour; past that, the buttons tell you the label could not be set.
 
 ## Opt out
 

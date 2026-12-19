@@ -76,10 +76,18 @@ impl Threshold {
     }
 }
 
-/// Default for [`Config::probe_margin`]. A clean client after the probe projects at about 0.415
-/// (home phone and desktop, 0.427 for the strictest desktop load) against a `low` of 0.35 to 0.45,
-/// so 0.07 puts the pass line at 0.42, 0.47 and 0.52 for strict, balanced and relaxed.
-pub const DEFAULT_PROBE_MARGIN: f32 = 0.07;
+/// Default for [`Config::probe_pass_bot_nats`]: from the probe stage on, a client passes when the
+/// positive bot evidence against it sums to no more than this. A real browser that paid the probe
+/// and tripped nothing sits at 0; 0.15 nats leaves room for one faint tell (a 0.2 strength item
+/// at weight 0.6 is 0.12) and stays far below the 0.24 nats of a lone known-tool user agent.
+pub const DEFAULT_PROBE_PASS_BOT_NATS: f32 = 0.15;
+
+/// Default for [`Config::passive_refuse_min_modules`].
+pub const DEFAULT_PASSIVE_REFUSE_MIN_MODULES: u32 = 2;
+
+/// Default for [`Config::human_credit_modules`]: only facts that are costly to fake (a mobile GPU
+/// and ARM floating point behind a phone user agent) lower the bot score.
+pub const DEFAULT_HUMAN_CREDIT_MODULES: [&str; 1] = ["hardware_probes"];
 
 /// Engine and funnel configuration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -91,11 +99,17 @@ pub struct Config {
     pub proxy: Params,
     /// Thresholds on the automation score.
     pub threshold: Threshold,
-    /// How far above `low` a client may score once it has paid the probe and still be let in.
-    /// Evidence that a client looks human is small by design, so a clean client cannot get
-    /// under `low` itself; this margin is the room between "clean after the probe" and `low`.
-    /// Applies from [`Stage::Probe`] on; the passive stage uses `low` as is.
-    pub probe_margin: f32,
+    /// From [`Stage::Probe`] on, a client passes when the sum of the positive bot-feed evidence
+    /// against it (`L_bot_pos`, nats) is at most this. The passive stage keeps the `low` line.
+    pub probe_pass_bot_nats: f32,
+    /// At [`Stage::Passive`], a score at or above `high` refuses only when at least this many
+    /// distinct modules contributed positive bot evidence (a known-tool user agent counts as
+    /// its own extra module); otherwise the visitor is challenged. 0 and 1 mean no corroboration.
+    pub passive_refuse_min_modules: u32,
+    /// Modules whose human-direction evidence lowers the score. For every other module the
+    /// human-direction items stay in the reasons with `eff = 0`: a bot driving a real browser
+    /// passes the same checks a person does, so passing them proves nothing.
+    pub human_credit_modules: Vec<String>,
     /// Optional block line above `high`. Blocks only with strong evidence on its own.
     pub block: Option<f32>,
     /// Earliest stage from which a client may skip straight to a cheap gate.
@@ -112,7 +126,9 @@ impl Default for Config {
             modules: BTreeMap::new(),
             proxy: Params::default(),
             threshold: Threshold::Preset(Preset::Balanced),
-            probe_margin: DEFAULT_PROBE_MARGIN,
+            probe_pass_bot_nats: DEFAULT_PROBE_PASS_BOT_NATS,
+            passive_refuse_min_modules: DEFAULT_PASSIVE_REFUSE_MIN_MODULES,
+            human_credit_modules: DEFAULT_HUMAN_CREDIT_MODULES.map(String::from).into(),
             block: None,
             min_stage_to_skip_to_gate: Stage::Probe,
             caps: Caps::default(),
@@ -126,10 +142,8 @@ pub enum ConfigError {
         "thresholds must satisfy 0 < low < 0.5 and low < high < 1 (got low={low}, high={high})"
     )]
     Threshold { low: f32, high: f32 },
-    #[error(
-        "probe margin must be finite and not negative, and `low + margin` must stay below `high` (got margin={margin}, low={low}, high={high})"
-    )]
-    ProbeMargin { margin: f32, low: f32, high: f32 },
+    #[error("probe_pass_bot_nats must be finite and not negative (got {0})")]
+    ProbePass(f32),
     #[error("block line must be finite, at least `high` and at most 1 (got {0})")]
     Block(f32),
     #[error("proxy constants k and b0 must be finite and k must not be negative")]
@@ -147,9 +161,9 @@ impl Config {
         self.threshold.high()
     }
 
-    /// The pass line from [`Stage::Probe`] on: `low + probe_margin`.
-    pub fn probe_low(&self) -> f32 {
-        self.low() + self.probe_margin
+    /// Whether human-direction evidence from this module lowers the score.
+    pub fn human_credit(&self, name: &str) -> bool {
+        self.human_credit_modules.iter().any(|m| m == name)
     }
 
     /// Mode for a module; modules not in the config are record-only.
@@ -163,12 +177,8 @@ impl Config {
         if !(low > 0.0 && low < 0.5 && high > low && high < 1.0) {
             return Err(ConfigError::Threshold { low, high });
         }
-        if !(self.probe_margin.is_finite() && self.probe_margin >= 0.0 && self.probe_low() < high) {
-            return Err(ConfigError::ProbeMargin {
-                margin: self.probe_margin,
-                low,
-                high,
-            });
+        if !(self.probe_pass_bot_nats.is_finite() && self.probe_pass_bot_nats >= 0.0) {
+            return Err(ConfigError::ProbePass(self.probe_pass_bot_nats));
         }
         if let Some(b) = self.block
             && !(b.is_finite() && b >= high && b <= 1.0)
