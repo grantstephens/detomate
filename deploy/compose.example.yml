@@ -23,8 +23,6 @@ services:
     ports:
       - "${SITE_BIND:?set SITE_BIND to the docker host's LAN address}:${SITE_PORT:-8089}:8080"   # LAN address only, never 0.0.0.0
     networks: [internal]
-    mem_limit: 128m
-    pids_limit: 128
     read_only: true
     tmpfs:
       - /tmp
@@ -42,8 +40,6 @@ services:
     networks: [internal]
     volumes:
       - detomate-data:/data   # /data/secret (signs tokens; keep it) and /data/record/record-YYYYMMDD.jsonl
-    mem_limit: 512m           # a flood of heavy-stage loads must not take the host down
-    pids_limit: 256
     read_only: true
     tmpfs:
       - /tmp
@@ -70,8 +66,6 @@ services:
       timeout: 5s
       start_period: 15s
       retries: 3
-    mem_limit: 256m
-    pids_limit: 256
     read_only: true
     tmpfs:
       - /tmp
