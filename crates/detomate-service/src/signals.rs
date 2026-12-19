@@ -440,7 +440,7 @@ mod tests {
     }
 
     /// The shipped production config must believe forwarded addresses from whatever subnet Docker
-    /// gives the stack (it landed on 192.168.48.0/20 once, outside 172.16/12), and must still not
+    /// gives the stack (some stacks land on a 192.168/16 subnet, outside 172.16/12), and must still not
     /// believe a public peer.
     #[test]
     fn shipped_prod_config_trusts_any_private_docker_network() {
@@ -450,7 +450,7 @@ mod tests {
             .edge_config()
             .unwrap();
         let h = hm(&[("x-forwarded-for", b"203.0.113.9, 203.0.113.9")]);
-        for peer in ["172.19.0.3", "192.168.48.3", "10.7.0.2"] {
+        for peer in ["172.19.0.3", "192.168.200.3", "10.7.0.2"] {
             assert_eq!(
                 run(&c, peer, &h, None).client_ip.to_string(),
                 "203.0.113.9",

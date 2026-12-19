@@ -80,9 +80,16 @@ impl Module for HashRateVsDevice {
         // A missing UA claims no device, but an impossible rate needs no claim to be damning.
         let ua = input.sig.ua.as_deref().map(ua::parse);
         let device = ua.map_or(Device::Unknown, |u| u.device);
+        // The work the rate was measured over, as the service counted it; a datapoint only.
+        let hashes = input
+            .cli
+            .as_ref()
+            .and_then(|c| util::get_num(c, "hashes"))
+            .filter(|h| *h > 0.0);
         let val = || {
             util::map([
                 ("hps", Value::from(hps)),
+                ("hashes", hashes.map_or(Value::Nil, Value::from)),
                 ("dev", Value::from(dev_name(device))),
             ])
         };
@@ -180,6 +187,15 @@ mod tests {
         let e = one(&out);
         assert_eq!(e.dir, Direction::Human);
         assert_eq!(e.str, HUMAN_STR);
+    }
+
+    #[test]
+    fn val_records_the_work_the_rate_was_measured_over() {
+        let cli = util::map([("hps", Value::from(1.0e6)), ("hashes", Value::from(8192))]);
+        let out = HashRateVsDevice::new().run(&input(Some(DESKTOP), Some(cli)));
+        assert_eq!(util::get_num(&out.ev[0].val, "hashes"), Some(8192.0));
+        let out = with_hps(Some(DESKTOP), 1.0e6);
+        assert_eq!(util::get(&out.ev[0].val, "hashes"), Some(&Value::Nil));
     }
 
     #[test]

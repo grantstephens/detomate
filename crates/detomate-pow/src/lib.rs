@@ -448,14 +448,16 @@ impl Work {
     }
 }
 
-/// Hashes per second, from the client's total solve time minus the network round trip.
-/// `None` when no time is left after removing `rtt_ms` (or the inputs are not finite).
-pub fn hash_rate(work: &Work, elapsed_ms: f64, rtt_ms: f64) -> Option<f64> {
+/// Hashes per second: the work a solver scanning from 0 did to reach `nonces`
+/// ([`Work::hashes`], not the luck-dependent [`Work::expected_hashes`]) over the client's total
+/// solve time minus the network round trip. `None` for an empty `nonces`, or when no time is left
+/// after removing `rtt_ms` (or the inputs are not finite).
+pub fn hash_rate(work: &Work, nonces: &[u64], elapsed_ms: f64, rtt_ms: f64) -> Option<f64> {
     let compute_ms = elapsed_ms - if rtt_ms < 0.0 { 0.0 } else { rtt_ms };
     if !compute_ms.is_finite() || compute_ms <= 0.0 {
         return None;
     }
-    let rate = work.expected_hashes() / (compute_ms / 1000.0);
+    let rate = work.hashes(nonces)? / (compute_ms / 1000.0);
     (rate.is_finite() && rate > 0.0).then_some(rate)
 }
 
@@ -959,25 +961,39 @@ mod tests {
         // A heavy answer is not a hash-cash answer and vice versa (different counts here).
         assert!(hc.verify(SIG, &m).is_err());
         assert!(hv.verify(SIG, &n).is_err());
-        // Heavy hash rate uses the 2m-weighted work.
-        let rate = hash_rate(&hv, 2000.0, 0.0).unwrap();
-        assert_eq!(rate, hv.expected_hashes() / 2.0);
+        // Heavy hash rate uses the 2m-weighted work actually done: (last nonce + 1) * 2m.
+        let rate = hash_rate(&hv, &m, 2000.0, 0.0).unwrap();
+        assert_eq!(rate, (m[1] as f64 + 1.0) * 2048.0 / 2.0);
+    }
+
+    #[test]
+    fn hash_rate_is_actual_work_over_compute_time() {
+        // The scan stopped at nonce 8191: 8192 hashes, however many the puzzle expected.
+        let p = Work::Hashcash(puzzle(10, 8)); // expects 8192 hashes
+        let n = [100, 200, 300, 400, 500, 600, 700, 8191];
+        assert_eq!(hash_rate(&p, &n, 1100.0, 100.0), Some(8192.0));
+        // A lucky solve (last nonce 1023) is not read as a slow machine, an unlucky one (16383)
+        // not as a fast one.
+        let lucky = [1, 2, 3, 4, 5, 6, 7, 1023];
+        let unlucky = [1, 2, 3, 4, 5, 6, 7, 16383];
+        assert_eq!(hash_rate(&p, &lucky, 1000.0, 0.0), Some(1024.0));
+        assert_eq!(hash_rate(&p, &unlucky, 1000.0, 0.0), Some(16384.0));
+        assert_eq!(hash_rate(&p, &[], 1000.0, 0.0), None);
     }
 
     #[test]
     fn hash_rate_removes_rtt() {
-        let p = puzzle(10, 8); // 8192 expected hashes
-        assert_eq!(expected_hashes(&p), 8192.0);
-        let p = Work::Hashcash(p);
-        assert_eq!(hash_rate(&p, 1100.0, 100.0), Some(8192.0));
-        assert_eq!(hash_rate(&p, 100.0, 100.0), None);
-        assert_eq!(hash_rate(&p, 50.0, 100.0), None);
-        assert_eq!(hash_rate(&p, f64::NAN, 1.0), None);
+        let p = Work::Hashcash(puzzle(10, 8));
+        let n = [8191];
+        assert_eq!(hash_rate(&p, &n, 1100.0, 100.0), Some(8192.0));
+        assert_eq!(hash_rate(&p, &n, 100.0, 100.0), None);
+        assert_eq!(hash_rate(&p, &n, 50.0, 100.0), None);
+        assert_eq!(hash_rate(&p, &n, f64::NAN, 1.0), None);
         // A negative RTT cannot inflate compute time.
-        assert_eq!(hash_rate(&p, 1000.0, -100.0), Some(8192.0 / 1.0));
+        assert_eq!(hash_rate(&p, &n, 1000.0, -100.0), Some(8192.0 / 1.0));
         // Subnormal compute time overflows the rate; that is not a measurement.
-        assert_eq!(hash_rate(&p, 5e-324, 0.0), None);
-        assert_eq!(hash_rate(&p, f64::INFINITY, 0.0), None);
-        assert_eq!(hash_rate(&p, 1000.0, f64::NAN), None);
+        assert_eq!(hash_rate(&p, &n, 5e-324, 0.0), None);
+        assert_eq!(hash_rate(&p, &n, f64::INFINITY, 0.0), None);
+        assert_eq!(hash_rate(&p, &n, 1000.0, f64::NAN), None);
     }
 }

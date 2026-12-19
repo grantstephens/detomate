@@ -50,7 +50,8 @@ fn contains_in<T: Copy + Ord>(ranges: &[(T, T)], x: T) -> bool {
 /// Parse one line into an inclusive range. `None` for anything unusable.
 fn parse_line(line: &str) -> Option<Range> {
     let line = line.split('#').next().unwrap_or("");
-    let token = line.split_whitespace().next()?;
+    // A CSV row (Apple's egress list: `172.224.224.0/27,GB,GB-ENG,London,`) starts with its prefix.
+    let token = line.split_whitespace().next()?.split(',').next()?;
     let (addr, len) = match token.split_once('/') {
         Some((a, l)) => (a, Some(l.parse::<u8>().ok()?)),
         None => (token, None),
@@ -107,15 +108,18 @@ impl PrefixSet {
         Self { v4, v6 }
     }
 
-    /// Load every `*.txt` file in `dir`. A missing directory is an I/O error; an empty one is an empty set.
+    /// Load every `*.txt` and `*.csv` file in `dir`: one prefix per line, and for a CSV file the
+    /// first column (Apple's published iCloud Private Relay egress list,
+    /// `https://mask-api.icloud.com/egress-ip-ranges.csv`, has the form `prefix,country,region,city,`).
+    /// A missing directory is an I/O error; an empty one is an empty set.
     pub fn load_dir(dir: &Path) -> std::io::Result<Self> {
         let mut texts = Vec::new();
         for entry in std::fs::read_dir(dir)? {
             let path = entry?.path();
-            let is_txt = path
+            let listed = path
                 .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("txt"));
-            if is_txt && path.is_file() {
+                .is_some_and(|e| e.eq_ignore_ascii_case("txt") || e.eq_ignore_ascii_case("csv"));
+            if listed && path.is_file() {
                 texts.push(String::from_utf8_lossy(&std::fs::read(&path)?).into_owned());
             }
         }
@@ -177,9 +181,9 @@ mod tests {
 
     #[test]
     fn host_bits_are_masked() {
-        let s = set("192.168.5.77/24\n2001:db8::1234/64\n");
-        assert!(s.contains(ip("192.168.5.0")));
-        assert!(s.contains(ip("192.168.5.255")));
+        let s = set("198.51.100.77/24\n2001:db8::1234/64\n");
+        assert!(s.contains(ip("198.51.100.0")));
+        assert!(s.contains(ip("198.51.100.255")));
         assert!(s.contains(ip("2001:db8::")));
         assert!(s.contains(ip("2001:db8:0:0:ffff::1")));
         assert!(!s.contains(ip("2001:db8:0:1::")));
@@ -269,7 +273,7 @@ mod tests {
     }
 
     #[test]
-    fn load_dir_reads_txt_only_and_tolerates_bad_bytes() {
+    fn load_dir_reads_txt_and_csv_and_tolerates_bad_bytes() {
         let dir = std::env::temp_dir().join(format!("detomate-prefixes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub.txt")).unwrap();
@@ -278,10 +282,34 @@ mod tests {
         std::fs::write(dir.join("c.csv"), b"11.0.0.0/8\n").unwrap();
         let s = PrefixSet::load_dir(&dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+        // 10/8 and 11/8 touch and merge into one range.
         assert_eq!(s.len(), 2);
         assert!(s.contains(ip("10.1.2.3")));
         assert!(s.contains(ip("2001:db8::1")));
-        assert!(!s.contains(ip("11.1.2.3")));
+        assert!(s.contains(ip("11.1.2.3")));
+    }
+
+    #[test]
+    fn apple_egress_csv_rows_give_their_prefixes_and_junk_is_ignored() {
+        // The published file: `prefix,country,region,city,` per line, IPv4 and IPv6 mixed.
+        let csv = "172.224.224.0/27,GB,GB-ENG,London,\n\
+                   2a02:26f7:b3c0:4000::/64,GB,GB-ENG,London,\n\
+                   \n\
+                   prefix,country,region,city\n\
+                   not-an-address,GB,x,y,\n\
+                   300.1.1.0/24,GB,x,y,\n\
+                   172.224.226.0/33,GB,x,y,\n\
+                   # a comment\n\
+                   104.28.0.9/24,DE,DE-BE,Berlin,\n";
+        let s = PrefixSet::from_texts([csv]);
+        assert_eq!(s.len(), 3);
+        assert!(s.contains(ip("172.224.224.31")));
+        assert!(!s.contains(ip("172.224.224.32")));
+        assert!(s.contains(ip("2a02:26f7:b3c0:4000:ffff::1")));
+        assert!(!s.contains(ip("2a02:26f7:b3c0:4001::")));
+        // Host bits are masked, as for any prefix.
+        assert!(s.contains(ip("104.28.0.200")));
+        assert!(!s.contains(ip("172.224.226.1")));
     }
 
     #[test]

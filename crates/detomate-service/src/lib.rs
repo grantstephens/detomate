@@ -9,6 +9,7 @@ pub mod gates;
 pub mod geo;
 pub mod healthcheck;
 pub mod observe;
+pub mod payload;
 pub mod prefixes;
 pub mod record;
 pub mod signals;

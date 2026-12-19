@@ -1,7 +1,7 @@
 //! `hardware_probes`: does the hardware the client measured fit the device its user agent claims?
 //! The client's probes (`cli["hardware_probes"]`: the sign byte of a computed NaN, the WebGL
 //! renderer, a pointer-chase timing) are judged only against the claim, never against a fixed
-//! speed. Rules: docs/contracts/hardware-probes.md, section 3; docs/contracts/modules.md, section 11.
+//! speed. The NaN byte is read only for Chromium-family user agents. Rules: docs/contracts/hardware-probes.md, section 3; docs/contracts/modules.md, section 11.
 //!
 //! The evidence always carries the measurements in `val`, so every load is a datapoint. The timings,
 //! core count, touch points and memory are recorded for later and take no part in any rule.
@@ -141,8 +141,11 @@ impl Module for HardwareProbes {
         let mobile_ua = matches!(device, Device::Phone | Device::Tablet);
         let desktop_ua = device == Device::Desktop;
 
-        let x86 = nan == Some(255.0);
-        let arm = nan == Some(127.0);
+        // Only Chromium leaves the NaN bit pattern to the CPU; Firefox and Safari canonicalize it,
+        // so there the byte says nothing about the hardware. It is still recorded in `val`.
+        let chromium = parsed.is_some_and(|u| u.chromium);
+        let x86 = chromium && nan == Some(255.0);
+        let arm = chromium && nan == Some(127.0);
         let r = renderer.as_deref().unwrap_or("");
         let software = matches(r, SOFTWARE);
         let desktop_gpu = matches(r, DESKTOP_GPU);
@@ -423,12 +426,51 @@ mod tests {
         }
     }
 
+    const FIREFOX_ANDROID: &str =
+        "Mozilla/5.0 (Android 14; Mobile; rv:128.0) Gecko/128.0 Firefox/128.0";
+    const FIREFOX_LINUX: &str =
+        "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
+    const SAMSUNG: &str = "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/25.0 Chrome/121.0.0.0 Mobile Safari/537.36";
+    const OPERA_ANDROID: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36 OPR/80.0.0.0";
+
+    #[test]
+    fn the_nan_byte_is_read_only_for_chromium_family_agents() {
+        // Firefox canonicalizes NaN: 255 on a phone UA is no x86 tell, 127 on x86 Linux no ARM tell.
+        for ua in [FIREFOX_ANDROID, IPHONE, FIREFOX_LINUX] {
+            for nan in [255, 127] {
+                let (d, s, w) = judge(ua, Some(nan), None);
+                assert_eq!((d, s), (Direction::Human, 0.0), "{ua} {nan}");
+                assert_eq!(w, "hardware measured");
+            }
+        }
+        // ...nor does the byte earn human credit there (Firefox Android with an ARM GPU).
+        assert_eq!(judge(FIREFOX_ANDROID, Some(127), Some(ADRENO)).1, 0.0);
+        assert_eq!(
+            judge(FIREFOX_LINUX, Some(255), Some("AMD Radeon RX 6600")).1,
+            0.0
+        );
+        // The rules that do not read the byte still fire for every engine.
+        assert_eq!(judge(FIREFOX_ANDROID, None, Some(NVIDIA)).1, 0.7);
+        assert_eq!(judge(FIREFOX_LINUX, None, Some(SWIFT)).1, 0.5);
+        // Chromium family, including Opera and Samsung Internet, keeps the rule.
+        for ua in [PIXEL, SAMSUNG, OPERA_ANDROID] {
+            let (d, s, w) = judge(ua, Some(255), None);
+            assert_eq!((d, s), (Direction::Bot, 0.5), "{ua}");
+            assert_eq!(w, "mobile agent on x86 floating point");
+            assert_eq!(judge(ua, Some(127), Some(ADRENO)).1, 0.2, "{ua}");
+        }
+        // The reading is still recorded where it is not used.
+        let out = run_with(Some(FIREFOX_LINUX), Some(payload(Some(127), None)));
+        assert_eq!(util::num(val(&out, "nan")), Some(127.0));
+    }
+
     #[test]
     fn rule_6_matching_hardware_is_small_human_evidence() {
         let (d, s, w) = judge(PIXEL, Some(127), Some(ADRENO));
         assert_eq!((d, s), (Direction::Human, 0.2));
         assert_eq!(w, "hardware matches the claimed mobile device");
-        assert_eq!(judge(IPHONE, Some(127), Some("Apple GPU")).1, 0.2);
+        // Safari does not leave the NaN byte to the CPU, so no credit for it.
+        assert_eq!(judge(IPHONE, Some(127), Some("Apple GPU")).1, 0.0);
         let (d, s, w) = judge(WIN, Some(255), Some(NVIDIA));
         assert_eq!((d, s), (Direction::Human, 0.2));
         assert_eq!(w, "hardware matches the claimed desktop");

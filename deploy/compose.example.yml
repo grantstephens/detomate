@@ -1,5 +1,6 @@
 # Detomate docs + marketing site. Portainer: Stacks > Add stack > Web editor (or `docker compose up -d`).
 # Put the values in Portainer's "Environment variables" section or a local .env. Never commit real values.
+# SITE_BIND (required): the docker host's LAN address the reverse proxy can reach. SITE_PORT: default 8089.
 #
 # Two containers on a private network:
 #   site      nginx + the static pages; the ONLY one with a published port. It mirrors every page
@@ -20,8 +21,10 @@ services:
       - detomate
       - guard
     ports:
-      - "${SITE_BIND:-192.168.1.56}:${SITE_PORT:-8089}:8080"   # LAN address only, never 0.0.0.0
+      - "${SITE_BIND:?set SITE_BIND to the docker host's LAN address}:${SITE_PORT:-8089}:8080"   # LAN address only, never 0.0.0.0
     networks: [internal]
+    mem_limit: 128m
+    pids_limit: 128
     read_only: true
     tmpfs:
       - /tmp
@@ -39,6 +42,8 @@ services:
     networks: [internal]
     volumes:
       - detomate-data:/data   # /data/secret (signs tokens; keep it) and /data/record/record-YYYYMMDD.jsonl
+    mem_limit: 512m           # a flood of heavy-stage loads must not take the host down
+    pids_limit: 256
     read_only: true
     tmpfs:
       - /tmp
@@ -65,6 +70,8 @@ services:
       timeout: 5s
       start_period: 15s
       retries: 3
+    mem_limit: 256m
+    pids_limit: 256
     read_only: true
     tmpfs:
       - /tmp

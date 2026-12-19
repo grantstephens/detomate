@@ -4,8 +4,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use detomate_proto::{Fetch, FetchKind, Hidden, Signals};
+use detomate_proto::{Fetch, FetchKind, Hidden, Signals, Stage};
 use sha2::{Digest, Sha256};
+
+use crate::record::{Price, Src};
 
 /// What the upload test of a heavy challenge observed, summed over its chunk requests.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -37,13 +39,59 @@ pub struct HeavyAttach {
     pub sig: Signals,
     /// The merged module payload of the probe, server keys included.
     pub payload: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
-    /// Hash rate the probe answer measured.
-    pub probe_hps: f64,
     /// When the heavy challenge was issued, unix ms.
     pub issued_ms: u64,
     /// The upload test so far; chunks accumulate.
     pub up: Option<UploadObs>,
+    /// Wrong heavy answers so far.
+    pub wrong: u8,
 }
+
+/// A challenge that was issued for a load and not answered yet, kept so that a load that expires
+/// or is evicted can be written to the record as an `expired` line. Only set in record mode.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pending {
+    /// The load id, which the record calls the run.
+    pub run: String,
+    pub src: Src,
+    /// The puzzle that is waiting for an answer.
+    pub price: Price,
+    /// The stage that puzzle belongs to: [`Stage::Probe`] or [`Stage::Heavy`].
+    pub reached: Stage,
+}
+
+/// Why a pending challenge left the store unanswered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gone {
+    /// The load outlived [`LoadStore::TTL_MS`].
+    Ttl,
+    /// The store was full and this was the entry it gave up.
+    Evicted,
+    /// Dropped after too many wrong heavy answers.
+    Wrong,
+}
+
+impl Gone {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ttl => "ttl",
+            Self::Evicted => "evicted",
+            Self::Wrong => "wrong",
+        }
+    }
+}
+
+/// An unanswered challenge that left the store.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Expired {
+    /// When it happened, unix ms (the moment of expiry for a TTL, else the call that did it).
+    pub ts: u64,
+    pub pending: Pending,
+    pub why: Gone,
+}
+
+/// Most expired entries waiting to be written; more are dropped.
+const EXPIRED_KEEP: usize = 4096;
 
 /// What was observed for one load.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -59,6 +107,8 @@ pub struct LoadObs {
     pub hidden_image: Option<Hidden>,
     /// Set once the probe was answered and a heavy challenge issued; see [`LoadStore::attach_heavy`].
     pub heavy: Option<Arc<HeavyAttach>>,
+    /// The unanswered challenge of this load, in record mode.
+    pub pending: Option<Pending>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,13 +134,25 @@ struct Inner {
     /// A flood of bare loads is evicted before loads that behaved like a browser.
     idle: BTreeMap<u64, Key>,
     next_seq: u64,
+    /// Unanswered challenges that left the store, waiting for [`LoadStore::take_expired`].
+    expired: Vec<Expired>,
 }
 
 impl Inner {
     fn remove(&mut self, key: &Key) {
+        self.remove_as(key, None);
+    }
+
+    /// Remove an entry; with `why` its unanswered challenge is queued as expired.
+    fn remove_as(&mut self, key: &Key, why: Option<(Gone, u64)>) {
         if let Some(e) = self.entries.remove(key) {
             self.order.remove(&e.seq);
             self.idle.remove(&e.seq);
+            if let (Some((why, ts)), Some(pending)) = (why, e.obs.pending)
+                && self.expired.len() < EXPIRED_KEEP
+            {
+                self.expired.push(Expired { ts, pending, why });
+            }
         }
     }
 
@@ -102,7 +164,7 @@ impl Inner {
     }
 
     /// Evict one entry: the oldest idle one if there is any, else the oldest.
-    fn evict_one(&mut self) -> bool {
+    fn evict_one(&mut self, now_ms: u64) -> bool {
         let key = match self
             .idle
             .first_key_value()
@@ -111,7 +173,7 @@ impl Inner {
             Some((_, key)) => *key,
             None => return false,
         };
-        self.remove(&key);
+        self.remove_as(&key, Some((Gone::Evicted, now_ms)));
         true
     }
 
@@ -119,14 +181,12 @@ impl Inner {
     fn sweep(&mut self, now_ms: u64) {
         while let Some((_, key)) = self.order.first_key_value() {
             let key = *key;
-            if self
-                .entries
-                .get(&key)
-                .is_some_and(|e| !LoadStore::live(&e.obs, now_ms))
-            {
-                self.remove(&key);
-            } else {
-                break;
+            match self.entries.get(&key) {
+                Some(e) if !LoadStore::live(&e.obs, now_ms) => {
+                    let ts = LoadStore::since(&e.obs) + LoadStore::TTL_MS;
+                    self.remove_as(&key, Some((Gone::Ttl, ts)));
+                }
+                _ => break,
             }
         }
     }
@@ -174,8 +234,12 @@ impl LoadStore {
 
     /// A load lives [`Self::TTL_MS`] from its creation, or from the heavy challenge's issue if later.
     fn live(obs: &LoadObs, now_ms: u64) -> bool {
-        let since = obs.heavy.as_ref().map_or(obs.created_ms, |h| h.issued_ms);
-        now_ms.saturating_sub(since) < Self::TTL_MS
+        now_ms.saturating_sub(Self::since(obs)) < Self::TTL_MS
+    }
+
+    /// The moment the load's lifetime counts from.
+    fn since(obs: &LoadObs) -> u64 {
+        obs.heavy.as_ref().map_or(obs.created_ms, |h| h.issued_ms)
     }
 
     /// Create a load; returns its id (22 chars, base64url of 16 random bytes).
@@ -183,15 +247,13 @@ impl LoadStore {
         let mut inner = self.lock();
         inner.sweep(now_ms);
         let (id, key) = loop {
-            let mut raw = [0u8; 16];
-            getrandom::fill(&mut raw).expect("operating system RNG unavailable");
-            let id = URL_SAFE_NO_PAD.encode(raw);
+            let id = random_id();
             let key = key_of(&id);
             if !inner.entries.contains_key(&key) {
                 break (id, key);
             }
         };
-        while inner.entries.len() >= self.max_entries && inner.evict_one() {}
+        while inner.entries.len() >= self.max_entries && inner.evict_one(now_ms) {}
         let seq = inner.next_seq;
         inner.next_seq += 1;
         inner.order.insert(seq, key);
@@ -304,6 +366,43 @@ impl LoadStore {
         true
     }
 
+    /// Remember the challenge `load` is waiting to have answered (replacing any earlier one).
+    /// `false` if the load is unknown or expired.
+    pub fn set_pending(&self, load: &str, pending: Pending, now_ms: u64) -> bool {
+        let mut inner = self.lock();
+        let Some(obs) = inner.live_mut(load, now_ms) else {
+            return false;
+        };
+        obs.pending = Some(pending);
+        true
+    }
+
+    /// Count a wrong heavy answer. At `max` wrong answers the load is dropped and `true` returned.
+    pub fn heavy_wrong(&self, load: &str, max: u8, now_ms: u64) -> bool {
+        let mut inner = self.lock();
+        let Some(obs) = inner.live_mut(load, now_ms) else {
+            return false;
+        };
+        let Some(heavy) = obs.heavy.as_mut() else {
+            return false;
+        };
+        let heavy = Arc::make_mut(heavy);
+        heavy.wrong = heavy.wrong.saturating_add(1);
+        if heavy.wrong < max {
+            return false;
+        }
+        inner.remove_as(&key_of(load), Some((Gone::Wrong, now_ms)));
+        true
+    }
+
+    /// The unanswered challenges that expired or were evicted since the last call (the store is
+    /// swept for `now_ms` first).
+    pub fn take_expired(&self, now_ms: u64) -> Vec<Expired> {
+        let mut inner = self.lock();
+        inner.sweep(now_ms);
+        std::mem::take(&mut inner.expired)
+    }
+
     /// Non-consuming read. `None` if unknown or expired.
     pub fn get(&self, load: &str, now_ms: u64) -> Option<LoadObs> {
         self.lock().live_mut(load, now_ms).map(|o| o.clone())
@@ -322,6 +421,13 @@ impl LoadStore {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// A fresh random id (22 chars, base64url of 16 random bytes).
+pub fn random_id() -> String {
+    let mut raw = [0u8; 16];
+    getrandom::fill(&mut raw).expect("operating system RNG unavailable");
+    URL_SAFE_NO_PAD.encode(raw)
 }
 
 fn dt_ms(created_ms: u64, now_ms: u64) -> u32 {
@@ -427,9 +533,9 @@ mod tests {
         HeavyAttach {
             sig: Signals::default(),
             payload: BTreeMap::new(),
-            probe_hps: 1.0e6,
             issued_ms,
             up: None,
+            wrong: 0,
         }
     }
 
@@ -636,6 +742,73 @@ mod tests {
             s.record_upload("nope", 1, 1, 2, 0),
             Err(UploadRefused::Unknown)
         );
+    }
+
+    fn pending(run: &str, reached: Stage) -> Pending {
+        Pending {
+            run: run.to_owned(),
+            src: Src::Guard,
+            price: Price {
+                bits: 8,
+                mem_kib: 0,
+                count: 4,
+                ms: None,
+            },
+            reached,
+        }
+    }
+
+    #[test]
+    fn an_unanswered_challenge_is_reported_once_when_its_load_expires() {
+        let s = LoadStore::new(10);
+        let id = s.create(1_000);
+        assert!(s.set_pending(&id, pending(&id, Stage::Probe), 1_000));
+        let bare = s.create(1_500);
+        assert!(s.take_expired(1_000).is_empty());
+        // The sweep that finds the first load dead queues it; the load without a challenge is not
+        // reported.
+        assert!(s.get(&bare, 1_000 + LoadStore::TTL_MS).is_some());
+        let gone = s.take_expired(1_000);
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].why, Gone::Ttl);
+        assert_eq!(gone[0].ts, 1_000 + LoadStore::TTL_MS);
+        assert_eq!(gone[0].pending.run, id);
+        assert!(s.take_expired(1_000).is_empty());
+    }
+
+    #[test]
+    fn an_answered_load_is_not_reported_and_an_evicted_one_is() {
+        let s = LoadStore::new(2);
+        let answered = s.create(0);
+        s.set_pending(&answered, pending(&answered, Stage::Probe), 0);
+        s.remove(&answered);
+        let a = s.create(1);
+        s.set_pending(&a, pending(&a, Stage::Heavy), 1);
+        s.create(2);
+        s.create(3);
+        let gone = s.take_expired(1_000);
+        assert_eq!(gone.len(), 1);
+        assert_eq!(
+            (gone[0].why, gone[0].pending.reached),
+            (Gone::Evicted, Stage::Heavy)
+        );
+        assert_eq!(gone[0].ts, 3);
+    }
+
+    #[test]
+    fn a_load_is_dropped_at_its_wrong_heavy_answer_limit_and_reported() {
+        let s = LoadStore::new(10);
+        let id = s.create(0);
+        s.set_pending(&id, pending(&id, Stage::Heavy), 0);
+        assert!(!s.heavy_wrong(&id, 2, 5), "no heavy attachment yet");
+        assert!(s.attach_heavy(&id, attach(10), 10));
+        assert!(!s.heavy_wrong(&id, 2, 11));
+        assert_eq!(s.get(&id, 12).unwrap().heavy.unwrap().wrong, 1);
+        assert!(s.heavy_wrong(&id, 2, 13));
+        assert!(s.get(&id, 14).is_none());
+        let gone = s.take_expired(1_000);
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].why, Gone::Wrong);
     }
 }
 

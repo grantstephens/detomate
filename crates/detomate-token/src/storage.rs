@@ -72,6 +72,18 @@ pub trait Storage: Send + Sync {
         expires_at_unix: u64,
         now_unix: u64,
     ) -> Result<bool, StorageError>;
+
+    /// Count one use of `key`, remembered until `expires_at_unix`. Returns `true` while the count
+    /// including this call is at most `max_uses`, `false` once it is spent (the count stops
+    /// growing). This must be atomic. Keys whose expiry is at or before `now_unix` count as
+    /// forgotten, and a backend should drop them opportunistically.
+    fn count_use(
+        &self,
+        key: [u8; 32],
+        max_uses: u32,
+        expires_at_unix: u64,
+        now_unix: u64,
+    ) -> Result<bool, StorageError>;
 }
 
 #[derive(Default)]
@@ -79,6 +91,8 @@ struct Inner {
     secret: Option<Secret>,
     seen: HashMap<[u8; 32], u64>,
     by_expiry: BTreeSet<(u64, [u8; 32])>,
+    uses: HashMap<[u8; 32], (u32, u64)>,
+    uses_by_expiry: BTreeSet<(u64, [u8; 32])>,
 }
 
 /// In-process storage. Good for tests and single-process deployments; the secret and
@@ -97,6 +111,11 @@ impl MemoryStorage {
     /// Number of replay keys currently held (expired ones are dropped on insert).
     pub fn len(&self) -> usize {
         self.lock().seen.len()
+    }
+
+    /// Number of pass notes with a use count held.
+    pub fn uses_len(&self) -> usize {
+        self.lock().uses.len()
     }
 
     /// Whether no replay keys are held.
@@ -148,6 +167,37 @@ impl Storage for MemoryStorage {
         }
         seen.insert(key, expires_at_unix);
         by_expiry.insert((expires_at_unix, key));
+        Ok(true)
+    }
+
+    fn count_use(
+        &self,
+        key: [u8; 32],
+        max_uses: u32,
+        expires_at_unix: u64,
+        now_unix: u64,
+    ) -> Result<bool, StorageError> {
+        let mut g = self.lock();
+        let Inner {
+            uses,
+            uses_by_expiry,
+            ..
+        } = &mut *g;
+        while let Some(&(exp, k)) = uses_by_expiry.first() {
+            if exp > now_unix {
+                break;
+            }
+            uses_by_expiry.remove(&(exp, k));
+            uses.remove(&k);
+        }
+        let (count, _) = uses.entry(key).or_insert_with(|| {
+            uses_by_expiry.insert((expires_at_unix, key));
+            (0, expires_at_unix)
+        });
+        if *count >= max_uses {
+            return Ok(false);
+        }
+        *count += 1;
         Ok(true)
     }
 }

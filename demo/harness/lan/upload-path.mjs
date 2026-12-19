@@ -4,7 +4,7 @@
 // arrive: about 1200 ms means the path streams; about 0-1 ms means a proxy buffered it and the
 // server-side upload readings are worthless.
 //
-//   node upload-path.mjs <base-url> <label> [--npm-ip 192.168.1.10]
+//   node upload-path.mjs <base-url> <label> [--npm-ip <lan-host>]
 //     base-url   http://host:port (site container) or https://site (through the proxies)
 //     label      stored as the record's label (use test-upload-*; it stays out of human and bot counts)
 //     --npm-ip   connect to this address instead of resolving the host (bypass Cloudflare, hit NPM)

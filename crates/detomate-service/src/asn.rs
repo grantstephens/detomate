@@ -397,4 +397,32 @@ garbage line without tabs\n\
         assert_eq!(classify("Telecom Corp"), AsnClass::Residential);
         assert_eq!(classify("Cloud Corp"), AsnClass::Hosting);
     }
+
+    #[test]
+    fn apple_private_relay_ranges_are_a_vpn_class_ahead_of_the_asn_keywords() {
+        // Apple's egress list as published: prefix first, then country, region, city.
+        let apple =
+            "172.224.224.0/27,GB,GB-ENG,London,\n2a02:26f7:b3c0:4000::/64,GB,GB-ENG,London,\n";
+        let layered = LayeredDb {
+            base: IpToAsnTsv::parse(
+                "172.224.224.0\t172.224.224.255\t714\tUS\tAPPLE-ENGINEERING\n\
+                 2a02:26f7::\t2a02:26f7:ffff:ffff:ffff:ffff:ffff:ffff\t714\tUS\tAPPLE-ENGINEERING\n",
+            ),
+            geo: None,
+            types: None,
+            hosting: None,
+            vpn: Some(PrefixSet::from_texts([apple])),
+        };
+        for (addr, class) in [
+            ("172.224.224.9", AsnClass::Vpn),
+            ("2a02:26f7:b3c0:4000::7", AsnClass::Vpn),
+        ] {
+            assert_eq!(layered.lookup(ip(addr)).unwrap().class, class, "{addr}");
+        }
+        // Same ASN, outside the published ranges: no relay claim.
+        assert_ne!(
+            layered.lookup(ip("172.224.224.200")).unwrap().class,
+            AsnClass::Vpn
+        );
+    }
 }

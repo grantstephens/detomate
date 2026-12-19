@@ -310,7 +310,7 @@ mod tests {
 2|ripencc|1797375599|261535|19700101|20261215|+0100
 ripencc|*|ipv4|*|101524|summary
 ripencc|*|asn|*|48687|summary
-ripencc|GB|ipv4|83.216.0.0|65536|20010101|allocated|abc
+ripencc|GB|ipv4|198.18.0.0|65536|20010101|allocated|abc
 ripencc|PS|ipv4|1.178.112.0|4096|20071126|allocated|abc
 ripencc|DE|ipv4|10.0.0.0|768|20071126|assigned|abc
 ripencc|FR|ipv4|20.0.0.0|256|20071126|reserved|abc
@@ -331,9 +331,9 @@ ripencc|se|ipv6|2001:db8::|48|20071126|assigned|abc
     #[test]
     fn ipv4_boundaries() {
         let db = RirDelegations::from_texts([SAMPLE]);
-        assert_eq!(cc(&db, "83.216.48.1").as_deref(), Some("GB"));
-        assert_eq!(cc(&db, "83.216.0.0").as_deref(), Some("GB"));
-        assert_eq!(cc(&db, "83.216.255.255").as_deref(), Some("GB"));
+        assert_eq!(cc(&db, "198.18.48.1").as_deref(), Some("GB"));
+        assert_eq!(cc(&db, "198.18.0.0").as_deref(), Some("GB"));
+        assert_eq!(cc(&db, "198.18.255.255").as_deref(), Some("GB"));
         assert_eq!(cc(&db, "83.215.255.255"), None);
         assert_eq!(cc(&db, "83.217.0.0"), None);
         assert_eq!(cc(&db, "1.178.112.0").as_deref(), Some("PS"));
@@ -376,7 +376,7 @@ ripencc|se|ipv6|2001:db8::|48|20071126|assigned|abc
     #[test]
     fn ipv4_mapped_ipv6_uses_v4_table() {
         let db = RirDelegations::from_texts([SAMPLE]);
-        assert_eq!(cc(&db, "::ffff:83.216.48.1").as_deref(), Some("GB"));
+        assert_eq!(cc(&db, "::ffff:198.18.48.1").as_deref(), Some("GB"));
     }
 
     #[test]
@@ -466,7 +466,7 @@ ripencc|GB|unknown|1.2.3.4|256|d|allocated
     }
 
     const CSV: &str = "\
-83.216.48.0,83.216.55.255,GB
+198.18.48.0,198.18.55.255,GB
 0.0.0.0,0.0.0.255,AU
 255.255.255.0,255.255.255.255,NZ
 10.0.0.0,10.0.0.255,ZZ
@@ -483,9 +483,9 @@ ffff:ffff:ffff:ffff:ffff:ffff:ffff:ff00,ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff,
         let db = GeoDb::from_texts([CSV], []);
         assert_eq!(db.len(), 6);
         let c = |s: &str| db.country(ip(s)).as_deref().map(str::to_owned);
-        assert_eq!(c("83.216.48.0").as_deref(), Some("GB"));
-        assert_eq!(c("83.216.55.255").as_deref(), Some("GB"));
-        assert_eq!(c("83.216.56.0"), None);
+        assert_eq!(c("198.18.48.0").as_deref(), Some("GB"));
+        assert_eq!(c("198.18.55.255").as_deref(), Some("GB"));
+        assert_eq!(c("198.18.56.0"), None);
         assert_eq!(c("0.0.0.0").as_deref(), Some("AU"));
         assert_eq!(c("255.255.255.255").as_deref(), Some("NZ"));
         assert_eq!(c("10.0.0.1"), None); // ZZ
@@ -500,15 +500,15 @@ ffff:ffff:ffff:ffff:ffff:ffff:ffff:ff00,ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff,
 
     #[test]
     fn geodb_csv_beats_rir_and_rir_fills_gaps() {
-        let rir = "ripencc|AT|ipv4|83.216.32.0|8192|20040225|allocated|x\n\
+        let rir = "ripencc|AT|ipv4|198.18.32.0|8192|20040225|allocated|x\n\
                    ripencc|FR|ipv6|2a00::|32|20040225|allocated|x\n";
-        let db = GeoDb::from_texts(["83.216.48.0,83.216.55.255,GB\n"], [rir]);
-        assert_eq!(cc_of(&db, "83.216.48.1").as_deref(), Some("GB"));
-        assert_eq!(cc_of(&db, "83.216.40.1").as_deref(), Some("AT"));
-        assert_eq!(cc_of(&db, "83.216.56.0").as_deref(), Some("AT"));
-        assert_eq!(cc_of(&db, "83.216.64.0"), None);
+        let db = GeoDb::from_texts(["198.18.48.0,198.18.55.255,GB\n"], [rir]);
+        assert_eq!(cc_of(&db, "198.18.48.1").as_deref(), Some("GB"));
+        assert_eq!(cc_of(&db, "198.18.40.1").as_deref(), Some("AT"));
+        assert_eq!(cc_of(&db, "198.18.56.0").as_deref(), Some("AT"));
+        assert_eq!(cc_of(&db, "198.18.64.0"), None);
         assert_eq!(cc_of(&db, "2a00::1").as_deref(), Some("FR"));
-        assert_eq!(cc_of(&db, "::ffff:83.216.48.1").as_deref(), Some("GB"));
+        assert_eq!(cc_of(&db, "::ffff:198.18.48.1").as_deref(), Some("GB"));
     }
 
     #[test]

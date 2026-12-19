@@ -73,6 +73,16 @@ function selftest() {
   assert.equal(project([hw]), project([]));
   const hrep = buildReport([{ stage: 'probe', label: 'c', scores: { reasons: [hw] }, cli: {} }]);
   assert.ok(/\| c \| 255 \(1\) \| 0% \| ANGLE \(NVIDIA\) \| 1\.60 \[1\.60 \.\. 1\.60\] \(1\) \| 8\.80 \[8\.80 \.\. 8\.80\] \(1\) \| 5\.50 \[5\.50 \.\. 5\.50\] \(1\) \|/.test(hrep), hrep);
+  // v0.2.0 fields: columns appear only when present; old lines still report
+  const plain = buildReport([{ stage: 'probe', label: 'd', scores: { reasons: [] }, cli: {} }]);
+  assert.ok(!/\| dec \|/.test(plain) && !/\| src \|/.test(plain), 'no new columns on old data');
+  const v2 = buildReport([
+    { stage: 'passive', label: 'e', dec: 'challenge', src: 'mirror', rel: '0.2.0/ab12cd34', scores: { reasons: [] }, cli: {} },
+    { stage: 'probe', label: 'e', dec: 'refuse', src: 'widget', rel: '0.2.0/ab12cd34', price: { bits: 12, mem_kib: 1024, count: 3, ms: 400 }, scores: { reasons: [] }, cli: {} },
+    { stage: 'probe', label: 'e', dec: 'pass', src: 'widget', rel: '0.2.0/ab12cd34', price: { bits: 14, mem_kib: 1024, count: 3 }, scores: { reasons: [] }, cli: {} },
+  ]);
+  assert.ok(/\| label \| probe \| passive \| dec \| price \(median \(n\)\) \| rel \| src \|/.test(v2), v2);
+  assert.ok(/\| e \| 2 \| 1 \| challenge x1, refuse x1, pass x1 \| bits 13 \(2\), mem_kib 1024 \(2\), count 3 \(2\), ms 400 \(1\) \| 0\.2\.0\/ab12cd34 x3 \| widget x2, mirror x1 \|/.test(v2), v2);
   console.log('selftest ok');
 }
 
@@ -130,7 +140,21 @@ export function buildReport(lines) {
   const out = [];
 
   out.push('## 1. Volume (probe line = a load that answered; passive-only = never answered)', '');
-  out.push(table(['label', 'probe', 'passive'], labels.map((k) => [k, by.get(k).filter((l) => l.stage === 'probe').length, by.get(k).filter((l) => l.stage === 'passive').length])));
+  // v0.2.0 record fields (docs/contracts/hardening.md I1): columns appear only when some line carries them.
+  const tally = (xs) => { const m = new Map(); for (const x of xs) if (x != null) m.set(x, (m.get(x) ?? 0) + 1); return m; };
+  const counts = (m) => ([...m].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} x${v}`).join(', ') || '-');
+  const medOf = (xs) => { const v = xs.filter((x) => typeof x === 'number' && isFinite(x)).sort((a, b) => a - b); return v.length ? `${num(quantile(v, 0.5))} (${v.length})` : '-'; };
+  const priceOf = (ls) => {
+    const p = ls.filter((l) => l.price);
+    return p.length ? `bits ${medOf(p.map((l) => l.price.bits))}, mem_kib ${medOf(p.map((l) => l.price.mem_kib))}, count ${medOf(p.map((l) => l.price.count))}, ms ${medOf(p.map((l) => l.price.ms))}` : '-';
+  };
+  const extra = [
+    ['dec', 'dec', (ls) => counts(tally(ls.map((l) => l.dec)))],
+    ['price (median (n))', 'price', priceOf],
+    ['rel', 'rel', (ls) => counts(tally(ls.map((l) => l.rel)))],
+    ['src', 'src', (ls) => counts(tally(ls.map((l) => l.src)))],
+  ].filter(([, f]) => lines.some((l) => l[f] != null));
+  out.push(table(['label', 'probe', 'passive', ...extra.map((e) => e[0])], labels.map((k) => [k, by.get(k).filter((l) => l.stage === 'probe').length, by.get(k).filter((l) => l.stage === 'passive').length, ...extra.map(([, , f]) => f(by.get(k)))])));
 
   const mods = new Set(Object.keys(MODULES));
   for (const l of lines) for (const r of l.scores?.reasons ?? []) mods.add(r.m);

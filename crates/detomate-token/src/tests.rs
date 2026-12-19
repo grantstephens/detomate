@@ -6,6 +6,7 @@ const NOW: u64 = 1_700_000_000;
 const NOW_MS: u64 = NOW * 1000 + 250;
 const SIG: [u8; 32] = [3; 32];
 const HW: [u8; 16] = [9; 16];
+const ASN: [u8; 16] = [7; 16];
 
 fn svc() -> (TokenService, Arc<MemoryStorage>) {
     let st = Arc::new(MemoryStorage::new());
@@ -191,7 +192,7 @@ fn oversize_input_rejected_before_parsing() {
 fn challenge_and_pass_are_not_interchangeable() {
     let (s, _) = svc();
     let chal = issue(&s);
-    let pass = s.issue_pass(2, HW, 3600, NOW).unwrap();
+    let pass = s.issue_pass(2, HW, ASN, 3600, NOW).unwrap();
     assert!(s.open_challenge(&pass, NOW_MS).is_err());
     assert!(s.verify_pass(&chal, NOW).is_err());
     assert!(s.redeem(&pass, SIG, &[1, 2, 3, 4], NOW_MS).is_err());
@@ -208,6 +209,7 @@ fn typ_is_checked_even_with_a_valid_signature() {
         iat: NOW,
         exp: NOW + 10,
         hw: HW,
+        asn: ASN,
     };
     let t = seal(&s.key(DOMAIN_PASS).unwrap(), &wire).unwrap();
     assert_eq!(s.verify_pass(&t, NOW), Err(TokenError::WrongType));
@@ -237,6 +239,7 @@ fn old_payload_version_rejected_even_when_signed() {
         iat: NOW,
         exp: NOW + 10,
         hw: HW,
+        asn: ASN,
     };
     let t = seal(&s.key(DOMAIN_PASS).unwrap(), &wire).unwrap();
     assert_eq!(s.verify_pass(&t, NOW), Err(TokenError::UnsupportedVersion));
@@ -269,6 +272,7 @@ fn newer_payload_version_rejected() {
         iat: NOW,
         exp: NOW + 10,
         hw: HW,
+        asn: ASN,
     };
     let t = seal(&s.key(DOMAIN_PASS).unwrap(), &wire).unwrap();
     assert_eq!(s.verify_pass(&t, NOW), Err(TokenError::Malformed));
@@ -282,7 +286,7 @@ fn token_from_another_deployment_rejected() {
         b.open_challenge(&issue(&a), NOW_MS),
         Err(TokenError::BadSignature)
     );
-    let p = a.issue_pass(1, HW, 60, NOW).unwrap();
+    let p = a.issue_pass(1, HW, ASN, 60, NOW).unwrap();
     assert_eq!(b.verify_pass(&p, NOW), Err(TokenError::BadSignature));
 }
 
@@ -302,7 +306,7 @@ fn expiry_boundary() {
     assert_eq!(s.redeem(&t, SIG, &n, exp_ms), Err(TokenError::Expired));
     assert!(s.redeem(&t, SIG, &n, exp_ms - 1).is_ok());
 
-    let p = s.issue_pass(1, HW, 100, NOW).unwrap();
+    let p = s.issue_pass(1, HW, ASN, 100, NOW).unwrap();
     assert!(s.verify_pass(&p, NOW + 99).is_ok());
     assert_eq!(s.verify_pass(&p, NOW + 100), Err(TokenError::Expired));
 }
@@ -691,7 +695,7 @@ fn rotation_invalidates_challenges_and_pass_notes() {
     let (s, _) = svc();
     let t = issue(&s);
     let n = solve(&s, &t, SIG);
-    let p = s.issue_pass(2, HW, 3600, NOW).unwrap();
+    let p = s.issue_pass(2, HW, ASN, 3600, NOW).unwrap();
     s.rotate_secret().unwrap();
     assert_eq!(s.open_challenge(&t, NOW_MS), Err(TokenError::BadSignature));
     assert_eq!(s.redeem(&t, SIG, &n, NOW_MS), Err(TokenError::BadSignature));
@@ -701,28 +705,32 @@ fn rotation_invalidates_challenges_and_pass_notes() {
 #[test]
 fn pass_roundtrip_and_limits() {
     let (s, _) = svc();
-    let p = s.issue_pass(3, HW, 86_400, NOW).unwrap();
+    let p = s.issue_pass(3, HW, ASN, 86_400, NOW).unwrap();
     assert_eq!(
         s.verify_pass(&p, NOW + 5),
         Ok(Pass {
             band: 3,
             iat: NOW,
             exp: NOW + 86_400,
-            hw: HW
+            hw: HW,
+            asn: ASN,
         })
     );
     assert_eq!(
-        s.issue_pass(4, HW, 60, NOW),
+        s.issue_pass(4, HW, ASN, 60, NOW),
         Err(TokenError::Invalid("band"))
     );
-    assert_eq!(s.issue_pass(0, HW, 0, NOW), Err(TokenError::Invalid("ttl")));
     assert_eq!(
-        s.issue_pass(0, HW, MAX_PASS_TTL_SECS + 1, NOW),
+        s.issue_pass(0, HW, ASN, 0, NOW),
         Err(TokenError::Invalid("ttl"))
     );
-    assert!(s.issue_pass(0, HW, MAX_PASS_TTL_SECS, NOW).is_ok());
     assert_eq!(
-        s.issue_pass(0, HW, 60, u64::MAX),
+        s.issue_pass(0, HW, ASN, MAX_PASS_TTL_SECS + 1, NOW),
+        Err(TokenError::Invalid("ttl"))
+    );
+    assert!(s.issue_pass(0, HW, ASN, MAX_PASS_TTL_SECS, NOW).is_ok());
+    assert_eq!(
+        s.issue_pass(0, HW, ASN, 60, u64::MAX),
         Err(TokenError::Invalid("time"))
     );
 }
@@ -730,7 +738,7 @@ fn pass_roundtrip_and_limits() {
 #[test]
 fn pass_tampering_rejected() {
     let (s, _) = svc();
-    let p = s.issue_pass(0, HW, 3600, NOW).unwrap();
+    let p = s.issue_pass(0, HW, ASN, 3600, NOW).unwrap();
     let (payload, mac) = parts(&p);
     let mut w: PassWire = decode(&payload, 1024).unwrap();
     w.band = 3;
@@ -762,6 +770,73 @@ fn subkeys_are_domain_separated() {
     let c = subkey(&secret, DOMAIN_CHALLENGE);
     let p = subkey(&secret, DOMAIN_PASS);
     let h = subkey(&secret, DOMAIN_HW);
-    assert!(*c != *p && *c != *h && *p != *h);
+    let a = subkey(&secret, DOMAIN_ASN);
+    let l = subkey(&secret, DOMAIN_LABEL);
+    let all = [&*c, &*p, &*h, &*a, &*l];
+    for (i, x) in all.iter().enumerate() {
+        for y in &all[i + 1..] {
+            assert_ne!(x, y);
+        }
+    }
     assert_ne!(*c, *secret.as_bytes());
+}
+
+#[test]
+fn asn_hash_is_keyed_and_distinguishes_networks() {
+    let (a, _) = svc();
+    let (b, _) = svc();
+    assert_eq!(
+        a.asn_hash(Some(64500)).unwrap(),
+        a.asn_hash(Some(64500)).unwrap()
+    );
+    assert_ne!(
+        a.asn_hash(Some(64500)).unwrap(),
+        a.asn_hash(Some(64501)).unwrap()
+    );
+    assert_ne!(
+        a.asn_hash(Some(64500)).unwrap(),
+        b.asn_hash(Some(64500)).unwrap()
+    );
+    // An unknown network hashes as ASN 0, and is not the hardware hash of the same bytes.
+    assert_eq!(a.asn_hash(None).unwrap(), a.asn_hash(Some(0)).unwrap());
+    assert_ne!(
+        a.asn_hash(None).unwrap(),
+        a.hw_class_hash(&0u32.to_be_bytes()).unwrap()
+    );
+}
+
+#[test]
+fn a_pass_note_has_a_use_budget_that_expires_with_it() {
+    let (s, st) = svc();
+    let note = s.issue_pass(1, HW, ASN, 100, NOW).unwrap();
+    let other = s.issue_pass(1, HW, ASN, 100, NOW + 1).unwrap();
+    let p = s.verify_pass(&note, NOW).unwrap();
+    for _ in 0..3 {
+        assert!(s.spend_pass(&note, &p, 3, NOW).unwrap());
+    }
+    assert!(!s.spend_pass(&note, &p, 3, NOW).unwrap());
+    assert!(!s.spend_pass(&note, &p, 3, NOW + 50).unwrap());
+    // Another note has its own budget.
+    let q = s.verify_pass(&other, NOW + 1).unwrap();
+    assert!(s.spend_pass(&other, &q, 3, NOW + 1).unwrap());
+    // The count is forgotten once the note has expired.
+    assert_eq!(st.uses_len(), 2);
+    let third = s.issue_pass(1, HW, ASN, 100, NOW + 500).unwrap();
+    let r = s.verify_pass(&third, NOW + 500).unwrap();
+    assert!(s.spend_pass(&third, &r, 3, NOW + 500).unwrap());
+    assert_eq!(st.uses_len(), 1);
+}
+
+#[test]
+fn label_macs_are_keyed_and_checked_in_constant_time_form() {
+    let (a, _) = svc();
+    let (b, _) = svc();
+    let m = a.label_mac(b"human-phone.abc123def456").unwrap();
+    assert!(a.label_mac_ok(b"human-phone.abc123def456", &m).unwrap());
+    assert!(!a.label_mac_ok(b"human-phone.abc123def457", &m).unwrap());
+    assert!(!b.label_mac_ok(b"human-phone.abc123def456", &m).unwrap());
+    assert!(
+        !a.label_mac_ok(b"human-phone.abc123def456", &m[..7])
+            .unwrap()
+    );
 }

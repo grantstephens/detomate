@@ -13,10 +13,10 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : `  ${detail}`}`);
 }
 
-function request(target, { method = 'GET', path = '/', headers = {}, body, agent = false } = {}) {
+function request(target, { method = 'GET', path = '/', headers = {}, body, agent = false, localAddress } = {}) {
   return new Promise((resolve, reject) => {
     const t0 = performance.now();
-    const req = http.request({ ...target, method, path, headers, agent }, (res) => {
+    const req = http.request({ ...target, method, path, headers, agent, ...(localAddress ? { localAddress } : {}) }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, raw: res.rawHeaders, body: Buffer.concat(chunks), ms: performance.now() - t0 }));
@@ -155,7 +155,7 @@ for (const [name, headers] of [
 }
 const hostile = [
   ['space', 'a b'],
-  ['65 characters', 'a'.repeat(65)],
+  ['129 characters', 'a'.repeat(129)],
   ['quoted', '"human-phone"'],
   ['markup', '<script>alert(1)</script>'],
   ['encoded CRLF', 'x%0d%0aX-Evil:1'],
@@ -175,7 +175,7 @@ for (const [name, value] of hostile) {
   const expected = value === 'x;y' ? 'x' : undefined;
   check(`(d) hostile label (${name}) is not passed on`, log.length === 1 && label === expected && leaked.length === 0, JSON.stringify({ label, leaked }));
 }
-for (const value of ['a'.repeat(64), 'Human-Desktop_1.x-y']) {
+for (const value of ['a'.repeat(128), 'Human-Desktop_1.x-y', 'human-phone.k3j9x0a7q2zb.0123456789abcdef']) {
   const { log } = await upstreamAfter(() => site({ path: '/', headers: { Cookie: `dlabel=${value}` } }), 400);
   check(`(d) legal label (${value.length} chars) passes unchanged`, log[0]?.headers['x-detomate-label'] === value, log[0]?.headers['x-detomate-label']);
 }
@@ -244,6 +244,7 @@ const denied = [
     ['POST', '/__detomate/api/start', '/__detomate/api/start'],
     ['POST', '/__detomate/api/answer', '/__detomate/api/answer'],
     ['POST', '/__detomate/api/heavy', '/__detomate/api/heavy'],
+    ['POST', '/__detomate/api/label', '/__detomate/api/label'],
     ['POST', `/__detomate/api/up/${L}`, `/__detomate/api/up/${L}`],
     ['GET', `/__detomate/h/${L}`, `/__detomate/h/${L}`],
     ['GET', `/__detomate/hi/${L}`, `/__detomate/hi/${L}`],
@@ -256,12 +257,14 @@ const denied = [
     const l = log[0];
     check(`(e) ${method} ${path} reaches the service as ${want}`, (res.status === 200 || res.status === 204) && log.length === 1 && l.url === want && l.method === method && l.headers['x-forwarded-for'] === '198.51.100.7' && l.headers['x-detomate'] === L, JSON.stringify({ s: res.status, n: log.length, u: l?.url }));
   }
-  for (const [method, path] of [['GET', '/__detomate/api/start'], ['POST', '/__detomate/a/widget.js'], ['POST', `/__detomate/h/${L}`], ['GET', `/__detomate/api/up/${L}`], ['PUT', `/__detomate/api/answer`]]) {
+  for (const [method, path] of [['GET', '/__detomate/api/label'], ['GET', '/__detomate/api/start'], ['POST', '/__detomate/a/widget.js'], ['POST', `/__detomate/h/${L}`], ['GET', `/__detomate/api/up/${L}`], ['PUT', `/__detomate/api/answer`]]) {
     const { res, log } = await upstreamAfter(() => site({ method, path, body: method === 'GET' ? undefined : 'x' }), 150);
     check(`(e) ${method} ${path} -> 405, not forwarded`, res.status === 405 && log.length === 0, `${res.status} ${log.length}`);
   }
   const big = await site({ method: 'POST', path: '/__detomate/api/answer', headers: { 'Content-Type': 'application/json' }, body: 'x'.repeat(301 * 1024) });
   check('(e) a 301 KiB body is refused with 413', big.status === 413, String(big.status));
+  const lbl = await site({ method: 'POST', path: '/__detomate/api/label', headers: { 'Content-Type': 'application/json' }, body: 'x'.repeat(2048) });
+  check('(e) a 2 KiB body on the label call is refused with 413', lbl.status === 413, String(lbl.status));
   const chunk = await upstreamAfter(() => site({ method: 'POST', path: `/__detomate/api/up/${L}`, body: Buffer.alloc(262144, 1) }), 150);
   check('(e) a 256 KiB upload chunk is accepted', chunk.res.status === 204 && chunk.log[0]?.body_bytes === 262144, `${chunk.res.status} ${chunk.log[0]?.body_bytes}`);
 }
@@ -337,7 +340,9 @@ const denied = [
   const red = await site({ path: '/docs' });
   check('redirect: /docs -> /docs/ (relative Location, no host or port)', red.status === 301 && red.headers.location === '/docs/', `${red.status} ${red.headers.location}`);
   const robots = (await site({ path: '/robots.txt' })).body.toString();
-  check('robots.txt allows all and points at the sitemap', /Allow: \//.test(robots) && /Sitemap: https:\/\/detomate\.hub13\.xyz\/sitemap\.xml/.test(robots) && !/Disallow: \//.test(robots), robots);
+  check('robots.txt: allows the site, disallows exactly /calibrate/ and /block-test/, points at the sitemap', /^Allow: \/$/m.test(robots) && /^Disallow: \/calibrate\/$/m.test(robots) && /^Disallow: \/block-test\/$/m.test(robots) && [...robots.matchAll(/^Disallow:/gm)].length === 2 && /Sitemap: https:\/\/detomate\.hub13\.xyz\/sitemap\.xml/.test(robots), robots);
+  const smap = (await site({ path: '/sitemap.xml' })).body.toString();
+  check('sitemap.xml does not list the disallowed pages', !/\/calibrate\/|\/block-test\//.test(smap), smap);
   const sm = await site({ path: '/sitemap.xml' });
   check('sitemap.xml served as XML', sm.status === 200 && /xml/.test(sm.headers['content-type']), sm.headers['content-type']);
   const gz = await site({ path: '/docs/', headers: { 'Accept-Encoding': 'gzip' } });
@@ -383,6 +388,57 @@ const denied = [
   const spec = await upstreamAfter(() => site(guard('clear', { 'Sec-Purpose': 'prefetch' })));
   check('(g) a prefetch of the guarded page is refused without asking anyone (no usable copy to skip the check)', spec.res.status === 503 && spec.log.length === 0 && !/Block test/.test(spec.res.body.toString()), `${spec.res.status} ${JSON.stringify(upUrls(spec.log))}`);
 
+  // Everything under the prefix is guarded: no spelling of the page's path reaches the file without the guard.
+  const spellings = ['/block-test/index.html', '/block-test//index.html', '//block-test//index.html', '/block-test/%69ndex.html', '/block-test/./index.html', '/block-test/x/../index.html', '/%62lock-test/%69ndex.html'];
+  for (const sp of spellings) {
+    const r = await upstreamAfter(() => site({ path: sp, headers: { 'X-Test-Guard': 'refuse' } }), 200);
+    check(`(g) ${sp}: refused by the guard like /block-test/ (403, no page)`, r.res.status === 403 && r.res.body.toString() === 'stub refused' && r.log.length === 2 && r.log.every((l) => l.url === '/__guard/check'), `${r.res.status} ${r.res.body.toString().slice(0, 60)} ${JSON.stringify(upUrls(r.log))}`);
+    const c = await upstreamAfter(() => site({ path: sp, headers: { 'X-Test-Guard': 'challenge' } }), 200);
+    check(`(g) ${sp}: challenged by the guard like /block-test/ (401, no page)`, c.res.status === 401 && c.res.body.toString() === 'stub challenge', `${c.res.status} ${c.res.body.toString().slice(0, 60)}`);
+    const ok = await upstreamAfter(() => site({ path: sp, headers: { 'X-Test-Guard': 'clear' } }), 200);
+    check(`(g) ${sp}: served only after the guard cleared it`, ok.res.status === 200 && /Block test/.test(ok.res.body.toString()) && upUrls(ok.log)[0] === '/__guard/check', `${ok.res.status} ${JSON.stringify(upUrls(ok.log))}`);
+  }
+  {
+    // with the guard unreachable the page is a 500 under every spelling, never the file
+    await ctl('/down');
+    const bad = [];
+    for (const sp of ['/block-test/', '/block-test/index.html', '/block-test//index.html', '/block-test/%69ndex.html']) {
+      const r = await site({ path: sp });
+      if (r.status !== 500 || /Block test/.test(r.body.toString())) bad.push(`${sp}:${r.status}`);
+    }
+    await ctl('/up');
+    check('(g) guard down: every spelling of the page is a 500 and never serves the file', bad.length === 0, bad.join(' '));
+  }
+  for (const sp of ['/block-test/other', '/block-test/index.html.', '/block-test/index.htm', '/block-test/index.html/']) {
+    const r = await upstreamAfter(() => site({ path: sp, headers: { 'X-Test-Guard': 'clear' } }), 200);
+    check(`(g) ${sp}: nothing under the prefix but the page itself (404, no page)`, r.res.status === 404 && !/Block test/.test(r.res.body.toString()), `${r.res.status}`);
+  }
+
+  // X-Detomate-Render: 1 only on the render subrequest, cleared everywhere else
+  {
+    const hdr = (log) => log.map((l) => l.headers['x-detomate-render']);
+    const ch = await upstreamAfter(() => site(guard('challenge', { 'X-Detomate-Render': '1' })));
+    check('(g) challenge: the first guard call has no render header (even when the client sent one), the render call has 1', ch.log.length === 2 && hdr(ch.log)[0] === undefined && hdr(ch.log)[1] === '1', JSON.stringify(hdr(ch.log)));
+    const clr = await upstreamAfter(() => site(guard('clear', { 'X-Detomate-Render': '1' })));
+    check('(g) cleared: no render call at all, and the client-sent header is not forwarded', clr.log.length === 1 && hdr(clr.log)[0] === undefined, JSON.stringify(hdr(clr.log)));
+    const refs = await upstreamAfter(() => site(guard('refuse', { 'X-Detomate-Render': '1' })));
+    check('(g) refused: render header on the second call only', refs.log.length === 2 && hdr(refs.log)[0] === undefined && hdr(refs.log)[1] === '1', JSON.stringify(hdr(refs.log)));
+    const R = { 'X-Detomate-Render': '1' };
+    const probes = [
+      ['mirror', () => site({ path: '/docs/', headers: R })],
+      ['api start', () => site({ method: 'POST', path: '/__detomate/api/start', headers: { ...R, 'Content-Type': 'application/json' }, body: '{}' })],
+      ['label call', () => site({ method: 'POST', path: '/__detomate/api/label', headers: { ...R, 'Content-Type': 'application/json' }, body: '{}' })],
+      ['widget file', () => site({ path: '/__detomate/a/widget.js', headers: R })],
+      ['guard asset', () => site({ path: '/__guard/a/loader.js', headers: R })],
+      ['guard answer', () => site({ method: 'POST', path: '/__guard/api/answer', headers: { ...R, 'Content-Type': 'application/json' }, body: '{}' })],
+      ['guard continue', () => site({ path: '/__guard/continue?l=abc&r=%2F', headers: R })],
+    ];
+    for (const [name, act] of probes) {
+      const r = await upstreamAfter(act, 250);
+      check(`(g) ${name}: a client-sent X-Detomate-Render is not forwarded`, r.log.length >= 1 && r.log.every((l) => !('x-detomate-render' in l.headers)), JSON.stringify(hdr(r.log)));
+    }
+  }
+
   const other = await upstreamAfter(() => site({ path: '/docs/', headers: { 'X-Test-Guard': 'refuse' } }));
   check('(g) every other page is untouched by the guard (still mirrored, never refused)', other.res.status === 200 && JSON.stringify(upUrls(other.log)) === '["/__detomate/check"]', `${other.res.status} ${JSON.stringify(upUrls(other.log))}`);
 
@@ -404,6 +460,49 @@ const denied = [
   check('(g) the guard\'s upload test is proxied', up.res.status === 204 && up.log[0]?.url === '/__guard/api/up/abc_DEF-123', `${up.res.status} ${JSON.stringify(upUrls(up.log))}`);
   const cont = await upstreamAfter(() => site({ path: '/__guard/continue?l=abc&r=%2Fblock-test%2F', headers: { Cookie: 'detomate_pass=N; other=secret' } }));
   check('(g) the no-script continuation is proxied with its query and the pass cookie only', cont.res.status === 200 && cont.log[0]?.url === '/__guard/continue?l=abc&r=%2Fblock-test%2F' && cont.log[0]?.headers.cookie === 'detomate_pass=N', JSON.stringify(cont.log[0]));
+}
+
+// ---------------------------------------------------------------- (h) real address and rate limits
+{
+  const post = (extra = {}) => site({ method: 'POST', path: '/__detomate/api/answer', headers: { 'Content-Type': 'application/json', ...extra }, body: '{}' });
+  const run = async (n, headersFor, opts = {}) => {
+    const out = [];
+    for (let i = 0; i < n; i++) out.push((await site({ method: 'POST', path: '/__detomate/api/answer', headers: { 'Content-Type': 'application/json', ...headersFor(i) }, body: '{}', ...opts })).status);
+    return out;
+  };
+  const count = (a, v) => a.filter((x) => x === v).length;
+
+  await getLog();
+  const calib = await run(25, () => ({ 'X-Forwarded-For': '198.51.100.210' }));
+  check('(h) a calibration run (25 calls in a burst) is never limited', count(calib, 200) === 25, JSON.stringify(count(calib, 429)));
+
+  const flood = await run(90, () => ({ 'X-Forwarded-For': '198.51.100.211' }));
+  check('(h) a client that keeps going is answered 429 after the burst (about 60 calls pass)', count(flood, 200) >= 59 && count(flood, 200) <= 64 && count(flood, 429) >= 25 && count(flood, 200) + count(flood, 429) === 90, `${count(flood, 200)} ok, ${count(flood, 429)} limited`);
+  const other = await post({ 'X-Forwarded-For': '198.51.100.212' });
+  check('(h) another client address is unaffected by that flood', other.status === 200, String(other.status));
+
+  const spoofLeft = await run(90, (i) => ({ 'X-Forwarded-For': `203.0.113.${(i % 200) + 1}, 198.51.100.213` }));
+  check('(h) via a trusted proxy the rightmost untrusted address is the client: made-up entries on the left do not help', count(spoofLeft, 429) >= 25, `${count(spoofLeft, 200)} ok, ${count(spoofLeft, 429)} limited`);
+
+  const distinct = await run(90, (i) => ({ 'X-Forwarded-For': `198.51.100.${(i % 30) + 100}` }));
+  check('(h) via a trusted proxy distinct clients are counted separately (no limit for 30 clients with 3 calls each)', count(distinct, 200) === 90, `${count(distinct, 429)} limited`);
+
+  // 127.0.0.2 is not in trusted-proxies.conf: whatever it sends, it is limited under its own address
+  const untrusted = await run(90, (i) => ({ 'X-Forwarded-For': `203.0.113.${(i % 200) + 1}`, 'X-Real-IP': `203.0.113.${(i % 200) + 1}` }), { localAddress: '127.0.0.2' });
+  check('(h) an untrusted peer cannot choose its address: forged X-Forwarded-For/X-Real-IP do not dodge the limit', count(untrusted, 429) >= 25, `${count(untrusted, 200)} ok, ${count(untrusted, 429)} limited`);
+  const untrustedPage = await site({ path: '/privacy/', localAddress: '127.0.0.2', headers: { 'X-Forwarded-For': '203.0.113.7' } });
+  check('(h) the untrusted peer still gets pages', untrustedPage.status === 200, String(untrustedPage.status));
+
+  // the mirror: the page is always served; past the limit the COPY is dropped
+  await getLog();
+  const statuses = [];
+  for (let i = 0; i < 100; i++) statuses.push((await site({ path: '/privacy/', headers: { 'X-Forwarded-For': '198.51.100.214' } })).status);
+  await sleep(1200);
+  const mirrored = (await getLog()).length;
+  check('(h) mirror: 100 page views in a burst are all served', count(statuses, 200) === 100, JSON.stringify(statuses.filter((x) => x !== 200)));
+  check('(h) mirror: past the burst the copy is dropped (about 60 of 100 reach the service)', mirrored >= 55 && mirrored <= 66, String(mirrored));
+  const calmMirror = await upstreamAfter(() => site({ path: '/privacy/', headers: { 'X-Forwarded-For': '198.51.100.215' } }));
+  check('(h) mirror: another client address is still mirrored', calmMirror.log.length === 1, String(calmMirror.log.length));
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

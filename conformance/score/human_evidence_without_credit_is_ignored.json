@@ -1,0 +1,49 @@
+{
+  "name": "human_evidence_without_credit_is_ignored",
+  "note": "a module outside human_credit_modules: its human-direction item is listed with eff 0 and moves nothing",
+  "modules": [
+    {
+      "decl": {
+        "v": 1,
+        "n": "clock",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "bot"
+        ],
+        "silence": "mild",
+        "stage": "probe",
+        "w": 0.4,
+        "cap": 0.6
+      },
+      "mode": "on",
+      "out": {
+        "v": 1,
+        "ev": [
+          {
+            "val": null,
+            "dir": "human",
+            "feed": "bot",
+            "str": 1.0,
+            "why": "consistent"
+          }
+        ],
+        "no": null
+      }
+    }
+  ],
+  "expect": {
+    "ver": "2",
+    "bot": 0.5,
+    "proxy": 0.5,
+    "auto": 0.5,
+    "reasons": [
+      {
+        "m": "clock",
+        "eff": 0.0
+      }
+    ]
+  }
+}

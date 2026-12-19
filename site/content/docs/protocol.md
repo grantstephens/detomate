@@ -123,11 +123,11 @@ The heavy puzzle is memory-hard: it fills `2^mem` blocks of 32 bytes with a hash
 
 ## `P/continue` (no script)
 
-`GET P/continue?l=<load>&r=<path>`. The check page includes a `<noscript>` meta refresh to this URL after five seconds. For an unknown or expired load the answer is `410` with a short HTML page. Otherwise the visitor, who cannot run puzzles, is judged on the passive signals plus which sub-resources were fetched. A pass gets the cookie and a `302` to `r`; a gate redirect is a `302`; a refusal is a `403` page. `r` must be a single-slash path (no `//`, no backslash, no scheme, at most 2048 bytes), otherwise it becomes `/`.
+`GET P/continue?l=<load>&r=<path>`. The check page includes a `<noscript>` meta refresh to this URL after five seconds. For an unknown or expired load the answer is `410` with a short HTML page. Otherwise the visitor, who cannot run puzzles, is judged on the passive signals plus which sub-resources were fetched. A pass gets the cookie and a `302` to `r` (unless `[guard] noscript = "refuse"`: then it never issues a pass and answers with a `403` page saying a browser with JavaScript is required); a gate redirect is a `302`; a refusal is a `403` page. `r` must be a single-slash path (no `//`, no backslash, no scheme, at most 2048 bytes), otherwise it becomes `/`.
 
 ## Pass notes
 
-A pass note is a signed, expiring proof of admission. It carries a band from 0 to 3 (0 below `low`, 1 up to the middle of `low` to `high`, 2 up to `high`, 3 above), an expiry from `pass_ttl_secs`, and a coarse hash of the device and operating system classes. `POST P/api/verify` with `{"v":1,"pass":"<note>"}` returns `{"v":1,"ok":true,"band":1,"exp":1767225600}` or `{"v":1,"ok":false}`, and never says why. A note proves admission only to the site that issued it. A gate token is a pass note with a 300 second lifetime, appended to a redirect gate's URL as `detomate_token`.
+A pass note is a signed, expiring proof of admission. It carries a band from 0 to 3 (0 below `low`, 1 up to the middle of `low` to `high`, 2 up to `high`, 3 above), an expiry from `pass_ttl_secs`, and a coarse hash of the device and operating system classes and a hash of the client's network. `P/check` accepts a note only from a request whose device class and network match, and for at most `pass_max_uses` (default 300) requests. `POST P/api/verify` with `{"v":1,"pass":"<note>"}` returns `{"v":1,"ok":true,"band":1,"exp":1767225600}` or `{"v":1,"ok":false}`, and never says why. A note proves admission only to the site that issued it. A gate token is a pass note with a 300 second lifetime, appended to a redirect gate's URL as `detomate_token`.
 
 ## Errors
 

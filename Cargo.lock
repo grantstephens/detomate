@@ -180,6 +180,7 @@ version = "0.0.0"
 dependencies = [
  "detomate-core",
  "detomate-proto",
+ "serde_json",
 ]
 
 [[package]]

@@ -8,7 +8,6 @@ pub mod clock_tz_consistency;
 pub mod hardware_probes;
 pub mod hash_rate_vs_device;
 pub mod heavy_rate_vs_device;
-pub mod heavy_rate_vs_probe;
 pub mod hidden_url_timing;
 pub mod latency_probe;
 pub mod resource_fetch_coherence;
@@ -26,7 +25,6 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(hash_rate_vs_device::HashRateVsDevice::new()),
         Box::new(clock_tz_consistency::ClockTzConsistency::new()),
         Box::new(hidden_url_timing::HiddenUrlTiming::new()),
-        Box::new(heavy_rate_vs_probe::HeavyRateVsProbe::new()),
         Box::new(heavy_rate_vs_device::HeavyRateVsDevice::new()),
         Box::new(latency_probe::LatencyProbe::new()),
         Box::new(upload_vs_network::UploadVsNetwork::new()),

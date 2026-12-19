@@ -49,6 +49,8 @@ const TYP_PASS: &str = "pass";
 const DOMAIN_CHALLENGE: &[u8] = b"detomate/v1/challenge-sign";
 const DOMAIN_PASS: &[u8] = b"detomate/v1/pass-sign";
 const DOMAIN_HW: &[u8] = b"detomate/v1/hw-class";
+const DOMAIN_ASN: &[u8] = b"detomate/v1/asn-bind";
+const DOMAIN_LABEL: &[u8] = b"detomate/v1/label-sign";
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -115,6 +117,7 @@ struct PassWire {
     iat: u64,
     exp: u64,
     hw: [u8; 16],
+    asn: [u8; 16],
 }
 
 /// A verified, unexpired challenge.
@@ -170,6 +173,8 @@ pub struct Pass {
     pub exp: u64,
     /// Hardware-class hash (see [`TokenService::hw_class_hash`]).
     pub hw: [u8; 16],
+    /// Network hash (see [`TokenService::asn_hash`]).
+    pub asn: [u8; 16],
 }
 
 /// Issues and checks tokens against one [`Storage`].
@@ -316,12 +321,15 @@ impl TokenService {
         })
     }
 
-    /// Issue a pass note: only a score band, the times and a hardware-class hash.
-    /// `ttl_secs` must be in `1..=`[`MAX_PASS_TTL_SECS`] and `band` at most [`MAX_BAND`].
+    /// Issue a pass note: a score band, the times and two keyed hashes that bind it to the
+    /// client it was issued to (hardware class and network, see [`TokenService::hw_class_hash`] and
+    /// [`TokenService::asn_hash`]). `ttl_secs` must be in `1..=`[`MAX_PASS_TTL_SECS`] and `band` at
+    /// most [`MAX_BAND`].
     pub fn issue_pass(
         &self,
         band: u8,
         hw_class_hash: [u8; 16],
+        asn_hash: [u8; 16],
         ttl_secs: u64,
         now_unix: u64,
     ) -> Result<String, TokenError> {
@@ -341,6 +349,7 @@ impl TokenService {
             iat: now_unix,
             exp,
             hw: hw_class_hash,
+            asn: asn_hash,
         };
         seal(&*self.key(DOMAIN_PASS)?, &wire)
     }
@@ -365,7 +374,22 @@ impl TokenService {
             iat: w.iat,
             exp: w.exp,
             hw: w.hw,
+            asn: w.asn,
         })
+    }
+
+    /// Count one use of a verified pass note against `max_uses`. `note` must be the string `pass`
+    /// was verified from; the count is kept under its hash until the note expires. `true` while the
+    /// note has uses left (this one included), `false` once the budget is spent.
+    pub fn spend_pass(
+        &self,
+        note: &str,
+        pass: &Pass,
+        max_uses: u32,
+        now_unix: u64,
+    ) -> Result<bool, TokenError> {
+        let key: [u8; 32] = Sha256::digest(note.as_bytes()).into();
+        Ok(self.storage.count_use(key, max_uses, pass.exp, now_unix)?)
     }
 
     /// Hash coarse hardware features to 16 bytes, keyed by this deployment's secret so
@@ -375,6 +399,28 @@ impl TokenService {
         let mut out = [0u8; 16];
         out.copy_from_slice(&mac[..16]);
         Ok(out)
+    }
+
+    /// Keyed hash of a client's ASN (`None` hashes as 0), the network half of a pass note's
+    /// binding. Stable until the secret is rotated.
+    pub fn asn_hash(&self, asn: Option<u32>) -> Result<[u8; 16], TokenError> {
+        let mac = hmac(&*self.key(DOMAIN_ASN)?, &asn.unwrap_or(0).to_be_bytes());
+        let mut out = [0u8; 16];
+        out.copy_from_slice(&mac[..16]);
+        Ok(out)
+    }
+
+    /// The first 8 bytes of a keyed MAC over `data` under a subkey of its own (development labels).
+    pub fn label_mac(&self, data: &[u8]) -> Result<[u8; 8], TokenError> {
+        let mac = hmac(&*self.key(DOMAIN_LABEL)?, data);
+        let mut out = [0u8; 8];
+        out.copy_from_slice(&mac[..8]);
+        Ok(out)
+    }
+
+    /// Whether `mac` is [`TokenService::label_mac`] of `data`, compared in constant time.
+    pub fn label_mac_ok(&self, data: &[u8], mac: &[u8]) -> Result<bool, TokenError> {
+        Ok(bool::from(self.label_mac(data)?.ct_eq(mac)))
     }
 }
 

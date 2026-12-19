@@ -70,6 +70,17 @@ impl Storage for FileSecretStorage {
     ) -> Result<bool, StorageError> {
         self.replay.insert_if_absent(key, expires_at_unix, now_unix)
     }
+
+    fn count_use(
+        &self,
+        key: [u8; 32],
+        max_uses: u32,
+        expires_at_unix: u64,
+        now_unix: u64,
+    ) -> Result<bool, StorageError> {
+        self.replay
+            .count_use(key, max_uses, expires_at_unix, now_unix)
+    }
 }
 
 fn to_io(e: StorageError) -> io::Error {

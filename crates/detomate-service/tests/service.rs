@@ -13,7 +13,7 @@ use detomate_core::{Gate, GateAction, GateCost, GateRequest, GateSet};
 use detomate_pow::{HeavyPuzzle, Puzzle};
 use detomate_service::app::build;
 use detomate_service::config::Config;
-use detomate_service::flow::PeerInfo;
+use detomate_service::flow::{Flow, PeerInfo};
 use hmac::{Hmac, KeyInit, Mac};
 use http::{HeaderMap, Request, StatusCode};
 use serde_json::{Value, json};
@@ -55,9 +55,10 @@ low = 0.49
 high = 0.9
 "#;
 
-/// A clean client scores 0.5 at the probe (pass line 0.49) and so reaches the heavy stage, where
-/// `heavy_rate_vs_probe` is the only module that can move it. The puzzles are tiny: 4 bits x 8
-/// at stage 2, 2 bits x 2 over 1024 blocks at stage 3.
+/// A client that never hit the hidden URL has a little bot evidence at the probe (over
+/// `probe_pass_bot_nats`, under `high`), so it is sent on to the heavy stage. The puzzles are tiny:
+/// 4 bits x 8 at stage 2, 2 bits x 2 over 1024 blocks at stage 3. What the funnel decides after the
+/// heavy answer is up to the gates: the evidence is still there, so only a gate can let it in.
 const HEAVY: &str = r#"
 [net]
 trusted_proxies = ["10.0.0.0/8"]
@@ -71,7 +72,7 @@ mem_log2 = 10
 count = 2
 min_bits = 2
 max_bits = 2
-[engine.modules.heavy_rate_vs_probe]
+[engine.modules.hidden_url_timing]
 mode = "on"
 [engine.threshold.explicit]
 low = 0.42
@@ -105,6 +106,8 @@ const SKIP_TO_GATE: &str = r#"
 trusted_proxies = ["10.0.0.0/8"]
 [engine]
 min_stage_to_skip_to_gate = "passive"
+# One module is enough to refuse at the first stage here (the default asks for two).
+passive_refuse_min_modules = 1
 [engine.modules.asn_geo_rdns]
 mode = "on"
 [engine.threshold.explicit]
@@ -116,6 +119,10 @@ const CDN_CLEAN: &str = r#"
 [net]
 mode = "cdn"
 trusted_proxies = ["10.0.0.0/8"]
+[engine]
+# Only listed modules may count evidence that a client looks human; a client with no evidence sits
+# at 0.5, above any `low`.
+human_credit_modules = ["tls_ua_coherence"]
 [engine.modules.tls_ua_coherence]
 mode = "on"
 [engine.threshold.explicit]
@@ -127,6 +134,7 @@ struct Env {
     dir: tempfile::TempDir,
     clock: Arc<AtomicU64>,
     router: Router,
+    flow: Arc<Flow>,
 }
 
 impl Env {
@@ -137,8 +145,13 @@ impl Env {
     fn with_gates(toml: &str, gates: GateSet) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let clock = Arc::new(AtomicU64::new(T0));
-        let router = router_in(dir.path(), toml, &clock, gates);
-        Self { dir, clock, router }
+        let (router, flow) = router_in(dir.path(), toml, &clock, gates);
+        Self {
+            dir,
+            clock,
+            router,
+            flow,
+        }
     }
 
     /// The same deployment after a process restart: same files, fresh memory.
@@ -146,8 +159,13 @@ impl Env {
         let dir = tempfile::tempdir().unwrap();
         std::fs::copy(self.dir.path().join("secret"), dir.path().join("secret")).unwrap();
         let clock = self.clock.clone();
-        let router = router_in(dir.path(), toml, &clock, GateSet::default());
-        Self { dir, clock, router }
+        let (router, flow) = router_in(dir.path(), toml, &clock, GateSet::default());
+        Self {
+            dir,
+            clock,
+            router,
+            flow,
+        }
     }
 
     fn advance(&self, ms: u64) {
@@ -178,11 +196,12 @@ impl Env {
     }
 
     async fn post(&self, uri: &str, peer: &str, body: &Value) -> Resp {
+        // A browser sends the same user agent on every request; a pass note is bound to it.
         self.send(request(
             "POST",
             uri,
             peer,
-            &[],
+            &[("user-agent", CHROME)],
             serde_json::to_vec(body).unwrap(),
         ))
         .await
@@ -200,7 +219,12 @@ impl Env {
     }
 }
 
-fn router_in(dir: &Path, toml: &str, clock: &Arc<AtomicU64>, gates: GateSet) -> Router {
+fn router_in(
+    dir: &Path,
+    toml: &str,
+    clock: &Arc<AtomicU64>,
+    gates: GateSet,
+) -> (Router, Arc<Flow>) {
     std::fs::write(dir.join("ip2asn.tsv"), TSV).unwrap();
     std::fs::write(dir.join("edge.key"), EDGE_KEY).unwrap();
     std::fs::create_dir_all(dir.join("assets")).unwrap();
@@ -217,9 +241,8 @@ fn router_in(dir: &Path, toml: &str, clock: &Arc<AtomicU64>, gates: GateSet) -> 
         c.record.dir = Some(dir.join("record"));
     }
     let clock = clock.clone();
-    build(c, Arc::new(move || clock.load(Ordering::SeqCst)), gates)
-        .unwrap()
-        .router
+    let built = build(c, Arc::new(move || clock.load(Ordering::SeqCst)), gates).unwrap();
+    (built.router, built.flow)
 }
 
 fn request(
@@ -340,6 +363,28 @@ fn cookie_pair(r: &Resp) -> String {
         .to_owned()
 }
 
+/// Lets in whoever reaches it. Costs `Medium`, so only a client that paid the heavy puzzle does.
+struct AllowGate;
+
+impl Gate for AllowGate {
+    fn name(&self) -> &str {
+        "allow"
+    }
+
+    fn cost(&self) -> GateCost {
+        GateCost::Medium
+    }
+
+    fn handle(&self, _: &GateRequest) -> GateAction {
+        GateAction::Allow
+    }
+}
+
+/// A deployment where whoever pays the heavy puzzle is let in.
+fn paid_env(toml: &str) -> Env {
+    Env::with_gates(toml, GateSet::new(vec![Box::new(AllowGate)]))
+}
+
 struct RedirectGate;
 
 impl Gate for RedirectGate {
@@ -370,7 +415,7 @@ async fn clean_request_passes_with_score_headers() {
     let r = env.get("/__detomate/check", PROXY, &h).await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.header("x-detomate-trust"), Some("full"));
-    assert_eq!(r.header("x-detomate-verdict"), Some("1"));
+    assert_eq!(r.header("x-detomate-verdict"), Some("2"));
     assert_eq!(
         r.header("x-detomate-reasons"),
         Some("tls_ua_coherence:-0.08")
@@ -688,7 +733,7 @@ async fn interstitial_flow_passes_and_sets_the_admission_cookie() {
         .await;
     assert_eq!(ok.status, StatusCode::OK);
     assert_eq!(ok.header("x-detomate-pass"), Some("1"));
-    assert_eq!(ok.header("x-detomate-band"), Some("0"));
+    assert_eq!(ok.header("x-detomate-band"), Some("1"));
     let tampered = pair.replace('.', ".A");
     assert_eq!(
         env.check("/page", &[("cookie", &tampered)]).await.status,
@@ -719,7 +764,7 @@ async fn interstitial_flow_passes_and_sets_the_admission_cookie() {
         .json();
     assert_eq!(
         (v["ok"].clone(), v["band"].clone(), v["exp"].clone()),
-        (json!(true), json!(0), body["exp"].clone())
+        (json!(true), json!(1), body["exp"].clone())
     );
     let bad = env
         .post(
@@ -1043,7 +1088,7 @@ async fn record_mode_shows_what_the_server_injected() {
     let toml = format!("{PROBE_PASS}\n[record]\ndir = \"x\"\n");
     let env = Env::new(&toml);
     let probe = env
-        .check("/", &[("x-detomate-label", "human-1")])
+        .check("/", &[("x-detomate-label", "test-1")])
         .await
         .challenge();
     env.advance(40);
@@ -1054,7 +1099,7 @@ async fn record_mode_shows_what_the_server_injected() {
             "POST",
             "/__detomate/api/answer",
             BROWSER,
-            &[("x-detomate-label", "human-1")],
+            &[("x-detomate-label", "test-1")],
             serde_json::to_vec(&answer_body(&probe, "widget", &s0(), s1())).unwrap(),
         ))
         .await;
@@ -1074,7 +1119,7 @@ async fn record_mode_shows_what_the_server_injected() {
     assert_eq!(lines.len(), 2);
     assert_eq!(
         (lines[0]["stage"].clone(), lines[0]["label"].clone()),
-        (json!("passive"), json!("human-1"))
+        (json!("passive"), json!("test-1"))
     );
     let cli = &lines[1]["cli"];
     assert_eq!(cli["clock_tz_consistency"]["srv_dt_ms"], 100);
@@ -1084,10 +1129,13 @@ async fn record_mode_shows_what_the_server_injected() {
         cli["resource_fetch_coherence"].is_null(),
         "the widget has no sub-resource links, so it gets no html age: {cli}"
     );
-    // 8 solutions of 5 bits, bracketed by the hidden hit and the answer: 60 ms.
+    // The work the solver did (the last nonce plus one, derived by the server), over the 60 ms
+    // between the hidden hit and the answer.
+    let hashes = cli["hash_rate_vs_device"]["hashes"].as_f64().unwrap();
+    assert!(hashes >= 8.0);
     assert_eq!(
-        cli["hash_rate_vs_device"]["hps"],
-        8.0 * 32.0 / (60.0 / 1000.0)
+        cli["hash_rate_vs_device"]["hps"].as_f64().unwrap(),
+        hashes / (60.0 / 1000.0)
     );
 }
 
@@ -1161,13 +1209,14 @@ admin_token = "sekrit"
 min_bits = 4
 max_bits = 4
 [heavy]
+target_ms = 1
 mem_log2 = 10
 count = 2
 min_bits = 2
 max_bits = 8
 [engine.modules.asn_geo_rdns]
 mode = "on"
-[engine.modules.heavy_rate_vs_probe]
+[engine.modules.hidden_url_timing]
 mode = "on"
 [engine.threshold.explicit]
 low = 0.42
@@ -1228,8 +1277,8 @@ proxy_bits_per_nat = 0.0
 }
 
 #[tokio::test]
-async fn a_client_that_hashes_as_it_did_before_passes_the_heavy_stage() {
-    let env = Env::new(HEAVY);
+async fn a_client_that_pays_the_heavy_puzzle_is_let_in_by_the_gate() {
+    let env = paid_env(HEAVY);
     let (_, r) = probe_answered(&env, "interstitial").await;
     // Still in the funnel: no note, no cookie, nothing counted yet.
     assert!(r.header("set-cookie").is_none());
@@ -1290,15 +1339,16 @@ async fn a_client_that_hashes_as_it_did_before_passes_the_heavy_stage() {
         .await;
     assert_eq!(ok.status, StatusCode::OK);
     let m = mix(&env).await;
+    // The gate that let it in is where a client that paid the puzzle ends up.
     assert_eq!(
-        (m["total"].clone(), m["passed_heavy"].clone()),
+        (m["total"].clone(), m["gated"].clone()),
         (json!(1), json!(1.0))
     );
 }
 
 #[tokio::test]
 async fn the_widget_gets_the_note_in_json_without_a_cookie() {
-    let env = Env::new(HEAVY);
+    let env = paid_env(HEAVY);
     let (_, r) = probe_answered(&env, "widget").await;
     let next = r.json();
     let (p, nonces) = solve_heavy(&next);
@@ -1419,7 +1469,7 @@ async fn a_probe_answer_that_ended_the_funnel_cannot_be_resubmitted_to_heavy() {
 
 #[tokio::test]
 async fn challenges_only_work_at_their_own_stage() {
-    let env = Env::new(HEAVY);
+    let env = paid_env(HEAVY);
     let (probe, r) = probe_answered(&env, "widget").await;
     let next = r.json();
     let (p, nonces) = solve_heavy(&next);
@@ -1480,7 +1530,7 @@ async fn challenges_only_work_at_their_own_stage() {
 
 #[tokio::test]
 async fn a_wrong_heavy_answer_burns_nothing_and_a_right_one_only_counts_once() {
-    let env = Env::new(HEAVY);
+    let env = paid_env(&HEAVY.replace("[heavy]\n", "[heavy]\nmax_wrong_answers = 8\n"));
     let (_, r) = probe_answered(&env, "widget").await;
     let next = r.json();
     let (p, nonces) = solve_heavy(&next);
@@ -1517,7 +1567,7 @@ async fn a_wrong_heavy_answer_burns_nothing_and_a_right_one_only_counts_once() {
 
 #[tokio::test]
 async fn a_heavy_answer_has_as_long_as_its_challenge_not_as_long_as_the_load() {
-    let env = Env::new(HEAVY);
+    let env = paid_env(HEAVY);
     let probe = env.check("/", &[]).await.challenge();
     // Close to the end of the probe challenge's life; the load is as old.
     env.advance(250_000);
@@ -1546,7 +1596,7 @@ async fn a_heavy_answer_has_as_long_as_its_challenge_not_as_long_as_the_load() {
 
 #[tokio::test]
 async fn heavy_requests_are_bounded_and_versioned() {
-    let env = Env::new(HEAVY);
+    let env = paid_env(HEAVY);
     let big = format!(
         r#"{{"v":1,"mode":"widget","load":"{}","chal":"x","nonces":[]}}"#,
         "a".repeat(5000)
@@ -1597,7 +1647,7 @@ async fn heavy_requests_are_bounded_and_versioned() {
 #[tokio::test]
 async fn the_heavy_answer_is_recorded_with_what_the_server_injected() {
     let toml = format!("{HEAVY}\n[record]\ndir = \"x\"\n");
-    let env = Env::new(&toml);
+    let env = paid_env(&toml);
     let (_, r) = probe_answered(&env, "widget").await;
     let next = r.json();
     let (p, nonces) = solve_heavy(&next);
@@ -1625,11 +1675,20 @@ async fn the_heavy_answer_is_recorded_with_what_the_server_injected() {
     let cli = &lines[2]["cli"];
     // What the probe was scored on is scored again, with the heavy evidence added.
     assert_eq!(cli["clock_tz_consistency"]["ts1"], 101);
-    assert_eq!(cli["hash_rate_vs_device"]["hps"], PROBE_HPS);
-    let rate = &cli["heavy_rate_vs_probe"];
-    assert_eq!(rate["probe_hps"], PROBE_HPS);
+    // The stage-2 rate is the work actually done over the 100 ms of the solve, and the work is
+    // recorded next to it.
+    let done = cli["hash_rate_vs_device"]["hashes"].as_f64().unwrap();
+    assert!(done >= 1.0);
+    assert_eq!(
+        cli["hash_rate_vs_device"]["hps"].as_f64().unwrap(),
+        done / 0.1
+    );
     let hashes = detomate_pow::heavy_hashes(&p, &nonces).unwrap();
-    assert_eq!(rate["heavy_hps"], hashes / (ms as f64 / 1000.0));
+    assert_eq!(
+        cli["heavy_rate_vs_device"]["heavy_hps"],
+        hashes / (ms as f64 / 1000.0)
+    );
+    assert!(cli.get("heavy_rate_vs_probe").is_none());
 }
 
 // ---- no script ----
@@ -1651,7 +1710,7 @@ async fn continue_passes_a_client_that_fetched_the_page_resources() {
     .await;
     env.advance(5_000);
     let uri = format!("/__detomate/continue?l={load}&r=%2Fpage%3Fa%3Db");
-    let r = env.get(&uri, BROWSER, &[]).await;
+    let r = env.get(&uri, BROWSER, &[("user-agent", CHROME)]).await;
     assert_eq!(r.status, StatusCode::FOUND, "{}", r.text());
     assert_eq!(r.header("location"), Some("/page?a=b"));
     let cookie = r.header("set-cookie").unwrap();
@@ -2229,7 +2288,7 @@ async fn heavy_next(env: &Env) -> (Value, String) {
 
 #[tokio::test]
 async fn the_upload_budget_grows_with_the_clients_round_trips() {
-    let env = Env::new(HEAVY);
+    let env = paid_env(HEAVY);
     let probe = env.check("/", &[]).await.challenge();
     env.advance(100);
     let mut s1 = s1();
@@ -2282,7 +2341,7 @@ async fn heavy_next_sized(env: &Env, bytes: u64) -> (Value, String) {
 
 #[tokio::test]
 async fn sequential_chunks_are_accepted_within_the_remaining_bytes_and_the_17th_is_replayed() {
-    let env = Env::new(&with_record(&heavy_up_big()));
+    let env = paid_env(&with_record(&heavy_up_big()));
     let (next, api) = heavy_next_sized(&env, 1_048_576).await;
     let r = upload_bytes(&env, &api, 32768).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text());
@@ -2325,7 +2384,7 @@ async fn sequential_chunks_are_accepted_within_the_remaining_bytes_and_the_17th_
 
 #[tokio::test]
 async fn a_chunk_over_the_bytes_still_allowed_is_too_large() {
-    let env = Env::new(&heavy_up());
+    let env = paid_env(&heavy_up());
     let (_, api) = heavy_next(&env).await;
     assert_eq!(
         upload_bytes(&env, &api, 3000).await.status,
@@ -2356,7 +2415,7 @@ async fn a_chunk_over_the_bytes_still_allowed_is_too_large() {
 
 #[tokio::test]
 async fn the_loads_upload_time_is_the_sum_of_chunk_transfers_not_the_gaps_between() {
-    let env = Env::new(&with_record(&heavy_up_big()));
+    let env = paid_env(&with_record(&heavy_up_big()));
     let (next, api) = heavy_next_sized(&env, 1_048_576).await;
     // Chunk 1: timed from its headers to its last data: 100 + 40 ms.
     let r = upload_chunks(&env, &api, &[(1000, 100), (1000, 40)]).await;
@@ -2387,7 +2446,7 @@ async fn the_loads_upload_time_is_the_sum_of_chunk_transfers_not_the_gaps_betwee
 
 #[tokio::test]
 async fn an_over_long_upload_is_too_large_and_records_nothing() {
-    let env = Env::new(&with_record(&heavy_up()));
+    let env = paid_env(&with_record(&heavy_up()));
     let (next, api) = heavy_next(&env).await;
     // Declared: refused before anything is read.
     let r = upload_bytes(&env, &api, 4097).await;
@@ -2418,7 +2477,7 @@ async fn an_over_long_upload_is_too_large_and_records_nothing() {
 
 #[tokio::test]
 async fn only_a_load_with_a_heavy_challenge_takes_an_upload() {
-    let env = Env::new(&heavy_up());
+    let env = paid_env(&heavy_up());
     // A probe that was never answered.
     let probe = env.check("/", &[]).await.challenge();
     let load = probe["load"].as_str().unwrap();
@@ -2451,7 +2510,7 @@ async fn with_uploads_off_the_heavy_next_has_no_up_and_the_endpoint_is_unknown()
 
 #[tokio::test]
 async fn upload_timing_comes_from_the_service_clock_per_chunk() {
-    let env = Env::new(&with_record(&heavy_up()));
+    let env = paid_env(&with_record(&heavy_up()));
     let (next, api) = heavy_next(&env).await;
     // The clock starts when the headers are handled, so the 100 ms before the first data count; the
     // last chunk ends it. A short body (3000 of 4096) records what arrived.
@@ -2481,7 +2540,7 @@ async fn upload_timing_comes_from_the_service_clock_per_chunk() {
 
 #[tokio::test]
 async fn the_heavy_answer_carries_chunk_spacing_without_pings() {
-    let env = Env::new(&with_record(&heavy_up_big()));
+    let env = paid_env(&with_record(&heavy_up_big()));
     let (next, api) = heavy_next_sized(&env, 1_048_576).await;
     // 70 ms after the issue the first chunk starts (gap 70); its body takes 0 ms (buffered).
     env.advance(70);
@@ -2511,7 +2570,7 @@ async fn the_heavy_answer_carries_chunk_spacing_without_pings() {
 
 #[tokio::test]
 async fn the_heavy_answer_without_chunks_has_no_chunk_spacing_keys() {
-    let env = Env::new(&with_record(&heavy_up()));
+    let env = paid_env(&with_record(&heavy_up()));
     let (next, _) = heavy_next(&env).await;
     let (_, nonces) = solve_heavy(&next);
     env.advance(500);
@@ -2538,7 +2597,7 @@ async fn the_heavy_answer_is_scored_the_same_whatever_the_upload_did() {
         (Some(10), None),
         (None, None),
     ] {
-        let env = Env::new(&heavy_up());
+        let env = paid_env(&heavy_up());
         let (next, api) = heavy_next(&env).await;
         if let Some(n) = upload {
             assert_eq!(
@@ -2570,7 +2629,7 @@ async fn the_heavy_answer_is_scored_the_same_whatever_the_upload_did() {
 
 #[tokio::test]
 async fn up_ms_is_bounded_and_nothing_else_is_taken_for_it() {
-    let env = Env::new(&heavy_up());
+    let env = paid_env(&heavy_up());
     let (next, _) = heavy_next(&env).await;
     let (_, nonces) = solve_heavy(&next);
     for bad in [
@@ -2589,4 +2648,643 @@ async fn up_ms_is_bounded_and_nothing_else_is_taken_for_it() {
             "{bad}"
         );
     }
+}
+
+// ---- hardening: pass-note binding, heavy limits, record rules, labels ----
+
+const MOBILE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+
+/// A check as a proxy sends it: the client's address, user agent and extra headers.
+async fn check_as(env: &Env, ip: &str, ua: &str, extra: &[(&str, &str)]) -> Resp {
+    let mut h = vec![
+        ("x-forwarded-for", ip),
+        ("x-forwarded-uri", "/"),
+        ("user-agent", ua),
+    ];
+    h.extend_from_slice(extra);
+    env.get("/__detomate/check", PROXY, &h).await
+}
+
+/// Walk the interstitial flow as `BROWSER` with `CHROME` and return the `name=value` pass cookie.
+async fn pass_cookie(env: &Env) -> String {
+    let probe = env.check("/page", &[]).await.challenge();
+    env.advance(50);
+    hit_hidden(env, &probe).await;
+    env.advance(50);
+    let r = env
+        .post(
+            ANSWER,
+            BROWSER,
+            &answer_body(&probe, "interstitial", &s0(), s1()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json()["next"], "pass");
+    cookie_pair(&r)
+}
+
+#[tokio::test]
+async fn a_pass_note_only_works_for_the_browser_class_and_network_it_was_issued_to() {
+    let env = Env::new(PROBE_PASS);
+    let cookie = pass_cookie(&env).await;
+    let with = [("cookie", cookie.as_str())];
+    assert_eq!(
+        check_as(&env, BROWSER, CHROME, &with)
+            .await
+            .header("x-detomate-pass"),
+        Some("1")
+    );
+    // Another device class (a phone) with the same cookie is challenged again.
+    let r = check_as(&env, BROWSER, MOBILE, &with).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert!(r.header("x-detomate-pass").is_none());
+    // So is the same browser on another network (a different ASN).
+    let r = check_as(&env, HOME_IP, CHROME, &with).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    let r = check_as(&env, HOSTING_IP, CHROME, &with).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    // And back on the original one it still works.
+    assert_eq!(
+        check_as(&env, BROWSER, CHROME, &with).await.status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_pass_note_runs_out_of_uses() {
+    let toml = PROBE_PASS.replace("[service]\n", "[service]\npass_max_uses = 3\n");
+    let env = Env::new(&toml);
+    let cookie = pass_cookie(&env).await;
+    let with = [("cookie", cookie.as_str())];
+    for i in 0..3 {
+        let r = check_as(&env, BROWSER, CHROME, &with).await;
+        assert_eq!(r.header("x-detomate-pass"), Some("1"), "use {i}");
+    }
+    let r = check_as(&env, BROWSER, CHROME, &with).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "the fourth use");
+    // Waiting does not refill it; a fresh pass does.
+    env.advance(60_000);
+    assert_eq!(
+        check_as(&env, BROWSER, CHROME, &with).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let fresh = pass_cookie(&env).await;
+    assert_eq!(
+        check_as(&env, BROWSER, CHROME, &[("cookie", fresh.as_str())])
+            .await
+            .header("x-detomate-pass"),
+        Some("1")
+    );
+}
+
+#[tokio::test]
+async fn a_load_is_dropped_after_two_wrong_heavy_answers() {
+    let env = paid_env(HEAVY);
+    let (_, r) = probe_answered(&env, "widget").await;
+    let next = r.json();
+    assert_eq!(next["next"], "heavy");
+    let (p, nonces) = solve_heavy(&next);
+    let wrong = heavy_body(&next, "widget", &[]);
+    for _ in 0..2 {
+        assert_eq!(
+            error_of(&env.post(HEAVY_API, BROWSER, &wrong).await),
+            (StatusCode::UNPROCESSABLE_ENTITY, json!("bad_solution"))
+        );
+    }
+    // The right answer is too late: the load is gone (and its challenge, still valid, is spent).
+    env.advance(at_probe_rate_ms(&p, &nonces));
+    let good = heavy_body(&next, "widget", &nonces);
+    assert_eq!(
+        error_of(&env.post(HEAVY_API, BROWSER, &good).await),
+        (StatusCode::CONFLICT, json!("replayed"))
+    );
+}
+
+#[tokio::test]
+async fn a_full_set_of_verification_slots_answers_busy_instead_of_waiting() {
+    let env = paid_env(HEAVY);
+    let (_, r) = probe_answered(&env, "widget").await;
+    let next = r.json();
+    let (p, nonces) = solve_heavy(&next);
+    env.advance(at_probe_rate_ms(&p, &nonces));
+    let good = heavy_body(&next, "widget", &nonces);
+    let held = env
+        .flow
+        .heavy_permits
+        .clone()
+        .try_acquire_many_owned(2)
+        .unwrap();
+    let r = env.post(HEAVY_API, BROWSER, &good).await;
+    assert_eq!(error_of(&r), (StatusCode::TOO_MANY_REQUESTS, json!("busy")));
+    assert_eq!(r.header("retry-after"), Some("1"));
+    // Nothing was spent: with a slot free the same answer goes through.
+    drop(held);
+    let r = env.post(HEAVY_API, BROWSER, &good).await;
+    assert_eq!(r.json()["next"], "pass");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flood_of_bogus_heavy_answers_does_not_block_the_service() {
+    // A real puzzle (2^16 blocks) so that every verification takes real time.
+    let toml = HEAVY.replace("mem_log2 = 10", "mem_log2 = 16").replace(
+        "[heavy]\n",
+        "[heavy]\nmax_wrong_answers = 255\nverify_parallelism = 1\n",
+    );
+    let env = paid_env(&toml);
+    let (_, r) = probe_answered(&env, "widget").await;
+    let next = r.json();
+    assert_eq!(next["next"], "heavy");
+    let wrong = serde_json::to_vec(&heavy_body(&next, "widget", &[1, 2])).unwrap();
+    let mut floods = Vec::new();
+    for _ in 0..24 {
+        let router = env.router.clone();
+        let req = request("POST", HEAVY_API, BROWSER, &[], wrong.clone());
+        floods.push(tokio::spawn(async move {
+            router.oneshot(req).await.unwrap().status()
+        }));
+    }
+    let health = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        env.get("/__detomate/healthz", BROWSER, &[]),
+    )
+    .await
+    .expect("healthz answered while verifications were running");
+    assert_eq!(health.status, StatusCode::OK);
+    let mut busy = 0;
+    for f in floods {
+        let status = f.await.unwrap();
+        assert!(
+            status == StatusCode::UNPROCESSABLE_ENTITY || status == StatusCode::TOO_MANY_REQUESTS,
+            "{status}"
+        );
+        busy += usize::from(status == StatusCode::TOO_MANY_REQUESTS);
+    }
+    assert!(busy > 0, "with one slot, a burst of 24 is turned away");
+}
+
+/// The record's lines, none when nothing was written yet.
+fn lines_so_far(env: &Env) -> Vec<Value> {
+    let Ok(mut dir) = std::fs::read_dir(env.dir.path().join("record")) else {
+        return Vec::new();
+    };
+    let Some(Ok(file)) = dir.next() else {
+        return Vec::new();
+    };
+    std::fs::read_to_string(file.path())
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn only_declared_payload_keys_are_kept_and_nothing_over_4_kib() {
+    let env = Env::new(&with_record(PROBE_PASS));
+    let probe = env.check("/", &[]).await.challenge();
+    env.advance(50);
+    hit_hidden(&env, &probe).await;
+    env.advance(50);
+    let big = "x".repeat(5000);
+    let s0 = json!({
+        "clock_tz_consistency": {"ts0": 1, "p0": 2.0, "res": 0.1, "junk": "kept?", "deep": {"a": 1}},
+        "hardware_probes": {"nan": 255, "gl": {"renderer": big, "vendor": "v"}},
+        "latency_probe": {"rtts": [10.0, 11.0]},
+        "no_such_module": {"a": 1},
+        "hash_rate_vs_device": {"anything": 1},
+    });
+    let r = env
+        .post(ANSWER, BROWSER, &answer_body(&probe, "widget", &s0, s1()))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let lines = lines_so_far(&env);
+    let cli = &lines[1]["cli"];
+    let clock = cli["clock_tz_consistency"].as_object().unwrap();
+    for k in ["ts0", "p0", "res", "ts1", "p1", "srv_dt_ms"] {
+        assert!(clock.contains_key(k), "{k} in {clock:?}");
+    }
+    assert!(
+        !clock.contains_key("junk") && !clock.contains_key("deep"),
+        "{clock:?}"
+    );
+    assert!(
+        cli["hardware_probes"].is_null(),
+        "an oversize module is dropped whole"
+    );
+    assert_eq!(cli["latency_probe"]["rtts"], json!([10.0, 11.0]));
+    assert!(cli["no_such_module"].is_null());
+    assert!(cli["hash_rate_vs_device"].get("anything").is_none());
+    assert!(cli["hash_rate_vs_device"]["hps"].is_number());
+}
+
+#[tokio::test]
+async fn the_record_stops_at_its_daily_cap_and_healthz_says_so() {
+    let toml = format!("{PROBE_PASS}\n[record]\ndir = \"x\"\nmax_bytes_per_day = 6000\n");
+    let env = Env::new(&toml);
+    assert_eq!(
+        env.get("/__detomate/healthz", BROWSER, &[]).await.text(),
+        "ok"
+    );
+    for _ in 0..30 {
+        env.check("/", &[]).await;
+    }
+    let file = std::fs::read_dir(env.dir.path().join("record"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let size = std::fs::metadata(&file).unwrap().len();
+    assert!(size > 0 && size <= 6000, "{size}");
+    let h = env.get("/__detomate/healthz", BROWSER, &[]).await;
+    assert_eq!(h.status, StatusCode::OK);
+    assert!(h.text().contains("record_capped: true"), "{}", h.text());
+    // The next day starts clean.
+    env.advance(86_400_000);
+    assert_eq!(
+        env.get("/__detomate/healthz", BROWSER, &[]).await.text(),
+        "ok"
+    );
+}
+
+#[tokio::test]
+async fn the_render_call_of_a_challenge_page_writes_nothing_and_reuses_its_load() {
+    let env = Env::new(&with_record(PROBE_PASS));
+    let first = env.check("/page", &[]).await.challenge();
+    assert_eq!(lines_so_far(&env).len(), 1);
+    // The proxy asks again to fetch the body of its 401.
+    let second = env
+        .check("/page", &[("x-detomate-render", "1")])
+        .await
+        .challenge();
+    assert_eq!(
+        lines_so_far(&env).len(),
+        1,
+        "no second line for the same visit"
+    );
+    assert_eq!(
+        second["load"], first["load"],
+        "the visitor gets the recorded load"
+    );
+    assert_ne!(second["chal"], first["chal"]);
+    // Answering the page the visitor got links to the one recorded line.
+    env.advance(50);
+    hit_hidden(&env, &second).await;
+    env.advance(50);
+    let r = env
+        .post(
+            ANSWER,
+            BROWSER,
+            &answer_body(&second, "interstitial", &s0(), s1()),
+        )
+        .await;
+    assert_eq!(r.json()["next"], "pass", "{}", r.text());
+    let lines = lines_so_far(&env);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["run"], lines[1]["run"]);
+    assert_eq!(lines[0]["run"], first["load"]);
+    // The header does nothing from a peer that is not a trusted proxy.
+    let n = lines_so_far(&env).len();
+    env.get(
+        "/__detomate/check",
+        "192.0.2.77",
+        &[("user-agent", CHROME), ("x-detomate-render", "1")],
+    )
+    .await;
+    assert_eq!(lines_so_far(&env).len(), n + 1);
+}
+
+#[tokio::test]
+async fn lines_carry_run_src_rel_decision_and_price_and_unanswered_challenges_expire() {
+    let toml = with_record(HEAVY);
+    let env = paid_env(&toml);
+    let (probe, r) = probe_answered(&env, "widget").await;
+    let next = r.json();
+    assert_eq!(next["next"], "heavy");
+    let (p, nonces) = solve_heavy(&next);
+    env.advance(at_probe_rate_ms(&p, &nonces));
+    let r = env
+        .post(HEAVY_API, BROWSER, &heavy_body(&next, "widget", &nonces))
+        .await;
+    assert_eq!(r.json()["next"], "pass");
+    // Another visitor is challenged and never answers.
+    let ghost = env.check_as_other().await;
+    env.advance(301_000);
+    // Any request flushes what expired.
+    env.check("/", &[]).await;
+    let lines = lines_so_far(&env);
+    let run = probe["load"].clone();
+    let mine: Vec<&Value> = lines.iter().filter(|l| l["run"] == run).collect();
+    let stages: Vec<_> = mine.iter().map(|l| l["stage"].clone()).collect();
+    assert_eq!(stages, [json!("passive"), json!("probe"), json!("heavy")]);
+    let (passive, probe_line, heavy_line) = (mine[0], mine[1], mine[2]);
+    let rel = passive["rel"].as_str().unwrap();
+    let (version, hash) = rel.split_once('/').unwrap();
+    assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    assert!(
+        hash.len() == 8 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{rel}"
+    );
+    assert!(mine.iter().all(|l| l["rel"] == passive["rel"]));
+    // The passive line is the forward-auth check's; the answers come from the widget.
+    assert_eq!(
+        (
+            passive["src"].clone(),
+            probe_line["src"].clone(),
+            heavy_line["src"].clone()
+        ),
+        (json!("guard"), json!("widget"), json!("widget"))
+    );
+    assert_eq!(
+        (
+            passive["dec"].clone(),
+            probe_line["dec"].clone(),
+            heavy_line["dec"].clone()
+        ),
+        (json!("challenge"), json!("challenge"), json!("pass"))
+    );
+    // A line carries the puzzle it answers: none at the passive stage, stage 2 (4 bits x 8), then
+    // the heavy one (2 bits x 2 over 1024 blocks = 32 KiB), each with its solve time.
+    assert!(passive.get("price").is_none());
+    assert_eq!(
+        (
+            probe_line["price"]["bits"].clone(),
+            probe_line["price"]["count"].clone(),
+            probe_line["price"]["mem_kib"].clone()
+        ),
+        (json!(4), json!(8), json!(0))
+    );
+    assert_eq!(probe_line["price"]["ms"], 100);
+    assert_eq!(
+        (
+            heavy_line["price"]["bits"].clone(),
+            heavy_line["price"]["count"].clone(),
+            heavy_line["price"]["mem_kib"].clone()
+        ),
+        (json!(2), json!(2), json!(32))
+    );
+    assert!(heavy_line["price"]["ms"].is_number());
+    // The visitor that never answered is written as expired, with the puzzle and the stage.
+    let expired: Vec<&Value> = lines.iter().filter(|l| l["stage"] == "expired").collect();
+    assert_eq!(expired.len(), 1, "{expired:?}");
+    assert_eq!(expired[0]["run"], ghost);
+    assert_eq!(expired[0]["reached"], "probe");
+    assert_eq!(expired[0]["why"], "ttl");
+    assert_eq!(expired[0]["price"]["bits"], 4);
+    assert!(expired[0]["price"].get("ms").is_none());
+    assert_eq!(expired[0]["rel"], passive["rel"]);
+}
+
+impl Env {
+    /// A second visitor's check; returns the load of its challenge page.
+    async fn check_as_other(&self) -> Value {
+        let r = check_as(self, HOME_IP, MOBILE, &[]).await;
+        r.challenge()["load"].clone()
+    }
+}
+
+/// The `label_*` fields of the lines the record holds for visits that carried `header`.
+async fn labelled_line(env: &Env, header: &str) -> Value {
+    check_as(env, BROWSER, CHROME, &[("x-detomate-label", header)]).await;
+    lines_so_far(env).pop().unwrap()
+}
+
+fn label_cookie(r: &Resp) -> String {
+    cookie_pair(r).strip_prefix("dlabel=").unwrap().to_owned()
+}
+
+async fn post_label(env: &Env, kind: &str, device: &str, cookie: Option<&str>) -> Resp {
+    let body = serde_json::to_vec(&json!({"kind": kind, "device": device})).unwrap();
+    let cookie = cookie.map(|c| format!("dlabel={c}"));
+    let mut h = vec![("user-agent", CHROME)];
+    if let Some(c) = &cookie {
+        h.push(("cookie", c.as_str()));
+    }
+    env.send(request("POST", "/__detomate/api/label", BROWSER, &h, body))
+        .await
+}
+
+#[tokio::test]
+async fn forged_and_unsigned_labels_are_recorded_as_unverified() {
+    let env = Env::new(&with_record(PROBE_PASS));
+    let issued = post_label(&env, "human", "phone", None).await;
+    assert_eq!(issued.status, StatusCode::NO_CONTENT);
+    let value = label_cookie(&issued);
+    let parts: Vec<&str> = value.split('.').collect();
+    assert_eq!(parts[0], "human-phone");
+    assert!(
+        parts[1].len() == 12
+            && parts[1]
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    );
+    assert!(parts[2].len() == 16 && parts[2].bytes().all(|b| b.is_ascii_hexdigit()));
+    let set = issued.header("set-cookie").unwrap();
+    for attr in ["Path=/", "Max-Age=86400", "Secure", "SameSite=Lax"] {
+        assert!(set.contains(attr), "{set}");
+    }
+
+    // Signed: verified, with its kind, device and run.
+    let line = labelled_line(&env, &value).await;
+    assert_eq!(
+        (
+            line["label"].clone(),
+            line["label_ok"].clone(),
+            line["label_run"].clone()
+        ),
+        (json!("human-phone"), json!(true), json!(parts[1]))
+    );
+    assert!(line.get("label_bad").is_none());
+
+    // The same label with another device, another run or a damaged MAC is a forgery.
+    let forged = [
+        format!("human-desktop.{}.{}", parts[1], parts[2]),
+        format!("human-phone.aaaaaaaaaaaa.{}", parts[2]),
+        format!("human-phone.{}.{}", parts[1], "0".repeat(16)),
+        "human-phone".to_owned(),
+        "human-1".to_owned(),
+    ];
+    for f in &forged {
+        let line = labelled_line(&env, f).await;
+        assert_eq!(line["label_ok"], false, "{f}");
+        assert_eq!(line["label_bad"], true, "{f}");
+        assert!(
+            line.get("label").is_none() && line.get("label_run").is_none(),
+            "{f}"
+        );
+    }
+    // The configured prefix is kept as written, unverified.
+    let line = labelled_line(&env, "test-bot-curl").await;
+    assert_eq!(
+        (line["label"].clone(), line["label_ok"].clone()),
+        (json!("test-bot-curl"), json!(false))
+    );
+    assert!(line.get("label_bad").is_none());
+    // Without a header there are no label fields at all.
+    check_as(&env, BROWSER, CHROME, &[]).await;
+    let line = lines_so_far(&env).pop().unwrap();
+    for k in ["label", "label_ok", "label_run", "label_bad"] {
+        assert!(line.get(k).is_none(), "{k}");
+    }
+    // A label from another deployment (another secret) does not verify.
+    let other = Env::new(&with_record(PROBE_PASS));
+    let line = labelled_line(&other, &value).await;
+    assert_eq!(line["label_bad"], true);
+}
+
+#[tokio::test]
+async fn a_second_label_for_the_same_run_upgrades_it_and_each_client_gets_six_an_hour() {
+    let env = Env::new(&with_record(PROBE_PASS));
+    let first = post_label(&env, "calibrate", "tablet", None).await;
+    let first = label_cookie(&first);
+    let run = first.split('.').nth(1).unwrap().to_owned();
+    // calibrate -> human with the existing label keeps the run.
+    let upgraded = label_cookie(&post_label(&env, "human", "tablet", Some(&first)).await);
+    assert!(upgraded.starts_with("human-tablet."), "{upgraded}");
+    assert_eq!(upgraded.split('.').nth(1).unwrap(), run);
+    let line = labelled_line(&env, &upgraded).await;
+    assert_eq!(
+        (line["label_ok"].clone(), line["label_run"].clone()),
+        (json!(true), json!(run))
+    );
+    // Without a valid label, or from a forged one, it is a new run.
+    let fresh = label_cookie(&post_label(&env, "human", "tablet", None).await);
+    assert_ne!(fresh.split('.').nth(1).unwrap(), run);
+    let forged = format!("calibrate-tablet.{run}.{}", "0".repeat(16));
+    let other = label_cookie(&post_label(&env, "human", "tablet", Some(&forged)).await);
+    assert_ne!(other.split('.').nth(1).unwrap(), run);
+    // Human never goes back to calibrate under the same run.
+    let again = label_cookie(&post_label(&env, "calibrate", "tablet", Some(&upgraded)).await);
+    assert_ne!(again.split('.').nth(1).unwrap(), run);
+    // Five issues so far from this client; the sixth is the last.
+    assert_eq!(
+        post_label(&env, "human", "phone", None).await.status,
+        StatusCode::NO_CONTENT
+    );
+    let r = post_label(&env, "human", "phone", None).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(r.header("set-cookie").is_none());
+    // Another client is not affected, and the hour gives the first one its share back.
+    let r = env
+        .send(request(
+            "POST",
+            "/__detomate/api/label",
+            "192.0.2.77",
+            &[],
+            br#"{"kind":"human","device":"phone"}"#.to_vec(),
+        ))
+        .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    env.advance(3_600_000);
+    assert_eq!(
+        post_label(&env, "human", "phone", None).await.status,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn the_label_endpoint_checks_its_input_and_exists_only_when_recording() {
+    let env = Env::new(&with_record(PROBE_PASS));
+    for (kind, device) in [
+        ("bot", "phone"),
+        ("human", "watch"),
+        ("", ""),
+        ("Human", "phone"),
+    ] {
+        assert_eq!(
+            post_label(&env, kind, device, None).await.status,
+            StatusCode::BAD_REQUEST,
+            "{kind}/{device}"
+        );
+    }
+    let big =
+        serde_json::to_vec(&json!({"kind": "human", "device": "phone", "pad": "x".repeat(300)}))
+            .unwrap();
+    let r = env
+        .send(request("POST", "/__detomate/api/label", BROWSER, &[], big))
+        .await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let r = env
+        .send(request(
+            "POST",
+            "/__detomate/api/label",
+            BROWSER,
+            &[],
+            b"nope".to_vec(),
+        ))
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    // Not recording: no endpoint, no cookie.
+    let off = Env::new(PROBE_PASS);
+    let r = post_label(&off, "human", "phone", None).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert!(r.header("set-cookie").is_none());
+    // Not secure over plain http when configured so.
+    let plain = Env::new(
+        &with_record(&format!("{PROBE_PASS}\n"))
+            .replace("[service]\n", "[service]\ncookie_secure = false\n"),
+    );
+    let r = post_label(&plain, "human", "phone", None).await;
+    assert!(!r.header("set-cookie").unwrap().contains("Secure"));
+}
+
+#[tokio::test]
+async fn without_script_the_guard_can_refuse_to_issue_any_pass() {
+    // The same visit that `continue_passes_a_client_that_fetched_the_page_resources` lets through.
+    let visit = |toml: &'static str| async move {
+        let env = Env::new(toml);
+        let probe = env.check("/page?a=b", &[]).await.challenge();
+        let load = probe["load"].as_str().unwrap().to_owned();
+        for f in ["s.css", "b.js", "i.gif", "f.ico"] {
+            env.get(&format!("/__detomate/r/{load}/{f}"), BROWSER, &[])
+                .await;
+        }
+        env.get(
+            probe["hi"].as_str().unwrap(),
+            BROWSER,
+            &[("sec-fetch-dest", "image")],
+        )
+        .await;
+        env.advance(5_000);
+        env.get(
+            &format!("/__detomate/continue?l={load}&r=%2Fpage"),
+            BROWSER,
+            &[("user-agent", CHROME)],
+        )
+        .await
+    };
+    let allowed = visit(NO_SCRIPT).await;
+    assert_eq!(allowed.status, StatusCode::FOUND);
+    assert!(allowed.header("set-cookie").is_some());
+    const REFUSE: &str = r#"
+[net]
+trusted_proxies = ["10.0.0.0/8"]
+[guard]
+noscript = "refuse"
+[engine.modules.resource_fetch_coherence]
+mode = "on"
+[engine.threshold.explicit]
+low = 0.42
+high = 0.9
+"#;
+    let refused = visit(REFUSE).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert!(refused.header("set-cookie").is_none());
+    assert!(refused.header("location").is_none());
+    assert!(refused.text().contains("JavaScript"), "{}", refused.text());
+}
+
+#[tokio::test]
+async fn a_mirror_instance_marks_its_lines_and_never_expects_an_answer() {
+    let toml = format!("{PROBE_PASS}\n[record]\ndir = \"x\"\ncheck_src = \"mirror\"\n");
+    let env = Env::new(&toml);
+    env.check("/", &[]).await;
+    env.advance(301_000);
+    env.check("/", &[]).await;
+    let lines = lines_so_far(&env);
+    assert_eq!(lines.len(), 2);
+    assert!(
+        lines
+            .iter()
+            .all(|l| l["src"] == "mirror" && l["stage"] == "passive")
+    );
 }

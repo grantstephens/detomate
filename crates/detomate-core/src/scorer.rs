@@ -10,7 +10,11 @@ use serde::{Deserialize, Serialize};
 
 /// Verdict version carried by every output. Bump when any scoring constant
 /// (default `k`, `b0`, the silence factors, `MAX_CAP`, the formula) changes.
-pub const VERDICT_VERSION: &str = "1";
+/// "2": human-direction evidence counts only from human-credit modules.
+pub const VERDICT_VERSION: &str = "2";
+
+/// Appended to the `why` of a human-direction item that earned no credit.
+pub const NO_CREDIT_NOTE: &str = " (no credit: not a human-credit module)";
 
 /// Proxy-context constants.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -33,6 +37,8 @@ pub struct ScoreInput<'a> {
     pub mode: Mode,
     pub w: Option<f32>,
     pub cap: Option<f32>,
+    /// Whether this module's human-direction evidence lowers the score (`Config::human_credit`).
+    pub human_credit: bool,
     pub out: &'a ModuleOutput,
 }
 
@@ -70,9 +76,15 @@ pub fn score<'a>(
         };
         for e in &m.out.ev {
             let mag = (f64::from(e.str).clamp(0.0, 1.0) * w).min(cap);
+            let credited = e.dir == Direction::Bot || m.human_credit;
             let c = if e.dir == Direction::Bot { mag } else { -mag };
-            let eff = if counts { c } else { 0.0 };
+            let eff = if counts && credited { c } else { 0.0 };
             add(e.feed, eff);
+            let why = if credited {
+                e.why.clone()
+            } else {
+                format!("{}{NO_CREDIT_NOTE}", e.why)
+            };
             reasons.push(Reason {
                 m: m.decl.n.clone(),
                 feed: e.feed,
@@ -80,7 +92,7 @@ pub fn score<'a>(
                 mode: m.mode,
                 str: e.str,
                 eff: eff as f32,
-                why: e.why.clone(),
+                why,
                 val: (m.mode == Mode::Record).then(|| e.val.clone()),
             });
         }

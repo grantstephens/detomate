@@ -44,7 +44,6 @@ impl HeavyRateVsDevice {
                 Stage::Heavy,
                 &[Need::ClientScript],
                 &[Feed::Bot],
-                // A missing rate is already `heavy_rate_vs_probe`'s no-answer.
                 Silence::Ignore,
                 0.6,
                 0.6,

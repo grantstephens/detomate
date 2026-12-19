@@ -265,8 +265,11 @@ const notFound = {
 };
 await writeFile(path.join(distDir, '404.html'), pageHtml(notFound).replace(/<link rel="canonical"[^>]*>\n/, '').replace(/(<meta name="description"[^>]*>)/, '$1\n<meta name="robots" content="noindex">'));
 
+// Not for crawlers: the calibration run (it labels visitors) and the guarded test page (it blocks).
+// A disallowed URL is not listed in the sitemap either.
+const DISALLOWED = ['/calibrate/', '/block-test/'];
 const sitemap = real
-  .filter((p) => !p.hidden)
+  .filter((p) => !p.hidden && !DISALLOWED.some((d) => p.url.startsWith(d)))
   .slice()
   .sort((a, b) => a.url.localeCompare(b.url))
   .map((p) => `  <url><loc>${site.url}${p.url}</loc></url>`)
@@ -275,7 +278,7 @@ await writeFile(
   path.join(distDir, 'sitemap.xml'),
   `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${sitemap}\n</urlset>\n`,
 );
-await writeFile(path.join(distDir, 'robots.txt'), `User-agent: *\nAllow: /\n\nSitemap: ${site.url}/sitemap.xml\n`);
+await writeFile(path.join(distDir, 'robots.txt'), `User-agent: *\n${DISALLOWED.map((d) => `Disallow: ${d}\n`).join('')}Allow: /\n\nSitemap: ${site.url}/sitemap.xml\n`);
 
 const note = pages.length - real.length ? ` (+${pages.length - real.length} placeholder)` : '';
 console.log(`build: ${real.length} pages${note}, assets ${assetVersion} -> dist/`);

@@ -10,6 +10,7 @@ Normative for `crates/detomate-modules`. Each module is one file `src/<name>.rs`
 - `val` carries the raw measured number(s) as a MessagePack map with short keys (shown below as `val`). `why` is short plain text, no numbers needed.
 - Never panic on any input: wrong types, NaN, huge values, empty strings. Treat unparsable client payload fields as absent. Bound every loop and string scan by the input size (the core already caps input at 64 KiB).
 - `ModuleDecl.v = PROTO_VERSION`, name as below, `ver = "1"`, `feeds[0]` is the primary feed (where silence lands).
+- **Human-direction items are bot-only-scored (verdict version 2).** A module still returns its human-direction item (it is a datapoint), but the scorer counts it only for modules listed in `Config::human_credit_modules` (default `["hardware_probes"]`: an ARM CPU with a mobile GPU behind a phone user agent is costly to fake). For every other module the item stays in the reasons with `eff = 0` and `why` suffixed " (no credit: not a human-credit module)". Reason: a bot driving a real browser passes every check a person passes, so passing proves nothing. Modules therefore need not (and must not) rely on human evidence to cancel their own bot evidence.
 - Client payload (`ModuleInput.cli`) is a MessagePack map. Keys marked **(svc)** are injected by the service from signed server-side state, not reported by the client.
 
 | name | stage | needs | feeds | silence | w | cap |
@@ -20,7 +21,6 @@ Normative for `crates/detomate-modules`. Each module is one file `src/<name>.rs`
 | `hash_rate_vs_device` | probe | client_script | bot | mild | 0.6 | 0.6 |
 | `clock_tz_consistency` | probe | client_script | bot, proxy | mild | 0.5 | 0.5 |
 | `hidden_url_timing` | probe | none | bot | mild | 0.6 | 0.6 |
-| `heavy_rate_vs_probe` | heavy | client_script | bot | mild | 0.6 | 0.6 |
 | `heavy_rate_vs_device` | heavy | client_script | bot | ignore | 0.6 | 0.6 |
 
 ## `ua.rs` (provided)
@@ -47,6 +47,7 @@ JA4 format `<proto><ver><sni><nciphers><next><alpn>_<hash>_<hash>`, e.g. `t13d15
   - claims_browser and SNI flag is `i` -> `str=0.4` "browser user agent without SNI".
   - claims_browser, version `12` or lower, and (Chrome/Edge/Firefox major >= 100 or Safari major >= 15) -> `str=0.4` "modern browser on old TLS".
 - No finding and `claims_browser` and ALPN in (`h2`,`h3`) and version `13` -> human item `str=0.2` "handshake matches claimed browser". Anything else -> `Neutral`.
+- The `why` strings of the first two findings ("self-declared HTTP library", "headless browser user agent") are contractual: `detomate_core::TOOL_UA_REASONS` names them, and the funnel counts either as a corroborating module of its own at the passive stage (`docs/contracts/scoring.md`, "Corroboration at the passive stage"), so `curl` is refused on one request.
 - `val`: `{ "ja4_ver": "13", "alpn": "h2", "fam": "chrome" }` (short, no raw UA/JA4 stored).
 
 ## 3. `resource_fetch_coherence` (probe; inputs: `sig.fetches`, `cli["html_age_ms"]` **(svc)** = ms since the HTML of this load was served)
@@ -60,14 +61,14 @@ This is the concrete rule for design open question 5. Fetches are those observed
 - `val`: `{ "n": <kinds.len()>, "age": html_age_ms }`.
 - Known limit (put it in the module doc comment): catches plain HTTP-library scrapers only; headless browsers fetch everything.
 
-## 4. `hash_rate_vs_device` (probe; needs script; inputs: `sig.ua`, `cli["hps"]` **(svc)** = measured SHA-256 hashes/second of the stage-2 puzzle, single-threaded, computed upstream via `detomate_pow::hash_rate`, absent if not computable)
+## 4. `hash_rate_vs_device` (probe; needs script; inputs: `sig.ua`, `cli["hps"]` **(svc)** = measured SHA-256 hashes/second of the stage-2 puzzle, single-threaded, computed upstream via `detomate_pow::hash_rate(work, nonces, elapsed_ms, rtt_ms)` = `Work::hashes(nonces)` (the hashes a solver scanning from 0 actually did) over the compute time, not the luck-dependent `expected_hashes`, absent if not computable; `cli["hashes"]` **(svc)** = that `Work::hashes(nonces)`, recorded in `val` only)
 - `cli` absent or `hps` missing/not finite/<= 0 -> `NoAnswer`. `sig.ua` absent or `ua::parse` device `Unknown` and family not a browser -> `Neutral`.
 - `hps >= IMPOSSIBLE (5.0e8)` -> bot `str=1.0` "faster than any browser can hash" regardless of device.
 - Bands (hashes/second, wide on purpose; one write-up saw 10 ms vs 200-400 ms for the same puzzle, a 20-40x spread): `Desktop: 2.0e5..4.0e7`, `Phone|Tablet: 5.0e4..1.2e7` (desktop lower edge lowered from 1.0e6 after the M5 harness measured 0.7-1.4 MH/s on real hardware in the WASM solver). Device from `ua::parse(...).device`; `Unknown` -> `Neutral`.
 - `hps > upper`: bot `str = min(1.0, 0.4 + 0.6 * log10(hps / upper))` why "hashes faster than claimed device" (phone claim above band is the key tell).
 - `hps < lower`: `Neutral`. Slow is no evidence: the stage-2 solve is short and includes worker start-up, so real phones read 4x-14x below their true rate (heavy-stage data); only a rate above the band accuses. (Before 2026-12 this was bot `str = 0.3`.)
-- inside band: human `str=0.15` why "hash rate fits claimed device".
-- `val`: `{ "hps": <f64>, "dev": "phone" }`.
+- inside band: human `str=0.15` why "hash rate fits claimed device" (earns no credit by default; it is the same as `Neutral` for scoring).
+- `val`: `{ "hps": <f64>, "hashes": <f64 or Nil>, "dev": "phone" }`.
 
 ## 5. `clock_tz_consistency` (probe; needs script; inputs: `input.now_ms`, `sig.cc`, `cli` keys below)
 Client reports (all numbers JSON-style ints/floats, ms): `ts0` = `Date.now()` at script start, `ts1` = `Date.now()` at report, `p0`/`p1` = `performance.now()` at the same two moments, `res` = smallest nonzero `performance.now()` delta observed across a tight loop (ms), `tz` = IANA zone name string. **(svc)** `srv_dt_ms` = server-measured ms between challenge issue and this report. Never trust the absolute client clock, only consistency.
@@ -90,18 +91,12 @@ Per-load unguessable URL. Script variant: the loader `fetch()`es it. No-script v
 - No finding: `caps.script && script_hdrs` -> human `str=0.3` "script fired hidden request"; `!caps.script && !script_hdrs` -> human `str=0.2` "rendering browser fetched hidden image"; else `Neutral`.
 - `val`: `{ "dt": dt_ms, "scr": script_hdrs }`.
 
-## 7. `heavy_rate_vs_probe` (heavy; needs script; inputs: `cli["probe_hps"]` **(svc)** = the stage-2 hash rate the probe answer measured (the `hps` of section 4), `cli["heavy_hps"]` **(svc)** = SHA-256 compressions per second of the heavy solve, `Work::hashes(nonces) / compute_seconds`; both server-injected, never client-supplied). Rules: `docs/contracts/heavy-stage.md`.
-Let `r = heavy_hps / probe_hps`.
-- Either key absent entirely (or `cli` absent / not a map) -> `NoAnswer`. Both present but not finite, `<= 0`, or `r` not finite -> `Neutral`.
-- `0.3 <= r <= 20.0` -> human `str=0.8` why "heavy solve matches the probe rate".
-- `r > 20.0` -> `Neutral`: the stage-2 rate is too noisy to accuse anyone with (a short solve that includes worker start-up read up to 14x below the heavy rate on real phones). This module gives human evidence only.
-- `r < 0.3` -> `Neutral`: a memory-starved phone is slower, and slow is not evidence of a bot.
-- `val`: `{ "r": <f64>, "probe_hps": <f64>, "heavy_hps": <f64> }`.
-- Known limit (in the module doc comment): a bot that solves both stages on the same fast machine passes with a consistent ratio; accusations come from `heavy_rate_vs_device`.
+## 7. (removed)
+`heavy_rate_vs_probe` was removed in v0.2.0: a bot driving a real browser solves both stages on the same machine, so its heavy rate matches its probe rate and the module could not discriminate (it gave the largest single human item, 0.48 nats). The number is kept so the section references below stay valid. Config entries for it are unknown-module warnings; delete them.
 
-## 8. `heavy_rate_vs_device` (heavy; needs script; inputs: `cli["heavy_hps"]` **(svc)** = the same server-computed heavy-solve rate as section 7, injected under this module's name, never client-supplied; `sig.ua`)
+## 8. `heavy_rate_vs_device` (heavy; needs script; inputs: `cli["heavy_hps"]` **(svc)** = the server-computed heavy-solve rate `Work::hashes(nonces) / compute_seconds`, injected under this module's name, never client-supplied; `sig.ua`)
 Same shape as section 4 with the heavy rate and its own bands: desktop `[1.5e5, 1.0e7]`, phone/tablet `[3e4, 8e6]` (compressions per second; one desktop Chromium measured 1.8e6-3.1e6 over 40 loads, single-thread native about 2e7, no phone data yet).
-- `heavy_hps` absent, not a number or `<= 0` -> `NoAnswer` (module silence is `ignore`; the missing rate is already `heavy_rate_vs_probe`'s no-answer).
+- `heavy_hps` absent, not a number or `<= 0` -> `NoAnswer` (module silence is `ignore`).
 - `heavy_hps >= 1e8` -> bot `str=1.0` "heavy solve faster than any browser tab can hash" (needs no UA claim: a multi-threaded scan shows up here).
 - No UA, or UA neither a known device nor a claimed browser -> `Neutral`.
 - Above the band -> bot `str = min(1, 0.4 + 0.6 * log10(hps / upper))` "heavy solve faster than claimed device". Below it -> bot `str=0.2` "heavy solve slower than claimed device". Inside -> human `str=0.15` "heavy solve rate fits claimed device".
@@ -122,7 +117,7 @@ Data first: the module always measures, and one small rule (below) adds strength
 ## 11. `hardware_probes` (probe; needs script; feeds `[Bot]`, weight 0.4, cap 0.5, silence `ignore`; inputs: `cli["hardware_probes"]` = the client's probe payload `{nan, gl, chase, cores, touch, mem, ms}`; `sig.ua`). Contract: `docs/contracts/hardware-probes.md`.
 Judges the claim (user agent) against the hardware, never a fixed speed. `nan` is the top byte of a computed `0/0` (255 on x86, 127 on ARM), `gl` is `{renderer, vendor}` or `null` (key present, no WebGL context; key absent = not attempted), `chase` is ns per dependent load by working-set KiB (`"16"`, `"64"`, `"256"`, `"1024"`). Numbers are read as finite numbers (`nan` must be an integer 0..=255, chase times non-negative); strings are matched on their first 200 characters, case-insensitively; anything else is ignored.
 - `cli` absent, or none of `nan`, `gl` (null or a map with a string) and `chase` (a time) usable -> `NoAnswer`. `cores`, `touch`, `mem` and `ms` alone are not a measurement.
-- Facts: `x86 = nan == 255`, `arm = nan == 127`; renderer matches `software` (`swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic`), `desktop_gpu` (`nvidia|geforce|quadro|radeon|amd |rtx|gtx|iris|uhd|intel(r)|arc `), `mobile_gpu` (`adreno|mali|powervr|apple gpu|apple a|apple m`); the UA's device class via `ua::parse` (phone/tablet = mobile, desktop).
+- Facts: `chromium` = the UA is Chromium-family (`ua::parse(..).chromium`: Chrome, Edge, Opera, Samsung Internet; not Firefox, not Safari, not the WebKit-based iOS builds `CriOS`/`EdgiOS`); `x86 = chromium && nan == 255`, `arm = chromium && nan == 127` (Firefox canonicalizes the NaN bit pattern, so there the byte says nothing about the CPU; it is still recorded in `val`); renderer matches `software` (`swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic`), `desktop_gpu` (`nvidia|geforce|quadro|radeon|amd |rtx|gtx|iris|uhd|intel(r)|arc `), `mobile_gpu` (`adreno|mali|powervr|apple gpu|apple a|apple m`); the UA's device class via `ua::parse` (phone/tablet = mobile, desktop).
 - One item, feed `Bot`: the strongest applicable bot rule (equal strengths: the earlier in this list), else the human rule, else a zero-strength datapoint.
   1. mobile UA, desktop GPU and not a mobile GPU -> bot `str=0.7` "mobile agent with a desktop GPU".
   2. mobile UA and `x86` -> bot `str=0.5` "mobile agent on x86 floating point" (an ARM phone reads 127).

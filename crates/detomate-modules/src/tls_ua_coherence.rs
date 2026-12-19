@@ -5,13 +5,18 @@
 //! handshake (ALPN, SNI, protocol version). It is a weak, passive signal; a
 //! forged UA plus a browser-shaped handshake passes.
 
-use detomate_core::Module;
+use detomate_core::{Module, TOOL_UA_REASONS};
 use detomate_proto::{
     Direction, Feed, ModuleDecl, ModuleInput, ModuleOutput, Need, NoOpinion, Silence, Stage, Value,
 };
 
 use crate::ua::{self, Family};
 use crate::util;
+
+/// The two findings that name a known tool. The funnel counts them as a corroborating module of
+/// their own (`detomate_core::TOOL_UA_REASONS`), so these strings are part of the contract.
+const WHY_LIBRARY: &str = TOOL_UA_REASONS[0];
+const WHY_HEADLESS: &str = TOOL_UA_REASONS[1];
 
 // UNVERIFIED: recalibrate from record-mode data (M5)
 const STR_LIBRARY: f32 = 0.6;
@@ -169,10 +174,10 @@ impl Module for TlsUaCoherence {
             }
             Some(u) => {
                 if matches!(u.family, Family::Library(_)) {
-                    consider(STR_LIBRARY, "self-declared HTTP library");
+                    consider(STR_LIBRARY, WHY_LIBRARY);
                 }
                 if u.headless {
-                    consider(STR_HEADLESS, "headless browser user agent");
+                    consider(STR_HEADLESS, WHY_HEADLESS);
                 }
                 if let Some(ja4) = ja4.filter(|_| claims_browser) {
                     if ja4.alpn_legacy() {

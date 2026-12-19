@@ -2,21 +2,59 @@ mod common;
 
 use common::*;
 use detomate_core::{
-    Config, ConfigError, DEFAULT_PROBE_MARGIN, Decision, Exit, Funnel, GateCost, GateSet, Preset,
-    StageMix, Threshold, Trust, startup_report,
+    Config, ConfigError, DEFAULT_PROBE_PASS_BOT_NATS, Decision, Exit, Funnel, GateCost, GateSet,
+    Preset, StageMix, TOOL_UA_REASONS, Threshold, Trust, VERDICT_VERSION, scorer::logit,
+    startup_report,
 };
-use detomate_proto::{Mode, PROTO_VERSION, Scores, Stage};
+use detomate_proto::{Direction, Feed, Mode, PROTO_VERSION, Reason, Scores, Stage};
 
-fn scores(stage: Stage, auto: f32) -> Scores {
+fn reason(m: &str, feed: Feed, eff: f32, why: &str) -> Reason {
+    Reason {
+        m: m.into(),
+        feed,
+        dir: if eff < 0.0 {
+            Direction::Human
+        } else {
+            Direction::Bot
+        },
+        mode: Mode::On,
+        str: 1.0,
+        eff,
+        why: why.into(),
+        val: None,
+    }
+}
+
+/// Scores with exactly these reasons and the given automation score.
+fn scores_with(stage: Stage, auto: f32, reasons: Vec<Reason>) -> Scores {
     Scores {
         v: PROTO_VERSION,
-        ver: "1".into(),
+        ver: VERDICT_VERSION.into(),
         stage,
         bot: auto,
         proxy: 0.5,
         auto,
-        reasons: vec![],
+        reasons,
     }
+}
+
+/// Scores whose bot evidence is what `auto` implies: its log-odds, if positive, split over two
+/// modules (so two modules corroborate and the evidence sums to `logit(auto)`).
+fn scores(stage: Stage, auto: f32) -> Scores {
+    let half = (logit(f64::from(auto)).max(0.0) / 2.0) as f32;
+    let reasons = if half > 0.0 {
+        vec![
+            reason("a", Feed::Bot, half, "x"),
+            reason("b", Feed::Bot, half, "x"),
+        ]
+    } else {
+        vec![]
+    };
+    scores_with(stage, auto, reasons)
+}
+
+fn decide_with(c: &Config, s: &Scores, strong: bool, script: bool, g: &GateSet) -> Decision {
+    Funnel::new(c).decide(s.stage, s, strong, script, g)
 }
 
 fn cfg(p: Preset) -> Config {
@@ -57,7 +95,7 @@ fn unknown_at_passive_probes_for_every_preset() {
 
 #[test]
 fn thresholds_per_stage() {
-    let c = cfg(Preset::Balanced); // low 0.40, pass line after the probe 0.47, high 0.80
+    let c = cfg(Preset::Balanced); // low 0.40, high 0.80
     let g = GateSet::new(vec![gate("redirect", GateCost::Free)]);
     let at = |st, a| decide(&c, st, a, false, true, &g);
     assert_eq!(at(Stage::Passive, 0.39), FULL);
@@ -65,36 +103,144 @@ fn thresholds_per_stage() {
     assert_eq!(at(Stage::Passive, 0.79), Decision::Probe);
     // Passive signals alone do not skip to a gate by default.
     assert_eq!(at(Stage::Passive, 0.95), Decision::Probe);
-    // Having paid the probe, a clean client may score up to `low + probe_margin`.
+    // From the probe stage on the line is the bot evidence, here 0.52 nats at auto 0.627.
     assert_eq!(at(Stage::Probe, 0.39), FULL);
-    assert_eq!(at(Stage::Probe, 0.415), FULL);
-    assert_eq!(at(Stage::Probe, 0.469), FULL);
-    assert_eq!(at(Stage::Probe, 0.471), Decision::Heavy);
+    assert_eq!(at(Stage::Probe, 0.50), FULL);
     assert_eq!(at(Stage::Probe, 0.60), Decision::Heavy);
     assert_eq!(at(Stage::Probe, 0.80), Decision::Gate(0));
     assert_eq!(at(Stage::Heavy, 0.39), FULL);
-    assert_eq!(at(Stage::Heavy, 0.469), FULL);
-    assert_eq!(at(Stage::Heavy, 0.471), Decision::Gate(0));
     assert_eq!(at(Stage::Heavy, 0.60), Decision::Gate(0));
 }
 
 #[test]
-fn probe_margin_is_validated_and_zero_restores_one_line() {
-    let mut c = cfg(Preset::Balanced);
-    assert_eq!(c.probe_low(), 0.40 + DEFAULT_PROBE_MARGIN);
-    c.probe_margin = 0.0;
+fn from_the_probe_on_a_client_passes_iff_its_bot_evidence_is_small() {
     let g = GateSet::new(vec![gate("redirect", GateCost::Free)]);
+    let c = cfg(Preset::Strict);
+    let d = |reasons: Vec<Reason>, auto: f32| {
+        decide_with(
+            &c,
+            &scores_with(Stage::Probe, auto, reasons),
+            false,
+            true,
+            &g,
+        )
+    };
+    let at_line = DEFAULT_PROBE_PASS_BOT_NATS;
+    // At the line passes, just over does not, whatever the automation score says.
+    assert_eq!(d(vec![reason("a", Feed::Bot, at_line, "x")], 0.9), FULL);
     assert_eq!(
-        decide(&c, Stage::Probe, 0.415, false, true, &g),
+        d(vec![reason("a", Feed::Bot, at_line + 0.01, "x")], 0.3),
         Decision::Heavy
     );
-    for bad in [-0.01, f32::NAN, 0.40] {
-        c.probe_margin = bad; // 0.40 + 0.40 = 0.80 = high
-        assert!(
-            matches!(c.check(), Err(ConfigError::ProbeMargin { .. })),
-            "{bad}"
-        );
+    // The sum is what counts, across modules.
+    let two = vec![
+        reason("a", Feed::Bot, 0.1, "x"),
+        reason("b", Feed::Bot, 0.1, "x"),
+    ];
+    assert_eq!(d(two, 0.3), Decision::Heavy);
+    // Proxy evidence and credited human evidence are not bot evidence: proxy alone passes,
+    // and credit does not cancel an accusation.
+    assert_eq!(d(vec![reason("a", Feed::Proxy, 1.5, "vpn")], 0.95), FULL);
+    let offset = vec![
+        reason("a", Feed::Bot, 0.4, "x"),
+        reason("hw", Feed::Bot, -0.5, "y"),
+    ];
+    assert_eq!(d(offset, 0.4), Decision::Heavy);
+}
+
+#[test]
+fn probe_pass_bot_nats_is_validated_and_zero_means_any_evidence_blocks() {
+    let mut c = cfg(Preset::Balanced);
+    assert_eq!(c.probe_pass_bot_nats, DEFAULT_PROBE_PASS_BOT_NATS);
+    c.probe_pass_bot_nats = 0.0;
+    c.check().unwrap();
+    let g = GateSet::new(vec![gate("redirect", GateCost::Free)]);
+    let s = |eff| scores_with(Stage::Probe, 0.5, vec![reason("a", Feed::Bot, eff, "x")]);
+    assert_eq!(decide_with(&c, &s(0.0), false, true, &g), FULL);
+    assert_eq!(decide_with(&c, &s(0.01), false, true, &g), Decision::Heavy);
+    for bad in [-0.01, f32::NAN, f32::INFINITY] {
+        c.probe_pass_bot_nats = bad;
+        assert!(matches!(c.check(), Err(ConfigError::ProbePass(_))), "{bad}");
     }
+}
+
+#[test]
+fn passive_refusal_needs_corroboration_but_a_known_tool_is_its_own() {
+    let mut c = cfg(Preset::Strict); // high 0.70
+    c.min_stage_to_skip_to_gate = Stage::Passive;
+    let g = GateSet::new(vec![gate("redirect", GateCost::Free)]);
+    let d = |reasons: Vec<Reason>, auto: f32, c: &Config| {
+        decide_with(
+            c,
+            &scores_with(Stage::Passive, auto, reasons),
+            false,
+            true,
+            &g,
+        )
+    };
+    let one = vec![reason("asn", Feed::Bot, 1.0, "datacenter address")];
+    let two = vec![
+        reason("asn", Feed::Bot, 0.6, "datacenter address"),
+        reason("tls", Feed::Bot, 0.3, "no user agent"),
+    ];
+    // One module over `high` is challenged, two are refused.
+    assert_eq!(d(one.clone(), 0.9, &c), Decision::Probe);
+    assert_eq!(d(two, 0.9, &c), Decision::Gate(0));
+    // Two items of one module are still one module; proxy evidence is not bot evidence.
+    let same = vec![
+        reason("asn", Feed::Bot, 0.5, "datacenter address"),
+        reason("asn", Feed::Bot, 0.5, "again"),
+        reason("asn", Feed::Proxy, 0.8, "hosting network"),
+    ];
+    assert_eq!(d(same, 0.9, &c), Decision::Probe);
+    // A known-tool user agent counts for two on its own: `curl` is refused on one request.
+    for why in TOOL_UA_REASONS {
+        let tool = vec![reason("tls_ua_coherence", Feed::Bot, 0.5, why)];
+        assert_eq!(d(tool, 0.9, &c), Decision::Gate(0), "{why}");
+    }
+    // An item that carries no weight (record mode, eff 0) corroborates nothing.
+    let silent = vec![
+        reason("asn", Feed::Bot, 1.0, "datacenter address"),
+        reason("tls_ua_coherence", Feed::Bot, 0.0, TOOL_UA_REASONS[0]),
+    ];
+    assert_eq!(d(silent, 0.9, &c), Decision::Probe);
+    // Below `high` nothing changes; the knob moves the requirement; 1 and 0 disable it.
+    assert_eq!(d(one.clone(), 0.6, &c), Decision::Probe);
+    c.passive_refuse_min_modules = 3;
+    let two3 = vec![
+        reason("a", Feed::Bot, 0.6, "x"),
+        reason("b", Feed::Bot, 0.6, "x"),
+    ];
+    assert_eq!(d(two3, 0.9, &c), Decision::Probe);
+    for n in [1, 0] {
+        c.passive_refuse_min_modules = n;
+        assert_eq!(d(one.clone(), 0.9, &c), Decision::Gate(0), "{n}");
+    }
+}
+
+#[test]
+fn corroboration_applies_only_at_the_passive_stage() {
+    let c = cfg(Preset::Strict);
+    let g = GateSet::new(vec![gate("redirect", GateCost::Free)]);
+    // One module, from the probe stage on: refused as before.
+    let s = scores_with(
+        Stage::Probe,
+        0.9,
+        vec![reason("hw", Feed::Bot, 1.0, "software-rendered GPU")],
+    );
+    assert_eq!(decide_with(&c, &s, false, true, &g), Decision::Gate(0));
+}
+
+#[test]
+fn no_script_clients_are_not_held_to_corroboration() {
+    let c = cfg(Preset::Strict);
+    let g = GateSet::new(vec![gate("redirect", GateCost::Free)]);
+    let s = scores_with(
+        Stage::Passive,
+        0.9,
+        vec![reason("asn", Feed::Bot, 1.0, "datacenter address")],
+    );
+    assert_eq!(decide_with(&c, &s, false, false, &g), Decision::Gate(0));
 }
 
 #[test]

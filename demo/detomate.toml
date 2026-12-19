@@ -40,8 +40,6 @@ mode = "record"
 mode = "record"
 [engine.modules.hidden_url_timing]
 mode = "record"
-[engine.modules.heavy_rate_vs_probe]
-mode = "record"
 [engine.modules.heavy_rate_vs_device]
 mode = "record"
 [engine.modules.latency_probe]

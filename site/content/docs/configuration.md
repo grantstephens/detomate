@@ -20,9 +20,10 @@ Anything you leave out takes its default. The sections are `[service]`, `[net]`,
 | `assets_dir` | `client/dist` | Directory with the built browser client, served under `<prefix>/a/`. |
 | `secret_file` | `detomate.secret` | The deployment secret. Created on first start with mode `0600` and read on later starts, so pass cookies survive a restart. |
 | `pass_ttl_secs` | `3600` | How long a pass cookie (and the note it carries) is valid, in seconds. `1` to `31536000`. |
+| `pass_max_uses` | `300` | How many requests one pass note may admit before the visitor is challenged again. The note is also bound to the device class and network it was issued to. Above zero. |
 | `cookie_secure` | `true` | Add `Secure` to the `detomate_pass` cookie. Set `false` only for plain-HTTP testing. |
 | `admin_token` | not set | Bearer token for `<prefix>/admin/mix`. While unset, that endpoint answers `404`. If set, it must not be empty. |
-| `max_loads` | `100000` | How many in-flight checks the service remembers. When full, the oldest is dropped. Must be above zero. |
+| `max_loads` | `20000` | How many in-flight checks the service remembers. When full, the oldest is dropped. Must be above zero. |
 | `hidden_grace_ms` | `1000` | How long an answer may wait for the matching hidden-URL request, which travels on another connection and can arrive second. `0` means do not wait. |
 
 ## `[net]`
@@ -72,6 +73,8 @@ The stage-3 puzzle and the upload test. When `enabled = false`, a visitor who wo
 | `proxy_max_extra_bits` | `4` | Most bits the proxy scaling may add. At most `12`. The total still stops at `max_bits`. |
 | `upload_bytes` | `524288` | Most bytes the upload test may send in total. `0` disables the test; otherwise `4096` to `4194304`. |
 | `upload_budget_ms` | `1500` | Time budget of the upload test, handed to the client, which stops sending chunks once it is spent. `100` to `10000`. |
+| `max_wrong_answers` | `2` | A heavy-stage load is dropped after this many wrong answers. Above zero. |
+| `verify_parallelism` | `2` | Heavy answers verified at the same time (on blocking threads); beyond it the service answers `429`. `1` to `64`. |
 
 The probe margin and the thresholds, which decide who reaches this stage, are under `[engine]`.
 
@@ -82,7 +85,9 @@ The scoring engine's settings: which modules count, how, and where the threshold
 | Key | Default | Meaning and limits |
 |---|---|---|
 | `threshold` | `{ preset = "balanced" }` | The single dial. Either a preset or explicit numbers; see below. |
-| `probe_margin` | `0.07` | How far above `low` a client may score once it has paid the probe and still be let in. Finite, not negative, and `low + probe_margin` must stay below `high`. |
+| `probe_pass_bot_nats` | `0.15` | From the probe stage on, a client passes when the sum of the positive (bot-direction) contributions on the bot score is at most this many nats. Finite, not negative. It replaces the old `probe_margin`; no refusal above `high` is changed by it. |
+| `passive_refuse_min_modules` | `2` | At the passive stage a score at or above `high` refuses only if at least this many different modules contributed bot evidence; otherwise the visitor is challenged. A known command-line client's user agent counts as a module of its own, so `curl` is still refused on one request. At least `1`. |
+| `human_credit_modules` | `["hardware_probes"]` | The modules whose human-direction findings count. For every other module they are listed with a contribution of zero. |
 | `block` | not set | An optional score above which a visitor is blocked outright, but only on strong evidence of its own. Between `high` and `1`. See the note below. |
 | `min_stage_to_skip_to_gate` | `"probe"` | Earliest stage from which a visitor may skip to a cheap gate: `"passive"`, `"probe"` or `"heavy"`. The default keeps passive signals alone from sending anybody to a gate. |
 | `proxy.k` | `0.5` | Weight of proxy evidence in the automation score. Finite, not negative. |
@@ -94,13 +99,13 @@ The scoring engine's settings: which modules count, how, and where the threshold
 
 The automation score runs from 0 to 1. Two thresholds, `low` and `high`, divide visitors:
 
-| Preset | `low` | `high` | Pass line after the probe (`low + 0.07`) |
-|---|---|---|---|
-| `relaxed` | 0.45 | 0.90 | 0.52 |
-| `balanced` (default) | 0.40 | 0.80 | 0.47 |
-| `strict` | 0.35 | 0.70 | 0.42 |
+| Preset | `low` | `high` |
+|---|---|---|
+| `relaxed` | 0.45 | 0.90 |
+| `balanced` (default) | 0.40 | 0.80 |
+| `strict` | 0.35 | 0.70 |
 
-A visitor whose score is below `low` passes at the passive stage. From the probe stage on, the line is `low + probe_margin`. A visitor at or above the line goes to the next stage, or, at `high` or above, to a cheap gate if one is reachable. After the heavy stage the visitor either passes or goes to a gate.
+A visitor whose score is below `low` passes at the passive stage. From the probe stage on, a visitor passes when the bot evidence against it is small (`probe_pass_bot_nats`). Otherwise it goes to the next stage, or, at `high` or above, to a cheap gate if one is reachable. After the heavy stage the visitor either passes or goes to a gate.
 
 Set the preset with `threshold = { preset = "strict" }` under `[engine]`, or explicit numbers with `threshold = { explicit = { low = 0.4, high = 0.8 } }`. Explicit numbers must satisfy `0 < low < 0.5` and `low < high < 1`. The upper bound on `low` is what makes an unknown visitor (score 0.5) leave the passive stage. Presets move only the thresholds, never the module settings.
 
@@ -126,7 +131,18 @@ About `block`: it acts only when a module that is `on` and declares strong silen
 
 Record mode exists to collect calibration data. The service logs a warning at start-up whenever it is on. Do not turn it on for visitors who have not been told.
 
-When a line is written, it also carries a `label` if the request had an `X-Detomate-Label` header of at most 64 bytes. The service reads that header only in record mode and does not otherwise check what it contains, so a proxy in front of it must set it deliberately and strip any value a client sends. The header is not used for anything else.
+When a line is written, it also carries a `label` if the request had an `X-Detomate-Label` header (at most 128 bytes) whose signature is valid, and `label_ok: true`. A label is issued by `POST <prefix>/api/label` and signed with a key derived from the service secret; an unsigned or wrongly signed label is recorded only as `label_bad: true`, except for the prefixes in `unsigned_label_prefixes` (default `["test-"]`, for test traffic). A proxy in front of the service must set the header from the visitor's `dlabel` cookie and strip any value a client sends. Labels are a visitor's own statement: anyone can ask the service for one, so treat `human-*` as "claimed human", never as ground truth.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `max_bytes_per_day` | `50000000` | Most bytes written per day; beyond it lines are dropped (one warning per day) and `/healthz` reports `record_capped`. `0` means no limit. |
+| `unsigned_label_prefixes` | `["test-"]` | Labels starting with one of these are recorded as they are, with `label_ok: false`. |
+
+## `[guard]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `noscript` | `"allow"` | What `P/continue` (the no-script path) does. `"allow"`: a client that fetched the page's files may be passed. `"refuse"`: it never issues a pass and answers with a `403` page saying a browser with JavaScript is required. Use `"refuse"` wherever the service enforces. |
 
 ## `[[gates]]`
 
@@ -153,7 +169,7 @@ secret_file = "/data/secret"
 cookie_secure = true
 
 [net]
-trusted_proxies = ["172.16.0.0/12", "192.168.1.10/32"]
+trusted_proxies = ["172.16.0.0/12", "10.0.0.5/32"]   # the docker network, and your reverse proxy (example address)
 asn_tsv = "/app/net/ip2asn-combined.tsv"
 geo_dir = "/app/net/geo"
 asn_types = "/app/net/peeringdb-net.json"
@@ -176,8 +192,6 @@ mode = "record"
 [engine.modules.clock_tz_consistency]
 mode = "record"
 [engine.modules.hidden_url_timing]
-mode = "record"
-[engine.modules.heavy_rate_vs_probe]
 mode = "record"
 [engine.modules.heavy_rate_vs_device]
 mode = "record"

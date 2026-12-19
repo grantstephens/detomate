@@ -33,7 +33,7 @@ Under the hood each signal is a bounded amount of evidence in log-odds. Amounts 
 
 Proxy evidence is context, not an addend. It only counts when it points to a proxy, and only in proportion to how elevated the bot evidence already is. A human on a VPN looks like a normal browser behind a different network, so it costs them little. Human-like proxy evidence never lowers the automation score. A datacenter address is expressed as direct bot evidence by the network module instead.
 
-Each module's contribution is capped, and no default cap is enough on its own to reach the strictest preset's top threshold. One noisy signal cannot decide a visit. Scores are deterministic and every output carries a verdict version, so tuning is traceable.
+Each module's contribution is capped, and no default cap is enough on its own to reach the strictest preset's top threshold. One noisy signal cannot decide a visit. Scores are deterministic and every output carries a verdict version (now `2`), so tuning is traceable. Evidence for "this is a person" counts only from the hardware probes; other modules show it in their reasons with no effect on the score, because a client can supply those values itself.
 
 ## Presets and thresholds
 
@@ -47,7 +47,7 @@ One dial, two thresholds on the automation score. A preset sets both and only mo
 
 Owners can give explicit numbers instead. Below **low** a client is let in. Between low and **high** it goes through the next stage. Above high it goes to a gate.
 
-After the probe, a client that has paid is passed below `low + probe_margin` (default 0.07), because a client that paid and looks entirely clean still scores a little above 0.4. The passive stage uses plain `low`. This margin was added after the first measurements showed that clean humans sat just above the low line; see [field notes](/field-notes/).
+After the probe, a client that has paid passes when the evidence of automation against it is small: the sum of its positive bot-direction contributions is at most `probe_pass_bot_nats` (default 0.15 nats). That replaces an earlier "low plus a margin" pass line, which a clean human could miss and a bot with mild signals could clear. The passive stage uses plain `low`, and a score at or above `high` at the passive stage refuses only when at least two different modules contributed to it (a known command-line client counts as one by itself); otherwise the visitor is challenged. See [field notes](/field-notes/) for how the first rule came about.
 
 These numbers are not final. They are set from data, and we are still collecting it.
 
@@ -71,11 +71,11 @@ We measured this once with a temporary service and real Chromium: about 1.5 seco
 
 ## The pass note
 
-When a client passes, the service issues a signed note with an expiry. It says only "this client passed before": a score band, issue time, expiry and a hash of coarse hardware features. It carries no identifier of the visitor. It is not a credential on its own, and your backend verifies it with one call.
+When a client passes, the service issues a signed note with an expiry. It says only "this client passed before": a score band, issue time, expiry, a hash of coarse hardware features and a hash of the client's network. It carries no identifier of the visitor. It is accepted only from the same kind of browser on the same network it was issued to, and only for a limited number of requests (300 by default); after that the visitor is challenged again. Your backend can also verify it with one call.
 
 Challenges are signed blobs with a five-minute life. The only server-side memory is a set of hashes of challenges already answered, deleted at expiry. The signing secret is created at first start and stored by the deployment. Rotating it invalidates every note at once.
 
-The note's use as a head start on the next visit is designed but not built; see the [roadmap](/roadmap/).
+Starting a returning client at its previous band, instead of passing it outright, is not built; see the [roadmap](/roadmap/).
 
 ## What is measured
 

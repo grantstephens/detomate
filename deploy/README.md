@@ -7,17 +7,17 @@ The site runs as one Portainer stack of two images that CI publishes to ghcr.io 
 | `ghcr.io/grantstephens/detomate-site` | nginx (unprivileged) serving the static pages; mirrors every page view to the service and proxies the widget's allow-listed endpoints |
 | `ghcr.io/grantstephens/detomate` | the Rust service in record mode with `deploy/detomate.prod.toml` baked in as its config, plus the client assets and the network data |
 
-`compose.example.yml` is the stack. Only `site` publishes a port, bound to the LAN address; `detomate` publishes none, so the admin and verify endpoints cannot be reached from outside.
+`compose.example.yml` is the stack. Only `site` publishes a port, bound to the LAN address (`SITE_BIND`); `detomate` and `guard` publish none, so the admin and verify endpoints cannot be reached from outside.
 
 ## First deploy
 
 1. Make the two packages pullable from the Docker host (public, or a `docker login ghcr.io` with a read-only token).
-2. In Portainer: Stacks, Add stack, Web editor, paste `compose.example.yml`. Set `SITE_BIND`, `SITE_PORT` in the environment section if the defaults (`192.168.1.56`, `8089`) are not right. Pin both image tags to the same version (for example `:0.1.0`).
+2. In Portainer: Stacks, Add stack, Web editor, paste `compose.example.yml`. Set `SITE_BIND` (required: the Docker host's LAN address, written `<lan-ip>` below) and, if the default `8089` is not right, `SITE_PORT` in the environment section. Pin both image tags to the same version (for example `:0.1.0`).
 3. Deploy. `docker ps` should show both containers `healthy` within about a minute.
 4. In Nginx Proxy Manager add a proxy host:
    - Domain `detomate.hub13.xyz`, scheme `http`, forward to `${SITE_BIND}:${SITE_PORT}`.
    - Cache assets off, block common exploits on, **websockets off**.
-   - SSL: request or attach a certificate, force SSL. HTTP/2: leave it however the other hosts are set (this site has no websockets, so the NPM HTTP/2 gotcha in `homelab/proxmox.md` does not apply).
+   - SSL: request or attach a certificate, force SSL. HTTP/2: leave it however your other hosts are set (this site has no websockets, so the usual NPM HTTP/2 and websockets problem does not apply).
    - Cloudflare DNS: proxied (orange cloud) A/AAAA record for `detomate.hub13.xyz`. Real visitor addresses arrive in `CF-Connecting-IP`; NPM must pass them on as `X-Forwarded-For` (its default "real IP from Cloudflare" handling does this). The service treats every private range (`10/8`, `172.16/12`, `192.168/16`) as a trusted proxy and takes the rightmost address that is not one of them. It has to cover whatever subnet Docker gave the stack network (check with `docker network inspect <stack>_internal`): a peer outside the list has its forwarded address ignored, and every visitor then records with no ASN, class or country.
    - **Upload test:** the widget's `/__detomate/api/up/<load>` upload is timed by the service, so a proxy that buffers the request body hides the visitor's real upload speed. The site's nginx already passes it through unbuffered (`proxy_request_buffering off`). In NPM's Advanced tab add:
      ```
@@ -68,7 +68,23 @@ Old days compress well. A weekly cron on the Docker host that gzips files older 
 find /var/lib/docker/volumes/<stack>_detomate-data/_data/record -name 'record-*.jsonl' -mtime +7 -exec gzip {} +
 ```
 
-**Delete everything:** stop the stack, `docker volume rm <stack>_detomate-data`, start it again. This also resets `/data/secret`, so passes issued before then stop verifying, which only matters for visitors holding one. The privacy page says retention is until deleted; keep that true.
+**Retention: 90 days, by hand.** The privacy pages promise that raw lines are kept for 90 days and that the operator deletes older ones by hand. Do it, and put it in your calendar until it is automated (the service only appends to today's file):
+
+```
+find /var/lib/docker/volumes/<stack>_detomate-data/_data/record /var/lib/docker/volumes/<stack>_guard-data/_data/record \
+  -name 'record-*.jsonl*' -mtime +90 -delete
+```
+
+Do not delete record files you still need for analysis without keeping a derived summary first: the summary numbers (counts, medians) may be kept longer than 90 days, individual lines may not.
+
+**Delete everything:** stop the stack, `docker volume rm <stack>_detomate-data`, start it again. This also resets `/data/secret`, so passes and labels issued before then stop verifying, which only matters for visitors holding one. The privacy page says raw lines are kept 90 days; keep that true.
+
+## Real client address, rate limits and resource limits
+
+- The site's nginx takes the visitor's address from `X-Forwarded-For` only when the connection comes from a trusted proxy: `site/nginx/trusted-proxies.conf` (baked into the image at `/etc/nginx/detomate/`) trusts loopback and the private ranges, which covers NPM and the Docker network. If your proxy has any other address, mount your own copy of that file over it. A connection from anywhere else keeps its own address whatever it sends, so it cannot pick the address it is limited under.
+- The protocol POSTs (`/__detomate/api/*`, `/__guard/api/*`) are limited to 30 per minute per address with a burst of 60 (a calibration run makes about 12 to 20 calls in a few seconds); over it they answer `429`. The copy of each page view sent to the service is limited to 60 per minute with a burst of 60: over it the COPY is dropped, never the page. Visitors behind one shared address (an office, a mobile carrier's NAT) share these budgets.
+- `compose.example.yml` sets `mem_limit` (`site` 128m, `detomate` 512m, `guard` 256m) and `pids_limit` on every container, so a flood against one container cannot take down the host.
+- Nginx also sends `X-Detomate-Render: 1` to the guard only on the second call that fetches the 401 page, and clears any client-sent copy everywhere else; the guard uses it to avoid recording the same visit twice.
 
 ## Updating and rollback
 
@@ -88,4 +104,4 @@ docker exec <guard container> ls /data/record                                   
 
 ## Opt-out and labels
 
-Visitors opt out at `/privacy/#opt-out` (cookie `detomate_optout`); the `Sec-GPC: 1` and `DNT: 1` headers are honoured too. Both skip the mirror and the widget. `/calibrate/` sets the `dlabel` cookie that ends up as the record's `label`, which is how known humans are tagged for tuning. The guard sets `detomate_pass` only on `/block-test/` (below). Nothing else in the stack sets a cookie.
+Visitors opt out at `/privacy/#opt-out` (cookie `detomate_optout`); the `Sec-GPC: 1` and `DNT: 1` headers are honoured too. Both skip the mirror and the widget. The label buttons and the calibration run call `POST /__detomate/api/label`; the service signs the label and sets the `dlabel` cookie itself (six labels per address per hour at most), and the record's `label` is set only when the signature is valid. A label is a visitor's own statement, so the data treats `human-*` as "claimed human", never as ground truth. The guard sets `detomate_pass` only on `/block-test/` (below). Nothing else in the stack sets a cookie.

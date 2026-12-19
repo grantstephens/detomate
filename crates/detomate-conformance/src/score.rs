@@ -17,6 +17,10 @@ pub struct CaseModule {
     /// Owner cap override.
     #[serde(default)]
     pub cap: Option<f32>,
+    /// Whether the owner lists this module in `human_credit_modules`: only then does its
+    /// human-direction evidence lower the score. Default: it does not.
+    #[serde(default)]
+    pub human_credit: bool,
     pub out: ModuleOutput,
 }
 
@@ -41,6 +45,8 @@ pub struct ExpectReason {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Expect {
+    /// Verdict version the scorer must report (`docs/contracts/scoring.md`, invariant 5).
+    pub ver: String,
     pub bot: f64,
     pub proxy: f64,
     pub auto: f64,
@@ -76,6 +82,9 @@ fn close(a: f64, b: f64, tol: f64) -> bool {
 
 pub fn check_case(case: &ScoreCase, got: &Scores) -> Result<(), String> {
     let e = &case.expect;
+    if got.ver != e.ver {
+        return Err(format!("ver: expected {}, got {}", e.ver, got.ver));
+    }
     for (label, g, x) in [
         ("bot", got.bot as f64, e.bot),
         ("proxy", got.proxy as f64, e.proxy),

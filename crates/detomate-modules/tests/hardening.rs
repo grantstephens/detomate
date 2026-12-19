@@ -1,0 +1,249 @@
+//! The v0.2 scoring rules end to end: built-in modules, the real engine and funnel, replaying
+//! live records. `tests/data/replay.jsonl` holds four recorded loads with the address and
+//! network number removed; the network class stays.
+
+use std::collections::BTreeMap;
+
+use detomate_core::{
+    Config, Decision, Engine, Funnel, GateSet, ModuleCfg, Preset, Threshold, Trust,
+    scorer::NO_CREDIT_NOTE,
+};
+use detomate_proto::{AsnClass, Direction, Feed, Mode, Scores, Signals, Stage, Value};
+
+/// The guard's configuration: eight modules on, the two unverified ones record-only, `low` 0.4
+/// and `high` 0.52, passive signals allowed to refuse.
+fn guard() -> Config {
+    let mut c = Config::default();
+    for n in [
+        "asn_geo_rdns",
+        "tls_ua_coherence",
+        "resource_fetch_coherence",
+        "hash_rate_vs_device",
+        "clock_tz_consistency",
+        "hidden_url_timing",
+        "heavy_rate_vs_device",
+        "hardware_probes",
+    ] {
+        c.modules.insert(
+            n.into(),
+            ModuleCfg {
+                mode: Mode::On,
+                w: None,
+                cap: None,
+            },
+        );
+    }
+    c.threshold = Threshold::Explicit {
+        low: 0.4,
+        high: 0.52,
+    };
+    c.min_stage_to_skip_to_gate = Stage::Passive;
+    c
+}
+
+struct Record {
+    name: String,
+    stage: Stage,
+    sig: Signals,
+    cli: BTreeMap<String, Value>,
+}
+
+fn records() -> Vec<Record> {
+    let text = include_str!("data/replay.jsonl");
+    text.lines()
+        .map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            Record {
+                name: v["name"].as_str().unwrap().to_owned(),
+                stage: match v["stage"].as_str().unwrap() {
+                    "passive" => Stage::Passive,
+                    "probe" => Stage::Probe,
+                    _ => Stage::Heavy,
+                },
+                sig: serde_json::from_value(v["sig"].clone()).unwrap(),
+                cli: serde_json::from_value(v["cli"].clone()).unwrap(),
+            }
+        })
+        .collect()
+}
+
+fn record(name: &str) -> Record {
+    records().into_iter().find(|r| r.name == name).unwrap()
+}
+
+fn run(
+    cfg: &Config,
+    stage: Stage,
+    sig: &Signals,
+    cli: &BTreeMap<String, Value>,
+) -> (Scores, Decision) {
+    let e = Engine::new(cfg.clone(), detomate_modules::all()).unwrap();
+    let o = e.evaluate(stage, 0, sig, cli);
+    let d = Funnel::new(cfg).decide(stage, &o.scores, o.strong, true, &GateSet::default());
+    (o.scores, d)
+}
+
+fn bot_evidence(s: &Scores) -> f64 {
+    s.reasons
+        .iter()
+        .filter(|r| r.feed == Feed::Bot && r.eff > 0.0)
+        .map(|r| f64::from(r.eff))
+        .sum()
+}
+
+fn is_gate(d: Decision) -> bool {
+    matches!(d, Decision::Gate(_))
+}
+
+#[test]
+fn a_lighthouse_load_stays_refused_after_the_probe_and_is_only_challenged_before() {
+    let cfg = guard();
+    for name in ["lighthouse_phone_probe", "lighthouse_desktop_probe"] {
+        let r = record(name);
+        assert_eq!(r.sig.asn_class, Some(AsnClass::Hosting));
+        let (s, d) = run(&cfg, r.stage, &r.sig, &r.cli);
+        // The recorded v0.1.14 scores were 0.548 to 0.576: below the passive 0.616, the browser
+        // checks it passed took the datacenter evidence back.
+        assert!(s.auto >= cfg.high(), "{name}: {}", s.auto);
+        assert!(is_gate(d), "{name}: {d:?}");
+        // Everything it passed earned nothing.
+        for r in s.reasons.iter().filter(|r| r.dir == Direction::Human) {
+            if r.m != "hardware_probes" {
+                assert_eq!(r.eff, 0.0, "{name}: {} {}", r.m, r.why);
+            }
+        }
+        assert!(
+            s.reasons
+                .iter()
+                .any(|r| r.m == "hardware_probes" && r.eff > 0.0),
+            "{name}: the software renderer is the tell"
+        );
+        // One module (the network) is not enough for a refusal on the first request.
+        let (s, d) = run(&cfg, Stage::Passive, &r.sig, &BTreeMap::new());
+        assert!(s.auto >= cfg.high(), "{name}: {}", s.auto);
+        assert_eq!(d, Decision::Probe, "{name}");
+    }
+}
+
+#[test]
+fn a_recorded_home_phone_passes_the_probe() {
+    let cfg = guard();
+    let r = record("home_phone_probe");
+    assert_eq!(r.sig.asn_class, Some(AsnClass::Residential));
+    let (s, d) = run(&cfg, r.stage, &r.sig, &r.cli);
+    assert_eq!(d, Decision::Pass { trust: Trust::Full }, "{s:?}");
+    assert_eq!(bot_evidence(&s), 0.0);
+    // The phone's ARM and Mali claim is the one credited item.
+    let hw = s.reasons.iter().find(|r| r.m == "hardware_probes").unwrap();
+    assert!(hw.eff < 0.0, "{hw:?}");
+}
+
+#[test]
+fn curl_is_refused_on_one_request_even_from_a_home_line() {
+    let cfg = guard();
+    let r = record("curl_passive");
+    assert_eq!(r.sig.asn_class, Some(AsnClass::Residential));
+    let (s, d) = run(&cfg, r.stage, &r.sig, &r.cli);
+    assert!(s.auto >= cfg.high(), "{}", s.auto);
+    assert!(is_gate(d), "{d:?}");
+    // Take the tool away and one weak module is not corroborated: the visitor is challenged.
+    let mut sig = r.sig.clone();
+    sig.ua = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36".into());
+    sig.asn_class = Some(AsnClass::Hosting);
+    let (_, d) = run(&cfg, Stage::Passive, &sig, &BTreeMap::new());
+    assert_eq!(d, Decision::Probe);
+}
+
+/// The review's example: SwiftShader headless Chrome on a residential address, with every check a
+/// real browser passes. The old arithmetic read L_bot = -0.245 (auto 0.439) and let it in.
+#[test]
+fn a_software_rendered_browser_on_a_home_line_is_not_let_in_for_passing_checks() {
+    let cfg = guard();
+    let r = record("lighthouse_desktop_probe");
+    let mut sig = r.sig.clone();
+    sig.asn_class = Some(AsnClass::Residential);
+    sig.cc = Some("GB".into());
+    let (s, d) = run(&cfg, r.stage, &sig, &r.cli);
+    assert_ne!(d, Decision::Pass { trust: Trust::Full }, "{s:?}");
+    assert!(bot_evidence(&s) > cfg.probe_pass_bot_nats.into(), "{s:?}");
+    assert!(s.bot > 0.5, "bot {}", s.bot);
+    let human: Vec<_> = s
+        .reasons
+        .iter()
+        .filter(|r| r.dir == Direction::Human)
+        .collect();
+    assert!(!human.is_empty());
+    assert!(
+        human
+            .iter()
+            .all(|r| r.eff == 0.0 && r.why.ends_with(NO_CREDIT_NOTE))
+    );
+
+    // The same load under the old rule (every module credited) reads as human.
+    let mut old = cfg.clone();
+    old.human_credit_modules = detomate_modules::all()
+        .iter()
+        .map(|m| m.decl().n.clone())
+        .collect();
+    let (o, _) = run(&old, r.stage, &sig, &r.cli);
+    assert!(o.bot < 0.5, "{}", o.bot);
+}
+
+#[test]
+fn a_vpn_alone_is_never_refused_at_any_preset_or_on_the_guard() {
+    let sig = Signals {
+        asn_class: Some(AsnClass::Vpn),
+        asn: Some(1),
+        ua: Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36".into()),
+        caps: detomate_proto::Caps {
+            script: true,
+            ..Default::default()
+        },
+        ..Signals::default()
+    };
+    // Every preset, and the guard's explicit thresholds: its `high` of 0.52 sits just under the
+    // 0.5227 a VPN scores, so there only the funnel keeps a VPN from being refused.
+    let mut configs: Vec<(String, Threshold)> = Preset::ALL
+        .iter()
+        .map(|p| (format!("{p:?}"), Threshold::Preset(*p)))
+        .collect();
+    configs.push((
+        "guard".into(),
+        Threshold::Explicit {
+            low: 0.4,
+            high: 0.52,
+        },
+    ));
+    for (name, threshold) in configs {
+        let mut cfg = Config {
+            threshold,
+            min_stage_to_skip_to_gate: Stage::Passive,
+            ..Config::default()
+        };
+        for n in ["asn_geo_rdns", "tls_ua_coherence"] {
+            cfg.modules.insert(
+                n.into(),
+                ModuleCfg {
+                    mode: Mode::On,
+                    w: None,
+                    cap: None,
+                },
+            );
+        }
+        for stage in [Stage::Passive, Stage::Probe, Stage::Heavy] {
+            let (s, d) = run(&cfg, stage, &sig, &BTreeMap::new());
+            assert_eq!(bot_evidence(&s), 0.0, "{name} {stage:?}");
+            if name != "guard" {
+                assert!(s.auto < cfg.high(), "{name} {stage:?}: {}", s.auto);
+            }
+            match stage {
+                Stage::Passive => assert_eq!(d, Decision::Probe, "{name}: {s:?}"),
+                _ => assert_eq!(
+                    d,
+                    Decision::Pass { trust: Trust::Full },
+                    "{name} {stage:?}: {s:?}"
+                ),
+            }
+        }
+    }
+}
