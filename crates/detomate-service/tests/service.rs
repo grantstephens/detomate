@@ -2786,10 +2786,15 @@ async fn a_full_set_of_verification_slots_answers_busy_instead_of_waiting() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_flood_of_bogus_heavy_answers_does_not_block_the_service() {
     // A real puzzle (2^16 blocks) so that every verification takes real time.
-    let toml = HEAVY.replace("mem_log2 = 10", "mem_log2 = 16").replace(
-        "[heavy]\n",
-        "[heavy]\nmax_wrong_answers = 255\nverify_parallelism = 1\n",
-    );
+    // 12 difficulty bits: at 2 bits the made-up nonces below were a valid solution 1 time in 16, and a
+    // lucky solve answers 200 instead of refusing, which made this test fail at random.
+    let toml = HEAVY
+        .replace("mem_log2 = 10", "mem_log2 = 16")
+        .replace("min_bits = 2\nmax_bits = 2", "min_bits = 12\nmax_bits = 12")
+        .replace(
+            "[heavy]\n",
+            "[heavy]\nmax_wrong_answers = 255\nverify_parallelism = 1\n",
+        );
     let env = paid_env(&toml);
     let (_, r) = probe_answered(&env, "widget").await;
     let next = r.json();

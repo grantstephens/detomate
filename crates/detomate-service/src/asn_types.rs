@@ -196,10 +196,7 @@ mod tests {
         ] {
             assert_eq!(t.class_of(1, d), Some(AsnClass::Mobile), "{d}");
         }
-        assert_eq!(
-            t.class_of(1, "a UK ISP Ltd"),
-            Some(AsnClass::Residential)
-        );
+        assert_eq!(t.class_of(1, "a UK ISP Ltd"), Some(AsnClass::Residential));
         assert_eq!(t.class_of(1, ""), Some(AsnClass::Residential));
         assert_eq!(t.class_of(2, "mobile cloud"), Some(AsnClass::Unknown));
         assert_eq!(t.class_of(3, "mobile corp"), Some(AsnClass::Business));
