@@ -60,11 +60,11 @@ fn addresses_we_have_seen_read_correctly() {
         (lumina.asn, lumina.class, lumina.cc.as_deref()),
         (215294, AsnClass::Residential, Some("GB"))
     );
-    // A UK home ISP (a UK ISP): "Ltd" in the name no longer makes it a business.
-    let zen = db.lookup(first_address_of(&tsv, 64500)).unwrap();
+    // A UK home ISP (BT): "Ltd" in the name no longer makes it a business.
+    let zen = db.lookup(first_address_of(&tsv, 2856)).unwrap();
     assert_eq!(
         (zen.asn, zen.class, zen.cc.as_deref()),
-        (64500, AsnClass::Residential, Some("GB"))
+        (2856, AsnClass::Residential, Some("GB"))
     );
     // Cloud ranges by prefix, even where the ASN's PeeringDB type says Enterprise (Amazon).
     for (ip, asn) in [
