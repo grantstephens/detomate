@@ -3,12 +3,21 @@
 // `label` (^[\w.-]{1,64}$) is the ground truth written into the record-mode lines: the demo proxy
 // forwards the `dlabel` cookie as `X-Detomate-Label`, so every request of a run must carry
 // `Cookie: dlabel=<label>` (browsers: `labelCookie(ctx)`; raw HTTP: `ctx.cookie`).
+import { readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 const PW = join(homedir(), '.cache', 'ms-playwright');
-export const CHROME = join(PW, 'chromium-1243', 'chrome-linux64', 'chrome');
-export const HEADLESS_SHELL = join(PW, 'chromium_headless_shell-1243', 'chrome-headless-shell-linux64', 'chrome-headless-shell');
+// Whichever revision `playwright-core install` put there (the newest, if several).
+const revision = (prefix) => {
+  try {
+    return readdirSync(PW).filter((d) => new RegExp(`^${prefix}-\\d+$`).test(d)).sort((a, b) => Number(b.split('-').pop()) - Number(a.split('-').pop()))[0] ?? `${prefix}-0`;
+  } catch {
+    return `${prefix}-0`;
+  }
+};
+export const CHROME = join(PW, revision('chromium'), 'chrome-linux64', 'chrome');
+export const HEADLESS_SHELL = join(PW, revision('chromium_headless_shell'), 'chrome-headless-shell-linux64', 'chrome-headless-shell');
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
