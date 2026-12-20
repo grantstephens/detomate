@@ -3,8 +3,8 @@
 //
 //   node matrix-report.mjs matrix-home.json matrix-actions.json [--record DIR] [--detail]
 //
-// --record DIR  the guard's record directory (DIR/*.jsonl, or DIR/record/*.jsonl). Each cell is
-//               joined to the guard lines (src "guard") written inside its start/end window, which
+// --record DIR  the GUARD's record directory (DIR/*.jsonl, or DIR/record/*.jsonl). Each cell is
+//               joined to the guard lines written inside its start/end window, which
 //               is why cells run one at a time. Adds the highest automation score and the last
 //               decision the guard recorded.
 // --detail      one line per cell instead of the summary table.
@@ -29,7 +29,6 @@ if (recDir) {
       try { lines.push(JSON.parse(l)); } catch { /* a torn line */ }
     }
   }
-  lines = lines.filter((l) => l.src === 'guard');
 }
 
 const runs = files.map((f) => JSON.parse(readFileSync(f, 'utf8')));

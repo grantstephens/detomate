@@ -275,3 +275,18 @@ Contract: `docs/contracts/hardening.md`. Method and next experiments: `docs/meth
 - **Site.** `/block-test/` guarded by prefix (the `index.html` bypass is closed), `limit_req` on the real client IP, `robots.txt` disallows `/calibrate/` and `/block-test/`, no container resource limits (`mem_limit` and `pids_limit` were tried: the LXC Docker host has no memory or pids cgroup controller, the containers failed to create and the site was down about 8 minutes right after the v0.2.0 release; the first redeploy after the release must be watched), an opted-out visitor on `/calibrate/start/` must click "Start anyway", public pages corrected (device-access rule named, retention 90 days by hand, "lines are not linked" removed).
 - **Not built, on purpose** (each needs infrastructure or an experiment first; triggers in `methodology.md`): edge cross-layer RTT, Privacy Pass / Web Bot Auth, WebGL consistency, bandwidth-priced uploads, an asymmetric puzzle.
 - **Left open:** private infrastructure details are scrubbed at HEAD but still in git history of the public repo (a rewrite and force-push is the owner's call). `/opt-out/off` is still a GET. Operational lesson: never put cargo `target` dirs in `/tmp` here (tmpfs, 4.8 GB, shared with RAM); the box OOM-killed an omp session at 08:47 on 19 Dec.
+
+## Bot matrix, first free cells (20 Dec)
+
+8 browser stacks + 2 no-JavaScript clients, 3 visits each, against the live guard (`/block-test/`, v0.2.0 + `passive_refuse_min_modules = 1`). Egress: the home connection (AS13037, residential) and a GitHub runner (AS8075, Microsoft, classed `unknown`).
+
+| Stack | Result (identical on both egress points) |
+|---|---|
+| `puppeteer-stealth`, `playwright-extra-stealth` | **in 3/3**: passive 0.50 (nothing seen), probe adds only `hardware_probes` +0.08, pass |
+| `playwright-spoofed-ua` | refused after the probe (hardware tell, 0.55) |
+| `playwright-headless-shell`, `playwright-new-headless`, `puppeteer-headless`, `patchright`, `rebrowser-playwright`, `http-curl` | refused on the first request, 403 (0.56, `tls_ua_coherence` +0.24 alone) |
+| `http-chrome-ua` | stays on "Checking your browser" (no JavaScript, no pass; the guard issues none) |
+
+- **What the refusals rest on**: the `HeadlessChrome`/`curl` user agent (passive) and the software-rendered GPU (probe). The stealth plugins fix both, and nothing else we measure distinguishes them from a person. `patchright` and `rebrowser` are refused only because they leave the stock headless UA; with a UA override they would very likely pass [INFERENCE, not run].
+- **Egress did not matter in these cells**: AS8075 is `unknown`, so the datacenter cell was an unclassified address. An earlier HTTP-only CI run landed on AS16509 (Amazon, `hosting`) and was refused for it. GitHub runners are not one network. **Azure (AS8075) is not in the hosting data**: a follow-up.
+- Runner: `demo/harness/matrix.mjs`, `matrix-report.mjs`; the manual `Bot matrix` workflow gives the datacenter egress. Records are joined by time window (production signs no bot labels). Residential-proxy cells are excluded by `docs/methodology.md` 4.3.
