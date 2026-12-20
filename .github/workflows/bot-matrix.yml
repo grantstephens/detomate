@@ -1,0 +1,45 @@
+name: Bot matrix
+
+# Manual only. Runs every automation stack in demo/harness against a guarded page from a GitHub
+# runner, which is a datacenter address (Azure). The JSON it uploads is joined to the guard's
+# record with demo/harness/matrix-report.mjs. It only ever visits the URL you give it: point it at a
+# page you operate.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Guarded page to visit
+        default: https://detomate.hub13.xyz/block-test/
+      repeats:
+        description: Visits per stack
+        default: '3'
+
+permissions:
+  contents: read
+
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the harness and its browsers
+        working-directory: demo/harness
+        run: |
+          npm ci
+          npx playwright-core install --with-deps chromium chromium-headless-shell
+      - name: Run the matrix
+        working-directory: demo/harness
+        env:
+          TARGET: ${{ inputs.target }}
+          REPEATS: ${{ inputs.repeats }}
+        run: node matrix.mjs --egress actions --target "$TARGET" --n "$REPEATS" --gap 20 --out "$RUNNER_TEMP/matrix-actions.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: matrix-actions
+          path: ${{ runner.temp }}/matrix-actions.json
+          if-no-files-found: warn
