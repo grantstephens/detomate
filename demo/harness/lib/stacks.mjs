@@ -19,8 +19,33 @@ const ARGS = ['--no-sandbox'];
 puppeteerExtra.use(Stealth());
 pwExtra.use(Stealth());
 
-const playwright = (launcher, exe, ctxOpts = {}) => ({ api: 'playwright', launcher, exe, ctxOpts });
+const playwright = (launcher, exe, ctxOpts = {}, patch = {}) => ({ api: 'playwright', launcher, exe, ctxOpts, patch });
 const pptr = (lib) => ({ api: 'puppeteer', lib });
+
+// A bot that fakes a GPU in the page AND in dedicated Workers. Playwright init scripts never run in a
+// Worker, so the operator intercepts the Worker script request and prepends the same patch to it.
+// `FAKE` is the identity the stealth plugin shows in the page (so both realms agree); `PATCH` is self-contained so it can run in either realm.
+const FAKE = { vendor: 'Intel Inc.', renderer: 'Intel Iris OpenGL Engine', platform: 'Win32', cores: 4 };
+const PATCH = `(() => {
+  const F = ${JSON.stringify(FAKE)};
+  const patchGl = (C) => {
+    if (!C || !C.prototype) return;
+    const orig = C.prototype.getParameter;
+    const wrapped = { getParameter(p) { return p === 0x9245 ? F.vendor : p === 0x9246 ? F.renderer : orig.call(this, p); } }.getParameter;
+    Object.defineProperty(wrapped, 'toString', { value: () => 'function getParameter() { [native code] }' });
+    Object.defineProperty(C.prototype, 'getParameter', { value: wrapped, writable: true, configurable: true });
+  };
+  patchGl(self.WebGLRenderingContext); patchGl(self.WebGL2RenderingContext);
+  const nav = Object.getPrototypeOf(self.navigator);
+  Object.defineProperty(nav, 'platform', { get: () => F.platform, configurable: true });
+  Object.defineProperty(nav, 'hardwareConcurrency', { get: () => F.cores, configurable: true });
+})();\n`;
+async function patchWorkers(context) {
+  await context.route(/\/worker\.js(\?|$)/, async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, body: PATCH + (await res.text()) });
+  });
+}
 
 export const STACKS = {
   // Default Playwright: old headless (chrome-headless-shell), HeadlessChrome UA, no tweaks.
@@ -42,6 +67,10 @@ export const STACKS = {
   // see whether the UA string was all that was holding them back.
   'rebrowser-spoofed-ua': playwright(rebrowser, (c) => c.chrome, { userAgent: WIN_UA, viewport: { width: 1920, height: 1080 } }),
   'patchright-spoofed-ua': playwright(patchright, (c) => c.chrome, { userAgent: WIN_UA, viewport: { width: 1920, height: 1080 } }),
+  // The page-only stealth plugin again, plus the Worker-realm patch the matrix found it lacked.
+  'stealth-plus-worker-patch': playwright(pwExtra, (c) => c.chrome, {}, { workers: true }),
+  // A clean fork with no GPU spoofing of its own: the same fake identity in both realms, written by hand.
+  'patchright-both-realms': playwright(patchright, (c) => c.chrome, { userAgent: WIN_UA, viewport: { width: 1920, height: 1080 } }, { workers: true, page: true }),
 };
 
 export async function openStack(name, ctx) {
@@ -59,6 +88,8 @@ export async function openStack(name, ctx) {
     });
     try {
       const context = await browser.newContext(s.ctxOpts);
+      if (s.patch.page) await context.addInitScript(PATCH);
+      if (s.patch.workers) await patchWorkers(context);
       const page = await context.newPage();
       return {
         page,

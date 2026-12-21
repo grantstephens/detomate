@@ -320,3 +320,13 @@ Contract: `docs/contracts/render-and-transport.md`. Built after the matrix showe
 ### v0.3.2: the block test enforces whatever the browser asks (21 Dec)
 
 `/block-test/` no longer waves through visitors who opted out (cookie, `Sec-GPC`, `DNT`): an enforcing page that a bot can open by sending `Sec-GPC: 1` is not an enforcement demo. Every visitor is now asked. An opted-out visitor is **checked but not recorded**: nginx sets `X-Detomate-No-Record: 1` and the service evaluates and decides as usual but writes no line at any stage and does not count the visit. The privacy, block-test and site-contract pages say so and call it the second exception to opt-out, after the calibration link. Side effect: the guard now sees fewer research lines (opted-out visitors leave none).
+
+### Realm-patching bots beat the guard (21 Dec, v0.3.2)
+
+Two new matrix stacks fake the GPU and `navigator` in the Worker as well as the page, by intercepting the Worker script request and prepending the patch (Playwright init scripts never reach Workers): `stealth-plus-worker-patch` (the stealth plugin's page identity, copied into the Worker) and `patchright-both-realms` (a hand-written patch, same identity in both realms). Local check first: page and Worker report identical strings. Live, 5 visits each from home against `/block-test/`: **10 of 10 got in**.
+
+- `render_consistency`: 0.0 for the hand-written patch ("page and worker agree"); 0.1 for the stealth plugin ("WebGL function is wrapped", its Proxy shows in the stack), not enough on its own.
+- `hardware_probes` **gave both a 0.08 human credit** ("hardware matches the claimed desktop"). A fake Intel renderer string on a 6-core software box passes the timing and renderer-name checks.
+- Final scores 0.480 and 0.505 against the 0.52 refusal line. Nothing else fired: residential address, clocks, latency gap 0.
+- So the WebGL consistency check only stops bots that patch one realm. The two stealth plugins lost because they stopped at the page, not because the check is deep.
+- What may still separate them (UNVERIFIED, no real-GPU reference here): the rest of the WebGL parameters. Software rendering reports `MAX_VERTEX_UNIFORM_VECTORS` 4096, `MAX_FRAGMENT_UNIFORM_VECTORS` 4096, `MAX_VARYING_VECTORS` 31, `MAX_TEXTURE_IMAGE_UNITS` 32, `MAX_TEXTURE_SIZE` 8192, 35 extensions on this machine. A bot would have to fake those too and keep them coherent with the claimed renderer. Needs the same readings from real devices (Windows/Mac/Android Chrome, Safari) to say whether it is a usable signal.
