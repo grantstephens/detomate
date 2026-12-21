@@ -14,6 +14,20 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p geo hosting vpn
 
+# Release builds run this on a CI runner: a connection cut off mid-download (curl error 18) once failed
+# a release, so every download retries. A retry restarts the transfer, so output that goes to a pipe is
+# buffered in a temp file first (a retry would otherwise repeat the bytes already sent down the pipe).
+curl() {
+  local a to_file=0 t rc
+  for a in "$@"; do [ "$a" = -o ] && to_file=1; done
+  if [ "$to_file" = 1 ]; then command curl --retry 4 --retry-delay 3 --retry-all-errors "$@"; return; fi
+  t=$(mktemp)
+  command curl --retry 4 --retry-delay 3 --retry-all-errors -o "$t" "$@"; rc=$?
+  [ "$rc" = 0 ] && cat "$t"
+  rm -f "$t"
+  return "$rc"
+}
+
 echo "iptoasn"; curl -fsSL https://iptoasn.com/data/ip2asn-combined.tsv.gz | gunzip > ip2asn-combined.tsv
 
 echo "DB-IP Lite country"
