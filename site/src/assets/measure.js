@@ -699,7 +699,8 @@
     var box = doc.querySelector('[data-guard-result]');
     if (!box || typeof win.fetch !== 'function') return;
     function say(text) {
-      box.textContent = text;
+      // An opted-out visitor is checked like anyone, but nothing about the visit is recorded.
+      box.textContent = text + (optOutSignal() ? ' You opted out, so this visit was checked but nothing about it was recorded.' : '');
     }
     win
       .fetch(win.location.pathname, { method: 'HEAD', cache: 'no-store', credentials: 'same-origin' })
@@ -719,7 +720,7 @@
         } else if (h('x-detomate-pass')) {
           say('Passed. You were challenged first and cleared it; the pass cookie is valid for an hour (trust band ' + h('x-detomate-band') + ' of 3).');
         } else {
-          say('Not checked. Your browser asks not to be measured (or you opted out), so the guard was not asked and you came straight in.');
+          say('The guard did not report a decision for this request.');
         }
       })
       .then(null, function () {

@@ -376,13 +376,29 @@ const denied = [
   const ref = await upstreamAfter(() => site(guard('refuse')));
   check('(g) refused: 403 with the guard\'s refusal, and the page content is not sent', ref.res.status === 403 && ref.res.body.toString() === 'stub refused', `${ref.res.status} ${ref.res.body}`);
 
+  // An enforcing page enforces whatever the browser asks: opted-out visitors are checked like anyone,
+  // and the guard is told, on every call, to write nothing down.
+  const nr = (log) => log.map((l) => l.headers['x-detomate-no-record']);
   for (const [name, headers] of [
     ['opt-out cookie', { Cookie: 'detomate_optout=1' }],
     ['Sec-GPC', { 'Sec-GPC': '1' }],
     ['DNT', { DNT: '1' }],
   ]) {
     const o = await upstreamAfter(() => site(guard('refuse', headers)));
-    check(`(g) ${name}: not measured, so the guard is not asked and the page is served`, o.res.status === 200 && /Block test/.test(o.res.body.toString()) && o.log.length === 0 && !('x-detomate-pass' in o.res.headers) && !('x-detomate-trust' in o.res.headers), `${o.res.status} ${JSON.stringify(upUrls(o.log))}`);
+    check(`(g) ${name}: still checked, and refused when the guard says so (403, no page)`, o.res.status === 403 && o.res.body.toString() === 'stub refused' && !/Block test/.test(o.res.body.toString()), `${o.res.status} ${JSON.stringify(upUrls(o.log))}`);
+    check(`(g) ${name}: every guard call carries X-Detomate-No-Record: 1`, o.log.length === 2 && nr(o.log).every((v) => v === '1'), JSON.stringify(nr(o.log)));
+    const c = await upstreamAfter(() => site(guard('challenge', headers)));
+    check(`(g) ${name}: challenged like anyone (401, the check page, no block-test page)`, c.res.status === 401 && c.res.body.toString() === 'stub challenge', `${c.res.status}`);
+    const k = await upstreamAfter(() => site(guard('clear', headers)));
+    check(`(g) ${name}: served when the guard clears it, with one no-record call`, k.res.status === 200 && /Block test/.test(k.res.body.toString()) && k.log.length === 1 && nr(k.log)[0] === '1', `${k.res.status} ${JSON.stringify(nr(k.log))}`);
+  }
+  {
+    // Not opted out: no such header, even when the client sends one.
+    const plain = await upstreamAfter(() => site(guard('refuse', { 'X-Detomate-No-Record': '1' })));
+    check('(g) not opted out: the guard calls carry no X-Detomate-No-Record, even when the client sent one', plain.log.length === 2 && nr(plain.log).every((v) => v === undefined), JSON.stringify(nr(plain.log)));
+    // A calibration run pauses the opt-out, so what it sends is recorded as usual.
+    const cal = await upstreamAfter(() => site(guard('clear', { Cookie: 'detomate_optout=1; detomate_calibrating=1' })));
+    check('(g) opted out but in a calibration run: recorded as usual (no no-record header)', cal.log.length === 1 && nr(cal.log)[0] === undefined, JSON.stringify(nr(cal.log)));
   }
 
   const spec = await upstreamAfter(() => site(guard('clear', { 'Sec-Purpose': 'prefetch' })));
@@ -424,18 +440,23 @@ const denied = [
     const refs = await upstreamAfter(() => site(guard('refuse', { 'X-Detomate-Render': '1' })));
     check('(g) refused: render header on the second call only', refs.log.length === 2 && hdr(refs.log)[0] === undefined && hdr(refs.log)[1] === '1', JSON.stringify(hdr(refs.log)));
     const R = { 'X-Detomate-Render': '1' };
-    const probes = [
-      ['mirror', () => site({ path: '/docs/', headers: R })],
-      ['api start', () => site({ method: 'POST', path: '/__detomate/api/start', headers: { ...R, 'Content-Type': 'application/json' }, body: '{}' })],
-      ['label call', () => site({ method: 'POST', path: '/__detomate/api/label', headers: { ...R, 'Content-Type': 'application/json' }, body: '{}' })],
-      ['widget file', () => site({ path: '/__detomate/a/widget.js', headers: R })],
-      ['guard asset', () => site({ path: '/__guard/a/loader.js', headers: R })],
-      ['guard answer', () => site({ method: 'POST', path: '/__guard/api/answer', headers: { ...R, 'Content-Type': 'application/json' }, body: '{}' })],
-      ['guard continue', () => site({ path: '/__guard/continue?l=abc&r=%2F', headers: R })],
+    const probes = (H) => [
+      ['mirror', () => site({ path: '/docs/', headers: H })],
+      ['api start', () => site({ method: 'POST', path: '/__detomate/api/start', headers: { ...H, 'Content-Type': 'application/json' }, body: '{}' })],
+      ['label call', () => site({ method: 'POST', path: '/__detomate/api/label', headers: { ...H, 'Content-Type': 'application/json' }, body: '{}' })],
+      ['widget file', () => site({ path: '/__detomate/a/widget.js', headers: H })],
+      ['guard asset', () => site({ path: '/__guard/a/loader.js', headers: H })],
+      ['guard answer', () => site({ method: 'POST', path: '/__guard/api/answer', headers: { ...H, 'Content-Type': 'application/json' }, body: '{}' })],
+      ['guard continue', () => site({ path: '/__guard/continue?l=abc&r=%2F', headers: H })],
     ];
-    for (const [name, act] of probes) {
+    for (const [name, act] of probes(R)) {
       const r = await upstreamAfter(act, 250);
       check(`(g) ${name}: a client-sent X-Detomate-Render is not forwarded`, r.log.length >= 1 && r.log.every((l) => !('x-detomate-render' in l.headers)), JSON.stringify(hdr(r.log)));
+    }
+    const N = { 'X-Detomate-No-Record': '1' };
+    for (const [name, act] of probes(N)) {
+      const r = await upstreamAfter(act, 250);
+      check(`(g) ${name}: a client-sent X-Detomate-No-Record is not forwarded`, r.log.length >= 1 && r.log.every((l) => !('x-detomate-no-record' in l.headers)), JSON.stringify(nr(r.log)));
     }
   }
 

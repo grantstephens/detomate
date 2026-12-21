@@ -94,7 +94,7 @@ Do not delete record files you still need for analysis without keeping a derived
 
 ## The guard (`/block-test/`)
 
-A second container, `guard`, runs the same image with `detomate.guard.toml`: prefix `/__guard`, modules switched on, no gate, so a visitor it cannot clear is refused. It has its own volume (`guard-data`: `/data/secret`, `/data/record`). nginx asks it, with `auth_request`, before serving `/block-test/` and nowhere else; visitors who opted out are not asked and get the page unchecked. Add the `guard` service and the `guard-data` volume from `compose.example.yml` to an existing stack before updating `site` (nginx resolves `guard` per request, so the rest of the site keeps working while it is down, but `/block-test/` is then a 500). Check:
+A second container, `guard`, runs the same image with `detomate.guard.toml`: prefix `/__guard`, modules switched on, no gate, so a visitor it cannot clear is refused. It has its own volume (`guard-data`: `/data/secret`, `/data/record`). nginx asks it, with `auth_request`, before serving `/block-test/` and nowhere else; every visitor is asked, whatever their browser says; one who opted out (cookie, GPC, DNT) is checked but not recorded (nginx sets `X-Detomate-No-Record`). Add the `guard` service and the `guard-data` volume from `compose.example.yml` to an existing stack before updating `site` (nginx resolves `guard` per request, so the rest of the site keeps working while it is down, but `/block-test/` is then a 500). Check:
 
 ```
 curl -s -o /dev/null -w '%{http_code}\n' https://detomate.hub13.xyz/block-test/             # 401 (check page) for curl

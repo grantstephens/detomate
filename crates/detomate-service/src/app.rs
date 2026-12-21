@@ -314,7 +314,12 @@ async fn answer(
     }
 }
 
-async fn heavy(State(f): State<Arc<Flow>>, headers: HeaderMap, body: Body) -> Response {
+async fn heavy(
+    State(f): State<Arc<Flow>>,
+    ConnectInfo(peer): ConnectInfo<PeerInfo>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
     let now = f.now_ms();
     let run = async {
         let raw = read_body(&headers, body, MAX_HEAVY_BYTES).await?;
@@ -328,7 +333,7 @@ async fn heavy(State(f): State<Arc<Flow>>, headers: HeaderMap, body: Body) -> Re
         let flow = f.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            flow.heavy(&headers, &raw, now)
+            flow.heavy(peer, &headers, &raw, now)
         })
         .await
         .map_err(|_| ApiError::Internal)?

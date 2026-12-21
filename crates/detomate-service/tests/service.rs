@@ -3062,6 +3062,40 @@ async fn the_render_call_of_a_challenge_page_writes_nothing_and_reuses_its_load(
 }
 
 #[tokio::test]
+async fn an_opted_out_visit_is_evaluated_and_decided_but_never_written_down() {
+    let env = Env::new(&with_record(PROBE_PASS));
+    let h = [("x-detomate-no-record", "1")];
+    // The check and the answer both run for real (the visitor gets a challenge, then a pass)...
+    let page = env.check("/page", &h).await.challenge();
+    env.advance(50);
+    hit_hidden(&env, &page).await;
+    env.advance(50);
+    let r = env
+        .send(request(
+            "POST",
+            ANSWER,
+            PROXY,
+            &[("user-agent", CHROME), ("x-detomate-no-record", "1")],
+            serde_json::to_vec(&answer_body(&page, "interstitial", &s0(), s1())).unwrap(),
+        ))
+        .await;
+    assert_eq!(r.json()["next"], "pass", "{}", r.text());
+    // ...and nothing was written.
+    assert_eq!(lines_so_far(&env).len(), 0);
+    // The same flow without the header is recorded: the silence above is the header, not a broken recorder.
+    env.check("/page", &[]).await.challenge();
+    assert_eq!(lines_so_far(&env).len(), 1);
+    // From a peer that is not a trusted proxy the header means nothing.
+    env.get(
+        "/__detomate/check",
+        "192.0.2.77",
+        &[("user-agent", CHROME), ("x-detomate-no-record", "1")],
+    )
+    .await;
+    assert_eq!(lines_so_far(&env).len(), 2);
+}
+
+#[tokio::test]
 async fn lines_carry_run_src_rel_decision_and_price_and_unanswered_challenges_expire() {
     let toml = with_record(HEAVY);
     let env = paid_env(&toml);

@@ -519,6 +519,7 @@ impl Flow {
         // recorded and counted this visit.
         let render = self.is_trusted(peer.addr.ip())
             && header_str(headers, "x-detomate-render") == Some("1");
+        let quiet = render || self.no_record(peer, headers);
         let src = match self.config.record.check_src {
             CheckSrc::Mirror => Src::Mirror,
             CheckSrc::Guard => Src::Guard,
@@ -526,7 +527,7 @@ impl Flow {
         let visit = Visit {
             src,
             headers,
-            quiet: render,
+            quiet,
         };
         let cli = BTreeMap::new();
         let (scores, decision) = self.score(Stage::Passive, now_ms, &sig, &cli, true);
@@ -584,7 +585,7 @@ impl Flow {
         let visit = Visit {
             src: Src::Widget,
             headers,
-            quiet: false,
+            quiet: self.no_record(peer, headers),
         };
         let cli = BTreeMap::new();
         let (scores, decision) = self.score(Stage::Passive, now_ms, &sig, &cli, true);
@@ -746,7 +747,7 @@ impl Flow {
         let visit = Visit {
             src: req.mode.src(),
             headers,
-            quiet: false,
+            quiet: self.no_record(peer, headers),
         };
         let (scores, decision) = self.score(Stage::Probe, now_ms, &sig, &cli, true);
         self.count(&visit, Stage::Probe, &decision);
@@ -795,6 +796,7 @@ impl Flow {
     /// behind [`Flow::heavy_permits`].
     pub fn heavy(
         &self,
+        peer: PeerInfo,
         headers: &HeaderMap,
         body: &[u8],
         now_ms: u64,
@@ -887,7 +889,7 @@ impl Flow {
         let visit = Visit {
             src: req.mode.src(),
             headers,
-            quiet: false,
+            quiet: self.no_record(peer, headers),
         };
         let (scores, decision) = self.score(Stage::Heavy, now_ms, &sig, &cli, true);
         self.count(&visit, Stage::Heavy, &decision);
@@ -986,7 +988,7 @@ impl Flow {
         let visit = Visit {
             src: Src::Interstitial,
             headers,
-            quiet: false,
+            quiet: self.no_record(peer, headers),
         };
         let (scores, mut decision) = self.score(Stage::Probe, now_ms, &sig, &cli, false);
         // The visit is scored and recorded as usual, but it never gets a pass.
@@ -1067,6 +1069,14 @@ impl Flow {
             self.funnel
                 .decide(stage, &out.scores, out.strong, script_capable, &self.gates);
         (out.scores, decision)
+    }
+
+    /// The proxy says this visit must be evaluated but not written down: the visitor opted out
+    /// (cookie, Global Privacy Control or Do Not Track) and still asked for a page that enforces.
+    /// Believed only from a trusted peer, like every other header the proxy sets; a client cannot
+    /// send it (the proxy overwrites it on every request).
+    fn no_record(&self, peer: PeerInfo, headers: &HeaderMap) -> bool {
+        self.is_trusted(peer.addr.ip()) && header_str(headers, "x-detomate-no-record") == Some("1")
     }
 
     /// Count an exit in the stage mix, unless this visit was already counted.
