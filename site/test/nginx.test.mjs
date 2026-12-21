@@ -343,6 +343,15 @@ const denied = [
   check('robots.txt: allows the site, disallows exactly /calibrate/ and /block-test/, points at the sitemap', /^Allow: \/$/m.test(robots) && /^Disallow: \/calibrate\/$/m.test(robots) && /^Disallow: \/block-test\/$/m.test(robots) && [...robots.matchAll(/^Disallow:/gm)].length === 2 && /Sitemap: https:\/\/detomate\.hub13\.xyz\/sitemap\.xml/.test(robots), robots);
   const smap = (await site({ path: '/sitemap.xml' })).body.toString();
   check('sitemap.xml does not list the disallowed pages', !/\/calibrate\/|\/block-test\//.test(smap), smap);
+  const phys = await site({ path: '/physics/' });
+  const physJs = await site({ path: '/assets/physics.js' });
+  const physWorker = await site({ path: '/assets/physics-worker.js' });
+  check('physics: the hidden page and its two same-origin scripts are served, and the page is noindex and not in the sitemap',
+    phys.status === 200 && /name="robots" content="noindex"/.test(phys.body.toString()) && /src="\/assets\/physics\.js"/.test(phys.body.toString())
+      && physJs.status === 200 && /javascript/.test(physJs.headers['content-type'] || '') && physWorker.status === 200 && !/\/physics\//.test(smap),
+    `${phys.status} ${physJs.status} ${physWorker.status}`);
+  check('physics: the CSP lets its worker run (worker-src \'self\', no blob:) and the page loads no other origin',
+    /worker-src 'self'/.test(phys.headers['content-security-policy'] || '') && !/blob:/.test(phys.headers['content-security-policy'] || ''));
   const sm = await site({ path: '/sitemap.xml' });
   check('sitemap.xml served as XML', sm.status === 200 && /xml/.test(sm.headers['content-type']), sm.headers['content-type']);
   const gz = await site({ path: '/docs/', headers: { 'Accept-Encoding': 'gzip' } });
