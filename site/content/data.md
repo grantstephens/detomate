@@ -60,6 +60,7 @@ A label is a visitor's own statement: the service signs it so it can tell its ow
 | `caps` | Four yes/no values (`script`, `udp`, `edge`, `direct`): which kinds of evidence were available. |
 | `ip` | **Always `null`.** The address is removed before writing. |
 | `tcp_rtt_us` | Round-trip time of the connection to the service. `null` on this site, because the connection is from the web server, not from you. |
+| `client_rtt_us` | Round-trip time between your device and the first server that ends your connection, as measured by that server (a CDN, if the site is behind one), in microseconds. It is passed to the service in a request header the CDN sets itself on every request. `null` when the site is not behind a CDN that reports it. It is not shown to you. |
 | `ttl` | Network hop limit. `null` on this site. |
 | `ja4`, `h2` | TLS and HTTP/2 fingerprints. `null` on this site, because nothing in front of it supplies them. |
 | `ua` | Your browser's `User-Agent` header, cut at 512 bytes. |
@@ -81,6 +82,7 @@ Each key is a module name. These are the values the check records:
 | `hash_rate_vs_device` | `hps` | How fast your browser solved the small puzzle, in hashes per second. |
 | `heavy_rate_vs_device` | `heavy_hps` | The second puzzle's hash rate. |
 | `hardware_probes` | `nan`, `gl.renderer`, `gl.vendor`, `chase`, `cores`, `touch`, `mem`, `ms` | A number that tells x86 from ARM processors; your graphics driver's renderer and vendor strings (or `null` if there is no WebGL); the time of dependent memory loads at four sizes (`chase`); the number of processor cores, touch points and the device memory your browser reports; how long the probes took. |
+| `render_consistency` | `page`, `worker`, `leak`, `ms` | The same six readings taken twice, once by the page and once by a short-lived background worker the page starts from the same site: the graphics renderer and vendor (`renderer`, `vendor`; left out when there is no WebGL), the platform name your browser reports (`plat`, for example `Win32`), the number of processor cores it reports (`hc`), its language setting (`lang`, for example `en-US`) and its full user agent string (`ua`), each cut to 200 characters. A browser agrees with itself; a tool that rewrites what the page sees usually does not reach the worker. `worker` is `null` when the worker could not answer within 0.4 seconds. `leak` is `true` or `false`: whether a graphics function on the page looks as if a script has wrapped it (this reads no data about you). `ms` is how long the check took. No other value is stored and no hash or fingerprint is built from them. |
 | `latency_probe` | `rtts`, `srv_rtts` | Up to six round-trip times in milliseconds, timed by your browser and by the server. |
 | `resource_fetch_coherence` | `html_age_ms` | How old the check page was when you answered. |
 | `upload_vs_network` | `bytes`, `ms`, `chunks`, `cli_ms`, `ms_adj`, `rtt_ms`, `detail` | How many bytes of random data the upload test received, how long it took on the server's clock and on yours, and in how many chunks. Also a second duration that includes the time between chunk requests (`ms_adj`), the shortest round trip the server measured to you (`rtt_ms`), and one row per chunk (at most 16) of bytes, the server's body time in milliseconds and the gap before that chunk in milliseconds (`detail`). These numbers carry no identifier. The data uploaded is random and is not stored. |
@@ -94,7 +96,7 @@ Each key is a module name. These are the values the check records:
 | `bot`, `proxy`, `auto` | Three scores from 0 to 1. |
 | `reasons` | A list, one entry per finding: `m` (module), `feed` (`bot` or `proxy`), `dir` (`bot` or `human`), `mode` (`record`), `str` (confidence), `eff` (contribution, zero in record mode), `why` (a short phrase such as "residential or mobile network") and `val`, the raw numbers the finding rested on. |
 
-The `val` of a reason repeats numbers from `sig` and `cli`, in a short form. It also holds a few values derived from them: the continent part of your time zone (`Europe`, not the city), the device class taken from your user agent (`desktop`, `phone`, `tablet`), the ratio of the two puzzle rates, the minimum, median and spread of the round-trip times, and the upload speed in Mbit/s.
+The `val` of a reason repeats numbers from `sig` and `cli`, in a short form. It also holds a few values derived from them: the continent part of your time zone (`Europe`, not the city), the device class taken from your user agent (`desktop`, `phone`, `tablet`), the ratio of the two puzzle rates, which reading differed between the page and the worker (a word such as `renderer` or `plat`, not the readings themselves), the minimum, median and spread of the round-trip times, and the upload speed in Mbit/s.
 
 ## Example
 

@@ -2188,6 +2188,72 @@ async fn an_answer_without_pings_still_gets_an_empty_srv_rtts() {
     );
 }
 
+/// Answer a load with three 150 ms pings through the proxy, which says the visitor's edge round trip.
+async fn answer_with_edge_rtt(toml: &str, edge_ms: Option<&str>) -> Value {
+    let env = Env::new(&with_record(toml));
+    let probe = env.check("/", &[]).await.challenge();
+    for gap in [0, 150, 150, 150] {
+        env.advance(gap);
+        assert_eq!(ping(&env, &probe).await.status, StatusCode::NO_CONTENT);
+    }
+    let mut headers = vec![("x-forwarded-for", BROWSER), ("user-agent", CHROME)];
+    headers.extend(edge_ms.map(|ms| ("x-edge-tcp-rtt", ms)));
+    let body = answer_body(&probe, "widget", &s0(), s1());
+    let r = env
+        .send(request(
+            "POST",
+            ANSWER,
+            PROXY,
+            &headers,
+            serde_json::to_vec(&body).unwrap(),
+        ))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    record_lines(&env).remove(1)
+}
+
+#[tokio::test]
+async fn the_edge_round_trip_header_reaches_the_record_and_the_gap_rule() {
+    let on = PROBE_PASS.replace("[net]\n", "[net]\nclient_rtt_header = \"X-Edge-Tcp-Rtt\"\n");
+    // Pings 150 ms apart, the edge sees 20 ms: a 130 ms gap is a hop the edge cannot see.
+    let line = answer_with_edge_rtt(&on, Some("20")).await;
+    assert_eq!(line["sig"]["client_rtt_us"], 20_000);
+    let reason = reason_of(&line, "latency_probe");
+    assert_eq!(
+        (
+            reason["dir"].as_str(),
+            reason["feed"].as_str(),
+            reason["str"].as_f64()
+        ),
+        (Some("bot"), Some("proxy"), Some(0.6))
+    );
+    assert_eq!(reason["val"]["client_rtt_ms"], 20.0);
+    assert_eq!(reason["val"]["gap_ms"], 130.0);
+    // Record mode: nothing is counted yet.
+    assert_eq!(reason["eff"], 0.0);
+    // The CDN-to-origin round trip is not a hidden hop: 130 - 100 = 30 ms is under both lines.
+    let near = on.replace("[net]\n", "[net]\norigin_rtt_ms = 100\n");
+    let line = answer_with_edge_rtt(&near, Some("20")).await;
+    assert_eq!(line["sig"]["client_rtt_us"], 20_000);
+    assert_eq!(reason_of(&line, "latency_probe")["str"], 0.0);
+    // 130 - 80 = 50 ms: the weak line.
+    let weak = on.replace("[net]\n", "[net]\norigin_rtt_ms = 80\n");
+    let line = answer_with_edge_rtt(&weak, Some("20")).await;
+    assert_eq!(reason_of(&line, "latency_probe")["str"].as_f64(), Some(0.3));
+    // Without the configuration (the default), or without the header, there is no gap at all.
+    for (toml, hdr) in [
+        (PROBE_PASS, Some("20")),
+        (on.as_str(), None),
+        (on.as_str(), Some("junk")),
+    ] {
+        let line = answer_with_edge_rtt(toml, hdr).await;
+        assert!(line["sig"]["client_rtt_us"].is_null(), "{hdr:?}");
+        let reason = reason_of(&line, "latency_probe");
+        assert!(reason["val"]["gap_ms"].is_null());
+        assert_eq!(reason["str"], 0.0);
+    }
+}
+
 #[tokio::test]
 async fn server_keys_and_bad_rtts_are_refused_before_the_challenge_is_burnt() {
     let env = Env::new(PROBE_PASS);
@@ -2879,6 +2945,43 @@ async fn only_declared_payload_keys_are_kept_and_nothing_over_4_kib() {
     assert!(cli["no_such_module"].is_null());
     assert!(cli["hash_rate_vs_device"].get("anything").is_none());
     assert!(cli["hash_rate_vs_device"]["hps"].is_number());
+}
+
+#[tokio::test]
+async fn render_consistency_is_recorded_with_its_listed_fields_only() {
+    let env = Env::new(&with_record(PROBE_PASS));
+    let probe = env.check("/", &[]).await.challenge();
+    env.advance(50);
+    hit_hidden(&env, &probe).await;
+    env.advance(50);
+    let s0 = json!({
+        "render_consistency": {
+            "page": {"renderer": "r", "vendor": "v", "plat": "Win32", "hc": 4, "lang": "en-US", "ua": "u", "canvas": "kept?"},
+            "worker": null,
+            "leak": true,
+            "ms": 12.5,
+            "extra": 1,
+        },
+    });
+    let r = env
+        .post(ANSWER, BROWSER, &answer_body(&probe, "widget", &s0, s1()))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let lines = lines_so_far(&env);
+    let rc = lines[1]["cli"]["render_consistency"].as_object().unwrap();
+    let mut keys: Vec<&str> = rc.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["leak", "ms", "page", "worker"]);
+    assert!(rc["worker"].is_null());
+    assert_eq!(rc["leak"], json!(true));
+    let mut page: Vec<&str> = rc["page"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    page.sort_unstable();
+    assert_eq!(page, ["hc", "lang", "plat", "renderer", "ua", "vendor"]);
 }
 
 #[tokio::test]

@@ -31,6 +31,12 @@ pub struct EdgeConfig {
     pub edge_max_skew_ms: u64,
     /// Lower-case header names copied into `Signals::hdr`.
     pub header_allowlist: Vec<String>,
+    /// Lower-case name of the header a trusted proxy sets to the client's TCP round trip in whole
+    /// milliseconds. `None` (the default) switches the feature off.
+    pub client_rtt_header: Option<String>,
+    /// Lower-case name of the header with the client's QUIC round trip, read only when the TCP
+    /// header is absent or invalid (a CDN reports 0 for QUIC connections in the TCP field).
+    pub client_quic_rtt_header: Option<String>,
 }
 
 /// What the HTTP layer knows about one request.
@@ -59,6 +65,8 @@ const MAX_EDGE_TOKEN: usize = 128;
 const MAX_FORWARDED_HOPS: usize = 64;
 const EDGE_HEADER: &str = "x-detomate-edge";
 const EDGE_SIG_HEADER: &str = "x-detomate-edge-sig";
+/// Accepted range of a client round-trip header, whole milliseconds.
+const CLIENT_RTT_MS: std::ops::RangeInclusive<u32> = 1..=5000;
 
 fn is_trusted(cfg: &EdgeConfig, ip: IpAddr) -> bool {
     cfg.trusted_proxies.iter().any(|net| net.contains(&ip))
@@ -136,6 +144,14 @@ pub fn extract(cfg: &EdgeConfig, req: &RequestMeta<'_>, asn: &dyn AsnDb) -> Extr
         signals.cc = e.cc;
     }
 
+    // The client's round trip to whatever ends its connection: its own socket, else the signed
+    // edge value, else (trusted peer only) the proxy's unsigned header. See `client_rtt_header`.
+    signals.client_rtt_us = signals.tcp_rtt_us.filter(|&us| us > 0).or_else(|| {
+        peer_trusted
+            .then(|| client_rtt_from_headers(cfg, req.headers))
+            .flatten()
+    });
+
     signals.ip = Some(client_ip.to_string());
     signals.ua = req
         .headers
@@ -143,7 +159,11 @@ pub fn extract(cfg: &EdgeConfig, req: &RequestMeta<'_>, asn: &dyn AsnDb) -> Extr
         .map(|v| truncated(v.as_bytes(), MAX_UA));
     for name in &cfg.header_allowlist {
         let name = name.to_ascii_lowercase();
-        if name.starts_with(EDGE_HEADER) || signals.hdr.contains_key(&name) {
+        if name.starts_with(EDGE_HEADER)
+            || cfg.client_rtt_header.as_deref() == Some(name.as_str())
+            || cfg.client_quic_rtt_header.as_deref() == Some(name.as_str())
+            || signals.hdr.contains_key(&name)
+        {
             continue;
         }
         let mut values = req.headers.get_all(name.as_str()).iter().peekable();
@@ -175,6 +195,30 @@ pub fn extract(cfg: &EdgeConfig, req: &RequestMeta<'_>, asn: &dyn AsnDb) -> Extr
         client_ip,
         warnings,
     }
+}
+
+/// The client's round trip from the configured proxy headers, in microseconds: the TCP header if
+/// it holds a valid value, else the QUIC header. Not signed: believed only because the caller
+/// checked that the peer is a trusted proxy and the CDN rule overwrites it on every request.
+fn client_rtt_from_headers(cfg: &EdgeConfig, headers: &HeaderMap) -> Option<u32> {
+    [&cfg.client_rtt_header, &cfg.client_quic_rtt_header]
+        .into_iter()
+        .flatten()
+        .find_map(|name| {
+            let ms = rtt_header_ms(single(headers, name)?)?;
+            Some(ms * 1000)
+        })
+}
+
+/// A decimal integer of whole milliseconds within `CLIENT_RTT_MS`; no sign, no spaces inside.
+fn rtt_header_ms(v: &HeaderValue) -> Option<u32> {
+    let s = std::str::from_utf8(v.as_bytes()).ok()?.trim();
+    if s.is_empty() || s.len() > 10 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<u32>()
+        .ok()
+        .filter(|ms| CLIENT_RTT_MS.contains(ms))
 }
 
 /// Rightmost `X-Forwarded-For` entry outside `trusted_proxies`; the leftmost entry if all
@@ -352,6 +396,16 @@ mod tests {
             edge_key: Some(KEY.to_vec()),
             edge_max_skew_ms: 30_000,
             header_allowlist: vec!["accept-language".into(), "Sec-Fetch-Dest".into()],
+            ..EdgeConfig::default()
+        }
+    }
+
+    /// `cfg` with the proxy RTT headers switched on.
+    fn rtt_cfg(mode: NetModeCfg) -> EdgeConfig {
+        EdgeConfig {
+            client_rtt_header: Some("x-edge-tcp-rtt".into()),
+            client_quic_rtt_header: Some("x-edge-quic-rtt".into()),
+            ..cfg(mode)
         }
     }
 
@@ -870,6 +924,232 @@ mod tests {
             (s.asn, s.asn_class, s.cc.as_deref()),
             (Some(64497), Some(AsnClass::Residential), Some("FR"))
         );
+    }
+
+    fn client_rtt(cfg: &EdgeConfig, peer: &str, pairs: &[(&str, &[u8])]) -> Option<u32> {
+        run(cfg, peer, &hm(pairs), None).signals.client_rtt_us
+    }
+
+    #[test]
+    fn client_rtt_header_from_a_trusted_peer_in_every_mode() {
+        for mode in [NetModeCfg::Direct, NetModeCfg::Cdn] {
+            let c = rtt_cfg(mode);
+            assert_eq!(
+                client_rtt(&c, "10.0.0.5", &[("x-edge-tcp-rtt", b"42")]),
+                Some(42_000),
+                "{mode:?}"
+            );
+            // The header name is matched case-insensitively and spaces around the number are fine.
+            assert_eq!(
+                client_rtt(&c, "10.0.0.5", &[("X-Edge-Tcp-Rtt", b" 7 ")]),
+                Some(7_000)
+            );
+            // Nothing else about the request changes: the proxy's own RTT is still not the client's.
+            let e = run(&c, "10.0.0.5", &hm(&[("x-edge-tcp-rtt", b"42")]), Some(300));
+            assert_eq!(e.signals.tcp_rtt_us, None);
+            assert!(!e.signals.caps.direct);
+        }
+    }
+
+    #[test]
+    fn shipped_deploy_configs_read_the_cdn_rtt_headers_from_the_proxy_only() {
+        for text in [
+            include_str!("../../../deploy/detomate.prod.toml"),
+            include_str!("../../../deploy/detomate.guard.toml"),
+        ] {
+            let c = crate::config::Config::from_toml(text)
+                .unwrap()
+                .edge_config()
+                .unwrap();
+            let h = [
+                ("x-edge-tcp-rtt", b"0" as &[u8]),
+                ("x-edge-quic-rtt", b"33"),
+            ];
+            assert_eq!(client_rtt(&c, "172.19.0.3", &h), Some(33_000));
+            assert_eq!(client_rtt(&c, "198.51.100.7", &h), None);
+        }
+    }
+
+    #[test]
+    fn client_rtt_header_is_ignored_from_an_untrusted_peer_and_when_off() {
+        let h = [("x-edge-tcp-rtt", b"42" as &[u8])];
+        for mode in [NetModeCfg::Direct, NetModeCfg::Cdn] {
+            assert_eq!(client_rtt(&rtt_cfg(mode), "198.51.100.7", &h), None);
+            // Feature off by default: a trusted peer's header is not read.
+            assert_eq!(client_rtt(&cfg(mode), "10.0.0.5", &h), None);
+            // Only one of the two names configured.
+            let only_quic = EdgeConfig {
+                client_rtt_header: None,
+                ..rtt_cfg(mode)
+            };
+            assert_eq!(client_rtt(&only_quic, "10.0.0.5", &h), None);
+        }
+        assert_eq!(EdgeConfig::default().client_rtt_header, None);
+        assert_eq!(EdgeConfig::default().client_quic_rtt_header, None);
+    }
+
+    #[test]
+    fn client_rtt_accepts_exactly_1_to_5000_whole_milliseconds() {
+        let c = rtt_cfg(NetModeCfg::Direct);
+        for (v, want) in [
+            ("1", Some(1_000)),
+            ("5000", Some(5_000_000)),
+            ("0050", Some(50_000)),
+            ("0", None),
+            ("00", None),
+            ("5001", None),
+            ("-5", None),
+            ("+5", None),
+            ("4294967296", None),
+            ("99999999999999999999999", None),
+            ("12.5", None),
+            ("1e3", None),
+            ("0x10", None),
+            ("4 2", None),
+            ("", None),
+            ("   ", None),
+            ("abc", None),
+            ("42ms", None),
+        ] {
+            assert_eq!(
+                client_rtt(&c, "10.0.0.5", &[("x-edge-tcp-rtt", v.as_bytes())]),
+                want,
+                "{v:?}"
+            );
+        }
+        assert_eq!(
+            client_rtt(&c, "10.0.0.5", &[("x-edge-tcp-rtt", b"\xff\xfe")]),
+            None
+        );
+    }
+
+    #[test]
+    fn client_rtt_quic_header_is_the_fallback_for_an_unusable_tcp_value() {
+        let c = rtt_cfg(NetModeCfg::Direct);
+        let both = |tcp: &str, quic: &str| {
+            client_rtt(
+                &c,
+                "10.0.0.5",
+                &[
+                    ("x-edge-tcp-rtt", tcp.as_bytes()),
+                    ("x-edge-quic-rtt", quic.as_bytes()),
+                ],
+            )
+        };
+        assert_eq!(both("30", "60"), Some(30_000), "TCP wins when valid");
+        // Cloudflare reports 0 on QUIC connections.
+        assert_eq!(both("0", "60"), Some(60_000));
+        assert_eq!(both("junk", "60"), Some(60_000));
+        assert_eq!(both("9999", "60"), Some(60_000));
+        assert_eq!(both("0", "0"), None);
+        assert_eq!(both("30", "junk"), Some(30_000));
+        assert_eq!(
+            client_rtt(&c, "10.0.0.5", &[("x-edge-quic-rtt", b"61")]),
+            Some(61_000)
+        );
+        assert_eq!(client_rtt(&c, "10.0.0.5", &[]), None);
+    }
+
+    #[test]
+    fn a_duplicated_client_rtt_header_is_ambiguous_and_ignored() {
+        let c = rtt_cfg(NetModeCfg::Direct);
+        assert_eq!(
+            client_rtt(
+                &c,
+                "10.0.0.5",
+                &[("x-edge-tcp-rtt", b"30"), ("x-edge-tcp-rtt", b"1")]
+            ),
+            None
+        );
+        // ... but the other header may still answer.
+        assert_eq!(
+            client_rtt(
+                &c,
+                "10.0.0.5",
+                &[
+                    ("x-edge-tcp-rtt", b"30"),
+                    ("x-edge-tcp-rtt", b"1"),
+                    ("x-edge-quic-rtt", b"44")
+                ]
+            ),
+            Some(44_000)
+        );
+    }
+
+    #[test]
+    fn client_rtt_own_socket_comes_first_and_equals_tcp_rtt() {
+        // Direct mode, untrusted peer: the socket's RTT, whatever headers say.
+        let c = rtt_cfg(NetModeCfg::Direct);
+        let h = hm(&[("x-edge-tcp-rtt", b"42")]);
+        let s = run(&c, "198.51.100.7", &h, Some(15_000)).signals;
+        assert_eq!(
+            (s.tcp_rtt_us, s.client_rtt_us),
+            (Some(15_000), Some(15_000))
+        );
+        // No socket reading: nothing, and the untrusted header does not fill the gap.
+        let s = run(&c, "198.51.100.7", &h, None).signals;
+        assert_eq!((s.tcp_rtt_us, s.client_rtt_us), (None, None));
+        // CDN mode, untrusted peer is treated as direct.
+        let s = run(&rtt_cfg(NetModeCfg::Cdn), "198.51.100.7", &h, Some(9_000)).signals;
+        assert_eq!(s.client_rtt_us, Some(9_000));
+    }
+
+    #[test]
+    fn client_rtt_signed_edge_value_beats_the_unsigned_header() {
+        let c = rtt_cfg(NetModeCfg::Cdn);
+        let mut h = edge_headers(&full_json(NOW));
+        h.append("x-edge-tcp-rtt", "7".parse().unwrap());
+        let s = run(&c, "10.0.0.5", &h, None).signals;
+        assert_eq!(
+            (s.tcp_rtt_us, s.client_rtt_us),
+            (Some(42_000), Some(42_000))
+        );
+        // An edge header with a bad signature is ignored entirely; the proxy header is then the source.
+        let mut bad = edge_headers(&full_json(NOW));
+        bad.insert(EDGE_SIG_HEADER, "AAAA".parse().unwrap());
+        bad.append("x-edge-tcp-rtt", "7".parse().unwrap());
+        let s = run(&c, "10.0.0.5", &bad, None).signals;
+        assert_eq!((s.tcp_rtt_us, s.client_rtt_us), (None, Some(7_000)));
+        // A verified edge without an RTT falls through to the header; a zero RTT counts as none.
+        for json in [
+            format!(r#"{{"ts":{NOW},"asn":64496}}"#),
+            format!(r#"{{"ts":{NOW},"rtt_us":0}}"#),
+        ] {
+            let mut h = edge_headers(&json);
+            h.append("x-edge-tcp-rtt", "7".parse().unwrap());
+            assert_eq!(
+                run(&c, "10.0.0.5", &h, None).signals.client_rtt_us,
+                Some(7_000)
+            );
+        }
+    }
+
+    #[test]
+    fn client_rtt_headers_are_never_copied_into_hdr() {
+        let c = EdgeConfig {
+            header_allowlist: vec!["X-Edge-Tcp-Rtt".into(), "accept-language".into()],
+            ..rtt_cfg(NetModeCfg::Direct)
+        };
+        let h = hm(&[("x-edge-tcp-rtt", b"42"), ("accept-language", b"en")]);
+        let s = run(&c, "10.0.0.5", &h, None).signals;
+        assert_eq!(s.client_rtt_us, Some(42_000));
+        assert_eq!(
+            s.hdr.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["accept-language"]
+        );
+    }
+
+    #[test]
+    fn signals_json_without_the_new_field_still_parses_and_round_trips() {
+        // A record line written before `client_rtt_us` existed.
+        let old = r#"{"net":"direct","caps":{"script":true,"udp":false,"edge":false,"direct":false},"ip":null,"tcp_rtt_us":null,"ttl":null,"ja4":null,"h2":null,"ua":null,"asn":null,"asn_class":null,"cc":null,"ptr":null,"hdr":{},"fetches":[],"hidden":null}"#;
+        let s: detomate_proto::Signals = serde_json::from_str(old).unwrap();
+        assert_eq!(s.client_rtt_us, None);
+        let mut s = s;
+        s.client_rtt_us = Some(42_000);
+        let back: detomate_proto::Signals =
+            serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.client_rtt_us, Some(42_000));
     }
 
     #[cfg(target_os = "linux")]

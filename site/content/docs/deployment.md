@@ -26,6 +26,8 @@ The service does not terminate TLS. Keep it on a private network or loopback, an
 
 **CDN mode** (`net.mode = "cdn"`) is for a CDN or edge that can sign a header carrying facts the origin cannot see itself, such as the TLS fingerprint (`ja4`), the client's address, ASN and country. The edge sends `X-Detomate-Edge` and `X-Detomate-Edge-Sig`; the service checks the signature with the key in `net.edge_key_file` and the timestamp against `edge_max_skew_ms`. A request without a valid signature is treated as direct from the peer. The header format is in [Protocol](/docs/protocol/). Building the edge side (a Cloudflare Worker or similar) is your job; this repository does not ship one.
 
+**Visitor round trip without the signed header.** For the transport-gap rule of `latency_probe`, a CDN can instead pass the visitor's round trip in two plain headers (`net.client_rtt_header`, `net.client_quic_rtt_header`). They are read from a trusted proxy only and are not signed, so they are believable only if the CDN overwrites them on every request and the origin accepts nothing but the CDN. `deploy/cloudflare-transform-rule.md` in the repository has the exact Cloudflare rule and the trust conditions.
+
 Without a source of TLS fingerprints, the `tls_ua_coherence` module can use only the user agent, and most visitors get no opinion from the passive stage. That is why a first visit usually leads to the probe.
 
 ## Behind a reverse proxy

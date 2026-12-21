@@ -22,7 +22,7 @@ Detomate is early. This page separates what exists from what is planned. Planned
 - The funnel, with presets (relaxed, balanced, strict), the post-probe pass line, entry rules and running stage counters.
 - Signed challenges, the pass note and a replay set, and the small and memory-hard heavy puzzles.
 - A standalone service for forward-auth (nginx `auth_request`, Caddy `forward_auth`), a CDN mode with a trusted-proxy list, and a browser client with a widget and interstitial. See the [quickstart](/docs/quickstart/).
-- Signal modules: network class and location, TLS against user agent, resource fetch coherence, hash rate against device, clock and timezone, hidden-URL timing, heavy rate checks, latency, upload and hardware probes. See [modules](/docs/modules/).
+- Signal modules: network class and location, TLS against user agent, resource fetch coherence, hash rate against device, clock and timezone, hidden-URL timing, heavy rate checks, latency, upload and hardware probes, and page-against-worker render consistency. See [modules](/docs/modules/).
 - Network data layers: country, PeeringDB types and cloud and VPN prefix lists.
 - Latency pings and a time-boxed upload test; the proxy-scaled heavy puzzle.
 - Record mode, and a test harness that runs eight browser stacks and nine HTTP bots against a demo.

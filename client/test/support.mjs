@@ -32,7 +32,7 @@ const glue = await import(pathToFileURL(`${dist}client.js`).href);
 glue.initSync({ module: readFileSync(`${dist}client_bg.wasm`) });
 
 export const loader = await import(pathToFileURL(`${dist}loader.js`).href);
-export const { solveJob } = await import(pathToFileURL(`${dist}worker.js`).href);
+export const { solveJob, workerRender, readRealm } = await import(pathToFileURL(`${dist}worker.js`).href);
 
 export const b64uDecode = (s) => Buffer.from(s, 'base64url');
 export const b64uEncode = (b) => Buffer.from(b).toString('base64url');
@@ -292,12 +292,21 @@ export function fakeLocation() {
   };
 }
 
-/** Worker double running the real `worker.js` solver. */
+/**
+ * Worker double running the real `worker.js` solver and render probe. `scope` stands for the Worker's
+ * global (`OffscreenCanvas`, `navigator`); the default has no `OffscreenCanvas`, so the render probe answers `null`.
+ */
 export class RealWorker {
-  constructor() {
+  constructor(scope = {}) {
     this.terminated = false;
+    this.scope = scope;
+  }
+  /** The reply to a `{ render: true }` message. */
+  answerRender() {
+    queueMicrotask(() => this.onmessage?.({ data: { render: workerRender(this.scope) } }));
   }
   postMessage(job) {
+    if (job.render) return this.answerRender();
     solveJob(job).then(
       (nonces) => this.onmessage?.({ data: { nonces } }),
       () => this.onmessage?.({ data: { error: 'x' } }),
@@ -327,7 +336,7 @@ export function makeEnv(overrides = {}) {
     setTimeout: (f, ms) => setTimeout(f, ms),
     clearTimeout: (t) => clearTimeout(t),
     createWorker: () => {
-      const w = new (overrides.Worker || RealWorker)();
+      const w = new (overrides.Worker || RealWorker)(overrides.scope);
       workers.push(w);
       return w;
     },

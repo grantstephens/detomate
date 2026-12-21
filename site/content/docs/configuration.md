@@ -40,6 +40,9 @@ Anything you leave out takes its default. The sections are `[service]`, `[net]`,
 | `hosting_dir` | not set | Directory of `*.txt` files, one CIDR per line, listing cloud and datacentre ranges. |
 | `vpn_dir` | not set | The same for VPN and relay ranges. |
 | `header_allowlist` | `[]` | Request header names copied into the signals (and so into record lines), matched case-insensitively. Each must be a valid header name; values are cut at 256 bytes. |
+| `client_rtt_header` | not set | Name of the header (for example `X-Edge-Tcp-Rtt`) in which a trusted proxy reports the visitor's TCP round trip as whole milliseconds, 1 to 5000. Read only from a peer in `trusted_proxies`, in either mode; anything else is ignored. Becomes `client_rtt_us` in the record. **It is not signed:** it is believed because the CDN's request-header rule overwrites any visitor-supplied copy on every request and the origin only accepts the CDN. See `deploy/cloudflare-transform-rule.md` in the repository. |
+| `client_quic_rtt_header` | not set | The same for QUIC (HTTP/3) connections (for example `X-Edge-Quic-Rtt`), used when the TCP header is absent or invalid (Cloudflare reports 0 for it on QUIC). |
+| `origin_rtt_ms` | `0` | Round trip between a CDN and this origin in whole milliseconds, 0 to 5000. `latency_probe` subtracts it from the gap between the browser's round trip and the visitor's connection RTT, because that leg is in the first and not the second. Leave 0 when there is no CDN. |
 
 ### Network data layers
 
@@ -200,6 +203,8 @@ mode = "record"
 [engine.modules.upload_vs_network]
 mode = "record"
 [engine.modules.hardware_probes]
+mode = "record"
+[engine.modules.render_consistency]
 mode = "record"
 
 [[gates]]

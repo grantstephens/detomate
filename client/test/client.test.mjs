@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   HungWorker,
+  RealWorker,
   assertSolution,
   b64uDecode,
   errorBody,
@@ -62,7 +63,7 @@ test('interstitial: hidden request first, nonces verify against the submitted s0
 
   // Contract shapes (modules.md section 5).
   const s0 = JSON.parse(b64uDecode(body.s0).toString('utf8'));
-  assert.deepEqual(Object.keys(s0), ['clock_tz_consistency', 'latency_probe', 'hardware_probes']);
+  assert.deepEqual(Object.keys(s0), ['clock_tz_consistency', 'latency_probe', 'hardware_probes', 'render_consistency']);
   assert.deepEqual(Object.keys(s0.clock_tz_consistency).sort(), ['p0', 'res', 'ts0', 'tz']);
   assert.equal(s0.clock_tz_consistency.tz, 'Europe/London');
   for (const k of ['p0', 'res', 'ts0']) assert.equal(typeof s0.clock_tz_consistency[k], 'number');
@@ -230,6 +231,19 @@ test('immediate pass from /api/start skips the probe', async () => {
   assert.equal(w.form.querySelector('input').getAttribute('value'), 'NOTE.abc');
 });
 
+test('an immediate pass runs no probe at all: no worker, no canvas', async () => {
+  const w = widget({ start: passBody() });
+  let canvases = 0;
+  const create = w.doc.createElement.bind(w.doc);
+  w.doc.createElement = (tag) => {
+    canvases += tag === 'canvas';
+    return create(tag);
+  };
+  assert.equal(await run(widgetCfg(w.script), w.env), 'pass');
+  assert.equal(w.workers.length, 0);
+  assert.equal(canvases, 0);
+});
+
 test('gate: interstitial navigates, widget renders a link, bad urls are refused', async () => {
   const url = 'https://gate.example/?detomate_token=NOTE';
   const gate = { v: 1, next: 'gate', url };
@@ -249,10 +263,10 @@ test('gate: interstitial navigates, widget renders a link, bad urls are refused'
 test('a solver that never answers hits the deadline, is terminated, and is a failure', async () => {
   const w = widget();
   const { env, workers } = makeEnv({ server: mockFetch(), document: w.doc, Worker: HungWorker });
-  env.setTimeout = (f, ms) => (ms === 30000 ? setImmediate(f) : setTimeout(f, ms));
+  env.setTimeout = (f, ms) => (ms === 30000 || ms === 400 ? setImmediate(f) : setTimeout(f, ms));
   assert.equal(await run(widgetCfg(w.script), env), 'failed');
-  assert.equal(workers.length, 1, 'timeouts are not retried');
-  assert.ok(workers[0].terminated);
+  assert.equal(workers.length, 2, 'the render probe and one solver; timeouts are not retried');
+  assert.ok(workers.every((x) => x.terminated));
   assert.match(statusOf(w.doc).textContent, /too long/);
 });
 
@@ -325,7 +339,7 @@ for (const mode of ['interstitial', 'widget']) {
     let n = 0;
     const real = w.env.createWorker;
     w.env.createWorker = () => {
-      if (n++ === 0) return real();
+      if (n++ <= 1) return real(); // the render probe and the probe-stage solve
       const worker = { terminate() {}, postMessage() { setImmediate(() => worker.onerror(new Error('oom'))); } };
       return worker;
     };
@@ -439,9 +453,10 @@ function slowHeavyWorker(ms, marks) {
   return class extends HungWorker {
     constructor() {
       super();
-      this.slow = n++ > 0;
+      this.slow = n++ > 1; // the render probe and the probe-stage solve come first
     }
     postMessage(job) {
+      if (job.render) return this.answerRender();
       solveJob(job).then((nonces) => {
         const send = () => {
           if (this.slow) marks.respondedAt = performance.now();
@@ -661,7 +676,7 @@ test('hardware probes: payload shape inside s0, covered by the signals hash', as
   assert.equal(hw.nan, 255, 'computed 0/0 reads the x86 sign byte here');
   assert.equal(hw.gl.renderer.length, 200);
   assert.equal(hw.gl.vendor, 'Google Inc.');
-  assert.equal(gl.lost, 1, 'context released');
+  assert.equal(gl.lost, 2, 'both the hardware and the render probe released their contexts');
   assert.deepEqual(Object.keys(hw.chase), ['16', '64', '256', '1024']);
   assert.ok(Object.values(hw.chase).every((v) => Number.isFinite(v) && v > 0));
   assert.equal(hw.cores, 6);
@@ -733,4 +748,216 @@ test('hardware probes: the NaN byte is read from byte 7 of the stored double', a
     globalThis.Float64Array = f64;
   }
   assert.equal(s0Of(t).hardware_probes.nan, 0x7f);
+});
+
+// ---- render consistency ----------------------------------------------------------------
+
+/** A WebGL context stub reporting these strings (through the debug extension). */
+const glWith = (renderer, vendor) => ({
+  lost: 0,
+  getExtension(n) {
+    if (n === 'WEBGL_debug_renderer_info') return { UNMASKED_RENDERER_WEBGL: 10, UNMASKED_VENDOR_WEBGL: 11 };
+    if (n === 'WEBGL_lose_context') return { loseContext: () => this.lost++ };
+    return null;
+  },
+  getParameter: (p) => ({ 10: renderer, 11: vendor })[p],
+});
+
+const nav = (plat, hc, lang = 'en-US', ua = 'UA/1') => ({ platform: plat, hardwareConcurrency: hc, language: lang, userAgent: ua });
+
+/** A Worker global whose OffscreenCanvas yields `gl` (or throws when `gl` is an Error). */
+const workerScope = (gl, navigator) => ({
+  OffscreenCanvas: class {
+    getContext(kind) {
+      if (gl instanceof Error) throw gl;
+      return kind === 'webgl' ? gl : null;
+    }
+  },
+  navigator,
+});
+
+/** Page with a canvas stub for the hardware probe's and render probe's contexts. */
+function renderRun({ gl, navigator, scope, Worker, proto } = {}) {
+  const t = widget();
+  const doc = t.env.document;
+  const orig = doc.createElement.bind(doc);
+  doc.createElement = (tag) => (tag === 'canvas' ? { getContext: (k) => { if (gl instanceof Error) throw gl; return k === 'webgl' ? gl : null; } } : orig(tag));
+  const made = makeEnv({ server: t.server, document: doc, scope, Worker });
+  made.env.navigator = navigator;
+  made.env.WebGLRenderingContext = proto;
+  return { ...t, env: made.env, workers: made.workers };
+}
+
+const renderOf = (t) => s0Of(t).render_consistency;
+
+test('render consistency: payload shape, page and worker read the same fields', async () => {
+  const t = renderRun({
+    gl: glWith('R'.repeat(300), 'Google Inc.'),
+    navigator: nav('Win32', 4),
+    scope: workerScope(glWith('SwiftShader', 'Google Inc.'), nav('Linux x86_64', 6)),
+  });
+  assert.equal(await run(widgetCfg(t.script), t.env), 'pass');
+  const rc = renderOf(t);
+  assert.deepEqual(Object.keys(rc), ['page', 'worker', 'leak', 'ms']);
+  assert.equal(rc.page.renderer.length, 200, 'strings are capped at 200 characters');
+  assert.deepEqual(rc.page, { renderer: 'R'.repeat(200), vendor: 'Google Inc.', plat: 'Win32', lang: 'en-US', ua: 'UA/1', hc: 4 });
+  assert.deepEqual(rc.worker, { renderer: 'SwiftShader', vendor: 'Google Inc.', plat: 'Linux x86_64', lang: 'en-US', ua: 'UA/1', hc: 6 });
+  assert.equal(rc.leak, false);
+  assert.ok(Number.isFinite(rc.ms) && rc.ms >= 0);
+  assert.equal(t.workers.length, 2, 'one render worker, one solver');
+  assert.ok(t.workers[0].terminated, 'the render worker is terminated');
+});
+
+test('render consistency: without the debug extension the plain strings are read', async () => {
+  const plain = {
+    RENDERER: 1,
+    VENDOR: 2,
+    getExtension: () => null,
+    getParameter: (p) => ({ 1: 'WebKit WebGL', 2: 'WebKit' })[p],
+  };
+  const t = renderRun({ gl: plain, navigator: nav('MacIntel', 8), scope: workerScope(plain, nav('MacIntel', 8)) });
+  assert.equal(await run(widgetCfg(t.script), t.env), 'pass');
+  const rc = renderOf(t);
+  assert.equal(rc.page.renderer, 'WebKit WebGL');
+  assert.deepEqual(rc.worker, rc.page, 'a consistent browser reports the same on both sides');
+});
+
+test('render consistency: no WebGL on the page omits renderer, a worker without OffscreenCanvas is null', async () => {
+  const t = renderRun({ gl: null, navigator: nav('Linux x86_64', 2) });
+  assert.equal(await run(widgetCfg(t.script), t.env), 'pass');
+  const rc = renderOf(t);
+  assert.deepEqual(rc.page, { plat: 'Linux x86_64', lang: 'en-US', ua: 'UA/1', hc: 2 });
+  assert.equal(rc.worker, null);
+  assert.ok('worker' in rc, 'attempted, so the key is present');
+});
+
+test('render consistency: a thrown WebGL error only omits its own half', async () => {
+  // The page's WebGL throws: no page renderer, the worker half is intact.
+  const a = renderRun({ gl: new Error('boom'), navigator: nav('Win32', 4), scope: workerScope(glWith('W', 'V'), nav('Win32', 4)) });
+  assert.equal(await run(widgetCfg(a.script), a.env), 'pass');
+  const pa = renderOf(a);
+  assert.ok(!('renderer' in pa.page) && !('vendor' in pa.page));
+  assert.equal(pa.page.plat, 'Win32');
+  assert.equal(pa.worker.renderer, 'W');
+  // The worker's WebGL throws: worker is null, the page half is intact.
+  const b = renderRun({ gl: glWith('P', 'V'), navigator: nav('Win32', 4), scope: workerScope(new Error('boom'), nav('Win32', 4)) });
+  assert.equal(await run(widgetCfg(b.script), b.env), 'pass');
+  const pb = renderOf(b);
+  assert.equal(pb.worker, null);
+  assert.equal(pb.page.renderer, 'P');
+  // A single unreadable parameter drops only that field.
+  const half = { ...glWith('P', 'V'), getParameter: (p) => { if (p === 11) throw new Error('no'); return 'P'; } };
+  const c = renderRun({ gl: half, navigator: nav('Win32', 4) });
+  assert.equal(await run(widgetCfg(c.script), c.env), 'pass');
+  assert.deepEqual(Object.keys(renderOf(c).page).sort(), ['hc', 'lang', 'plat', 'renderer', 'ua']);
+});
+
+test('render consistency: worker is null when the Worker errors, cannot be created or answers nothing usable', async () => {
+  const erroring = () => {
+    const worker = { terminate() { this.gone = true; }, postMessage() { setImmediate(() => worker.onerror(new Error('x'))); } };
+    return worker;
+  };
+  for (const make of [
+    erroring,
+    () => { throw new Error('no workers here'); },
+    () => ({ terminate() {}, postMessage: () => { throw new Error('clone'); } }),
+    () => { const w = { terminate() {}, postMessage() { setImmediate(() => w.onmessage({ data: { render: 'text' } })); } }; return w; },
+    () => { const w = { terminate() {}, postMessage() { setImmediate(() => w.onmessageerror(new Error('x'))); } }; return w; },
+  ]) {
+    const t = renderRun({ gl: glWith('P', 'V'), navigator: nav('Win32', 4) });
+    const real = t.env.createWorker;
+    let n = 0;
+    t.env.createWorker = () => (n++ === 0 ? make() : real());
+    assert.equal(await run(widgetCfg(t.script), t.env), 'pass', 'the solver still runs');
+    assert.equal(renderOf(t).worker, null);
+    assert.equal(renderOf(t).page.renderer, 'P');
+  }
+});
+
+test('render consistency: a Worker that does not answer is cut off after 400 ms', async () => {
+  class Mute extends RealWorker {
+    postMessage(job) {
+      if (job.render) return;
+      super.postMessage(job);
+    }
+  }
+  const t = renderRun({ gl: glWith('P', 'V'), navigator: nav('Win32', 4), Worker: Mute });
+  const started = performance.now();
+  assert.equal(await run(widgetCfg(t.script), t.env), 'pass');
+  const waited = performance.now() - started;
+  assert.equal(renderOf(t).worker, null);
+  assert.ok(renderOf(t).ms >= 399, `ms ${renderOf(t).ms}`);
+  assert.ok(waited >= 399 && waited < 3000, `waited ${waited}`);
+  assert.ok(t.workers[0].terminated);
+});
+
+test('render consistency: a quick Worker is not waited for beyond its answer', async () => {
+  const t = renderRun({ gl: glWith('P', 'V'), navigator: nav('Win32', 4), scope: workerScope(glWith('P', 'V'), nav('Win32', 4)) });
+  const started = performance.now();
+  assert.equal(await run(widgetCfg(t.script), t.env), 'pass');
+  assert.ok(renderOf(t).ms < 300, `ms ${renderOf(t).ms}`);
+  assert.ok(performance.now() - started < 3000);
+});
+
+/** A `WebGLRenderingContext` whose `getParameter` throws an error with this stack. */
+const protoThrowing = (stack) => ({
+  prototype: {
+    getParameter(p) {
+      calls.push([this, p]);
+      const e = new TypeError('Illegal invocation');
+      e.stack = stack;
+      throw e;
+    },
+  },
+});
+const calls = [];
+
+test('render consistency: leak is true for a wrapper frame and false for the page itself', async () => {
+  const frames = {
+    'TypeError: Illegal invocation\n    at newHandler.<computed> [as apply] (eval at <anonymous> (page.js:1:1), <anonymous>:12:30)\n    at main (page.js:4:9)': true,
+    'TypeError: Illegal invocation\n    at Object.apply (eval at wrap (x.js:1:1), <anonymous>:3:3)': true,
+    'TypeError: Illegal invocation\n    at Proxy.getParameter (<anonymous>)': true,
+    'TypeError: Illegal invocation\n    at main (page.js:4:9)\n    at newHandler.<computed> [as apply] (x.js:1:1)': false,
+    'TypeError: Illegal invocation\n    at webglWrapped (https://svc.example/__detomate/a/loader.js:230:9)': false,
+    // The message itself never counts, only the first frame line.
+    'TypeError: Illegal invocation [as apply] eval at Proxy <computed>\n    at main (page.js:4:9)': false,
+    // Firefox and Safari: no `at` frames at all.
+    'main@https://svc.example/page.js:4:9\nasync*go@https://svc.example/page.js:9:1': false,
+    '': false,
+  };
+  for (const [stack, want] of Object.entries(frames)) {
+    calls.length = 0;
+    const t = renderRun({ gl: glWith('P', 'V'), navigator: nav('Win32', 4), proto: protoThrowing(stack) });
+    assert.equal(await run(widgetCfg(t.script), t.env), 'pass');
+    assert.equal(renderOf(t).leak, want, JSON.stringify(stack));
+    assert.deepEqual(calls.map(([, p]) => p), [1], 'the probe calls getParameter(1) once');
+    assert.deepEqual(Object.keys(calls[0][0]), [], 'on a plain object receiver');
+  }
+});
+
+test('render consistency: leak is false when getParameter does not throw, is missing or the stack is not text', async () => {
+  for (const proto of [
+    undefined,
+    {},
+    { prototype: {} },
+    { prototype: { getParameter: () => 1 } },
+    { prototype: { getParameter() { throw 'plain string'; } } },
+    { prototype: { getParameter() { const e = new Error('x'); e.stack = 42; throw e; } } },
+    { prototype: { get getParameter() { throw new Error('getter'); } } },
+  ]) {
+    const t = renderRun({ gl: glWith('P', 'V'), navigator: nav('Win32', 4), proto });
+    assert.equal(await run(widgetCfg(t.script), t.env), 'pass');
+    assert.equal(renderOf(t).leak, false);
+  }
+});
+
+test('render consistency: an interstitial without WebGL or navigator still reports the keys it can', async () => {
+  const t = interstitial();
+  const create = t.env.document.createElement.bind(t.env.document);
+  t.env.document.createElement = (tag) => (tag === 'canvas' ? {} : create(tag));
+  assert.equal(await run(interstitialCfg(), t.env), 'pass');
+  const rc = renderOf(t);
+  assert.deepEqual(rc.page, {});
+  assert.equal(rc.worker, null);
+  assert.equal(rc.leak, false);
 });

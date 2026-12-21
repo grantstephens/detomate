@@ -5,6 +5,7 @@
 // default: the service the script was loaded from), data-field (widget: hidden input
 // name, default "detomate"). No cookies, no storage, no third-party requests.
 import init, { sha256 } from './client.js';
+import { readRealm } from './worker.js';
 
 const SPIN_MS = 20; // fixed duration of the timer-resolution probe
 const DEADLINE_MS = 30000; // overall limit for solving
@@ -19,6 +20,8 @@ const UP_BUDGET_MS = 1500; // when the server names no budget
 const UP_SHARE = 0.5; // a chunk is sized to use at most this share of the time left
 const UP_GRACE_MS = 400; // a chunk is aborted this long after the budget has run out
 const HW_BUDGET_MS = 60; // hard stop for the hardware probes: the remaining ones are skipped
+const RENDER_STOP_MS = 400; // hard stop for the Worker's half of the render_consistency probe
+const LEAK_FRAME = /eval at|\[as \w+\]|Proxy|<computed>/; // a first stack frame inside a wrapper
 const HW_CHASE_KIB = [16, 64, 256, 1024];
 const HW_CHASE_WARM = 20000;
 const HW_CHASE_MAX = 400000;
@@ -180,6 +183,80 @@ function collectHardware(env, res) {
   }
   out.ms = Math.round((env.perfNow() - t0) * 10) / 10;
   return out;
+}
+
+/**
+ * Ask a fresh dedicated Worker for its WebGL and navigator readings. Resolves to the reading, or `null`
+ * when the Worker or its OffscreenCanvas WebGL is unavailable, fails, or has not answered after
+ * `RENDER_STOP_MS`. Never rejects; the Worker is always terminated.
+ */
+function askRenderWorker(env) {
+  return new Promise((resolve) => {
+    let w = null;
+    let timer;
+    const done = (value) => {
+      env.clearTimeout(timer);
+      try {
+        if (w) w.terminate();
+      } catch (_e) {
+        // Already gone.
+      }
+      resolve(value);
+    };
+    timer = env.setTimeout(() => done(null), RENDER_STOP_MS);
+    try {
+      w = env.createWorker();
+      w.onmessage = ({ data }) => done(data && data.render && typeof data.render === 'object' ? data.render : null);
+      w.onerror = w.onmessageerror = () => done(null);
+      w.postMessage({ render: true });
+    } catch (_e) {
+      done(null);
+    }
+  });
+}
+
+/**
+ * Whether a WebGL function on the page looks wrapped: calling the real `getParameter` with an invalid
+ * receiver throws, and the first stack frame of that error is the caller unless a wrapper sits in between.
+ * Browsers whose stacks have no `at` frames (Firefox, Safari) never match. Never throws.
+ */
+function webglWrapped(env) {
+  try {
+    const gl = env.WebGLRenderingContext;
+    const fn = gl && gl.prototype && gl.prototype.getParameter;
+    if (typeof fn !== 'function') return false;
+    try {
+      fn.call({}, 1);
+    } catch (e) {
+      const stack = e && typeof e.stack === 'string' ? e.stack : '';
+      const frame = stack.split('\n').find((l) => /^\s*at\s/.test(l));
+      return frame !== undefined && LEAK_FRAME.test(frame);
+    }
+  } catch (_e) {
+    // Not a reading.
+  }
+  return false;
+}
+
+/**
+ * Module `render_consistency` payload: the page's WebGL and navigator readings against a Worker's
+ * (`worker` is the pending reply from `askRenderWorker`, started earlier so it ran alongside the hardware
+ * probes). Each half is isolated; the payload is always produced. Never throws.
+ */
+async function collectRender(env, worker, t0) {
+  let gl = null;
+  try {
+    if (env.document) {
+      const canvas = env.document.createElement('canvas');
+      gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+    }
+  } catch (_e) {
+    // No WebGL half; the navigator values are still read.
+  }
+  const page = readRealm(gl, env.navigator);
+  const leak = webglWrapped(env);
+  const theirs = await worker;
+  return { page, worker: theirs, leak, ms: Math.round((env.perfNow() - t0) * 10) / 10 };
 }
 
 async function postJson(env, url, body, credentials) {
@@ -364,7 +441,11 @@ async function attempt(cfg, env) {
   const rtts = isPath(ch.ping) ? await pingRtts(env, cfg.origin + ch.ping) : [];
   const sig = collectS0(env);
   sig.latency_probe = { rtts };
+  // The Worker starts first so its round trip overlaps the hardware probes.
+  const renderT0 = env.perfNow();
+  const worker = askRenderWorker(env);
   sig.hardware_probes = collectHardware(env, sig.clock_tz_consistency.res);
+  sig.render_consistency = await collectRender(env, worker, renderT0);
   const s0 = new TextEncoder().encode(JSON.stringify(sig));
   await wasm;
   const signalsHash = sha256(s0);
@@ -569,6 +650,7 @@ function browserEnv(base) {
     clearTimeout: (t) => clearTimeout(t),
     createWorker: () => new Worker(new URL('worker.js', base), { type: 'module' }),
     CustomEvent,
+    WebGLRenderingContext: typeof WebGLRenderingContext === 'undefined' ? undefined : WebGLRenderingContext,
     getRandomValues: (a) => crypto.getRandomValues(a),
   };
 }

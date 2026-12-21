@@ -399,7 +399,10 @@ impl Flow {
         engine_cfg.caps.edge =
             config.net.mode == signals::NetModeCfg::Cdn && edge.edge_key.is_some();
         engine_cfg.caps.direct = config.net.mode == signals::NetModeCfg::Direct;
-        let engine = Engine::new(engine_cfg, detomate_modules::all())?;
+        let engine = Engine::new(
+            engine_cfg,
+            detomate_modules::all_with(config.net.origin_rtt_ms),
+        )?;
         let net = &config.net;
         let asn: Arc<dyn AsnDb> = match &net.asn_tsv {
             Some(p) => Arc::new(LayeredDb {
@@ -1940,8 +1943,9 @@ fn chunk_spacing(
 
 /// Whether any object key at any depth is server-only.
 ///
-/// `hardware_probes` takes nothing from the server, and its own top-level `ms` (wall time of the
-/// probes) shares its name with the upload module's reserved key, so that one key is let through.
+/// `hardware_probes` and `render_consistency` take nothing from the server, and each one's own
+/// top-level `ms` (wall time of the probes) shares its name with the upload module's reserved key,
+/// so that one key is let through.
 fn has_reserved(m: &serde_json::Map<String, serde_json::Value>) -> bool {
     fn any(v: &serde_json::Value) -> bool {
         match v {
@@ -1953,7 +1957,7 @@ fn has_reserved(m: &serde_json::Map<String, serde_json::Value>) -> bool {
         }
     }
     m.iter().any(|(k, v)| match (k.as_str(), v) {
-        ("hardware_probes", serde_json::Value::Object(o)) => o
+        ("hardware_probes" | "render_consistency", serde_json::Value::Object(o)) => o
             .iter()
             .any(|(k, v)| (k != "ms" && RESERVED_KEYS.contains(&k.as_str())) || any(v)),
         _ => RESERVED_KEYS.contains(&k.as_str()) || any(v),
@@ -2242,6 +2246,13 @@ mod tests {
         // The hardware probe's own wall time is not the upload module's `ms`.
         assert!(!has_reserved(&obj(
             r#"{"hardware_probes":{"ms":31.5,"nan":255}}"#
+        )));
+        assert!(!has_reserved(&obj(
+            r#"{"render_consistency":{"ms":12.5,"leak":false,"page":{"hc":4}}}"#
+        )));
+        assert!(has_reserved(&obj(r#"{"render_consistency":{"hps":1}}"#)));
+        assert!(has_reserved(&obj(
+            r#"{"render_consistency":{"page":{"ms":1}}}"#
         )));
         assert!(has_reserved(&obj(r#"{"hardware_probes":{"hps":1}}"#)));
         assert!(has_reserved(&obj(r#"{"hardware_probes":{"gl":{"ms":1}}}"#)));

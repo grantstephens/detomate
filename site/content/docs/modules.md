@@ -1,6 +1,6 @@
 ---
 title: Modules
-description: The ten built-in Detomate modules, what each measures and concludes, and its default weight and cap.
+description: The eleven built-in Detomate modules, what each measures and concludes, and its default weight and cap.
 section: docs
 order: 40
 ---
@@ -28,11 +28,12 @@ When a module was expected to answer and did not, its **silence** setting decide
 | `clock_tz_consistency` | probe | bot, proxy | 0.5 | 0.5 | mild |
 | `hidden_url_timing` | probe | bot | 0.6 | 0.6 | mild |
 | `hardware_probes` | probe | bot | 0.4 | 0.5 | ignore |
+| `render_consistency` | probe | bot | 0.2 | 0.2 | ignore |
 | `latency_probe` | probe | proxy | 0.4 | 0.4 | ignore |
 | `heavy_rate_vs_device` | heavy | bot | 0.6 | 0.6 | ignore |
 | `upload_vs_network` | heavy | proxy | 0.4 | 0.4 | ignore |
 
-Status: all ten are built and tested. All run in `record` mode by default, and the strengths below are unverified first guesses pending calibration on real traffic. The strengths quoted are the raw confidence between 0 and 1, before the weight.
+Status: all eleven are built and tested. All run in `record` mode by default, and the strengths below are unverified first guesses pending calibration on real traffic. The strengths quoted are the raw confidence between 0 and 1, before the weight.
 
 A note on stages: the passive stage sees only the request. The probe stage adds what the browser reports and the small puzzle. The heavy stage adds the memory-hard puzzle and the upload test.
 
@@ -92,11 +93,17 @@ A note on stages: the passive stage sees only the request. The probe stage adds 
 
 **Concludes** (the strongest applies): a mobile user agent with a desktop GPU, bot 0.7; a mobile user agent on x86 floating point, 0.5; a software-rendered GPU, 0.5; a desktop user agent with a mobile GPU, 0.4 (Apple GPUs excepted, since Macs report them); no WebGL where the user agent claims a browser, 0.2; hardware that matches the claim, human 0.2. The memory timings, cores, touch and memory figures are recorded as data for later and take part in no rule. A bot that claims the hardware it really runs on passes. At its weight, the strongest finding is 0.28 nats.
 
+## `render_consistency` (probe)
+
+**Measures** what the page and a short-lived same-origin worker each report about the graphics stack and the browser: the WebGL renderer and vendor, the platform name, the core count, the language setting and the user agent. It also checks whether a WebGL function on the page looks wrapped by a script. A real browser agrees with itself. Stealth plugins rewrite what the page sees and leave a worker, which starts with fresh globals, telling the truth. The worker has 0.4 seconds to answer; if it cannot (no worker, no WebGL in it, an error or a timeout), the module is silent.
+
+**Concludes** (the strongest applies): the renderer differs, bot 0.9; the platform name differs, 0.7; the vendor differs, 0.6; a WebGL function looks wrapped, 0.5; the core count, language or user agent differs, 0.3; everything comparable agrees, human 0.0 (agreement is what every honest browser shows, so it is not a human-credit module and earns nothing). At weight 0.2 and cap 0.2 the strongest finding is 0.18 nats: alone it is enough to stop a client that is otherwise clean from passing the probe (the pass line is 0.15 nats of bot evidence), and the weakest (0.06) is not. The numbers come from one software-only machine and are unverified on real GPUs, Safari, Firefox and Brave. Privacy modes that spoof only some browser values in some contexts (Firefox's resist-fingerprinting, Brave's farbling) can cause a false finding, which is why the core count, language and user agent weigh least. A tool that also patches the worker passes.
+
 ## `latency_probe` (probe)
 
 **Measures** the round-trip time of up to six sequential pings, timed by the server (gaps between arrivals) and by the client.
 
-**Concludes:** one small rule, on the proxy score only: a residential or mobile address with at least three server-timed round trips whose smallest is between 15 and 150 ms, human 0.3 ("round trip fits a residential or mobile line"). Otherwise it records the measurement with strength zero. It never accuses anyone. At its weight, the rule is worth 0.12 nats.
+**Concludes:** two small rules, on the proxy score only. First, a residential or mobile address with at least three server-timed round trips whose smallest is between 15 and 150 ms, human 0.3 ("round trip fits a residential or mobile line"). Second, the transport gap: the smallest server-timed round trip (browser to origin) minus the round trip of the visitor's own connection to whatever terminates it (`client_rtt_us`, from your own socket, the signed edge header, or a CDN header, see [Configuration](/docs/configuration/)), minus `net.origin_rtt_ms`. When that gap is 80 ms or more, proxy 0.6; 40 ms or more, proxy 0.3 ("a hop the edge cannot see"). The gap rule replaces the first one when it fires, applies to every address class, and needs at least three server-timed round trips. It says a hop exists, which a VPN or relay also produces, so it prices a visit and is never bot evidence. Otherwise it records the measurement with strength zero. It never accuses anyone. At its weight, the rules are worth at most 0.24 nats. The gap strengths are unverified and ship in record mode.
 
 ## `heavy_rate_vs_device` (heavy)
 
@@ -112,4 +119,4 @@ A note on stages: the passive stage sees only the request. The probe stage adds 
 
 ## Writing your own
 
-The modules are Rust types implementing the `Module` trait in `detomate-core`. The service runs exactly the ten built-in modules above; running a custom one means changing the service's source. A loadable plugin interface is not built.
+The modules are Rust types implementing the `Module` trait in `detomate-core`. The service runs exactly the eleven built-in modules above; running a custom one means changing the service's source. A loadable plugin interface is not built.

@@ -21,6 +21,7 @@ const MODULES = {
   latency_probe: { w: 0.4, cap: 0.4, feed: 'proxy', silence: 0 },
   upload_vs_network: { w: 0.4, cap: 0.4, feed: 'proxy', silence: 0 },
   hardware_probes: { w: 0.4, cap: 0.5, feed: 'bot', silence: 0 },
+  render_consistency: { w: 0.2, cap: 0.2, feed: 'bot', silence: 0 },
 };
 const PASSIVE = ['asn_geo_rdns', 'tls_ua_coherence'];
 const HEAVY = ['heavy_rate_vs_probe', 'heavy_rate_vs_device', 'upload_vs_network']; // judged on heavy-stage lines
@@ -73,6 +74,10 @@ function selftest() {
   assert.equal(project([hw]), project([]));
   const hrep = buildReport([{ stage: 'probe', label: 'c', scores: { reasons: [hw] }, cli: {} }]);
   assert.ok(/\| c \| 255 \(1\) \| 0% \| ANGLE \(NVIDIA\) \| 1\.60 \[1\.60 \.\. 1\.60\] \(1\) \| 8\.80 \[8\.80 \.\. 8\.80\] \(1\) \| 5\.50 \[5\.50 \.\. 5\.50\] \(1\) \|/.test(hrep), hrep);
+  const rcm = { m: 'render_consistency', dir: 'bot', str: 0.9, why: 'WebGL renderer differs between the page and a worker', feed: 'bot', val: { page_renderer: 'Intel Iris', worker_renderer: 'SwiftShader', leak: false, worker: true, mismatch: 'renderer' } };
+  assert.ok(Math.abs(project([rcm]) - sigma(0.18)) < 1e-9, `render_consistency projects at 0.9 * 0.2 nats, got ${project([rcm])}`);
+  const rrep = buildReport([{ stage: 'probe', label: 'f', scores: { reasons: [rcm] }, cli: {} }, { stage: 'probe', label: 'f', scores: { reasons: [{ ...rcm, dir: 'human', str: 0, why: 'page and worker agree', val: { page_renderer: 'SwiftShader', worker_renderer: 'SwiftShader', leak: false, worker: true, mismatch: null } }] }, cli: {} }]);
+  assert.ok(/\| f \| 2 \| 100% \| 0% \| renderer x1 \| (Intel Iris|SwiftShader) \| SwiftShader \|/.test(rrep), rrep);
   // v0.2.0 fields: columns appear only when present; old lines still report
   const plain = buildReport([{ stage: 'probe', label: 'd', scores: { reasons: [] }, cli: {} }]);
   assert.ok(!/\| dec \|/.test(plain) && !/\| src \|/.test(plain), 'no new columns on old data');
@@ -236,6 +241,24 @@ export function buildReport(lines) {
       ...['c16', 'c1024', 'r1024_16'].map((f) => med((v) => v[f]))];
   }).filter(Boolean);
   if (hwRows.length) out.push('', 'Hardware probes (probe lines): median nan byte (n), share with no WebGL, most common renderer, ns per dependent load at 16 KiB and 1024 KiB and their ratio: median [p10 .. p90] (n)', '', table(['label', 'nan', 'gl_null', 'top renderer', 'c16', 'c1024', 'r1024_16'], hwRows));
+
+  // Render consistency (probe lines): page against Worker, per label. A row exists when the module answered
+  // (a worker reading was compared) or leaked; `no worker` lines are NoAnswer and carry no val.
+  const rc = (l) => val(l, 'render_consistency');
+  const rcRows = labels.map((k) => {
+    const sel = by.get(k).filter((l) => l.stage === 'probe' && rc(l));
+    if (!sel.length) return null;
+    const pages = new Map(), workers = new Map(), rules = new Map();
+    for (const l of sel) {
+      const v = rc(l);
+      if (typeof v.page_renderer === 'string') pages.set(v.page_renderer, (pages.get(v.page_renderer) ?? 0) + 1);
+      if (typeof v.worker_renderer === 'string') workers.set(v.worker_renderer, (workers.get(v.worker_renderer) ?? 0) + 1);
+      if (typeof v.mismatch === 'string') rules.set(v.mismatch, (rules.get(v.mismatch) ?? 0) + 1);
+    }
+    const mism = [...rules].sort((a, b) => b[1] - a[1]).map(([r, n]) => `${r} x${n}`).join(', ');
+    return [k, sel.length, share(sel, (l) => rc(l).worker === true), share(sel, (l) => rc(l).leak === true), mism || '-', top(pages), top(workers)];
+  }).filter(Boolean);
+  if (rcRows.length) out.push('', 'Render consistency (probe lines where the module answered): share with a worker reading, share with a wrapped WebGL function, which rules fired (count), most common page renderer, most common worker renderer', '', table(['label', 'n', 'worker', 'leak', 'mismatch', 'page renderer', 'worker renderer'], rcRows));
 
   out.push('', '## 4. Projected funnel, all modules ON at default weights: share auto < pass line (low, +0.07 from the probe stage) / pass line..high / >= high', '',
     'Each line is projected independently (passive and probe lines of one load are not merged).', '');

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use detomate_core::{Config, Engine, ModuleCfg};
+use detomate_core::{Config, Decision, Engine, Funnel, GateSet, ModuleCfg};
 use detomate_proto::{AsnClass, Mode, Signals, Stage};
 
 fn config(mode: Mode) -> Config {
@@ -35,7 +35,7 @@ fn builtin_set_is_valid_unique_and_within_the_single_signal_bound() {
     let engine =
         Engine::new(config(Mode::On), detomate_modules::all()).expect("registry accepts all");
     let caps: Vec<f32> = engine.decls().map(|d| d.cap).collect();
-    assert_eq!(caps.len(), 10);
+    assert_eq!(caps.len(), 11);
     assert!(caps.iter().all(|c| *c <= 0.6), "{caps:?}");
 }
 
@@ -74,7 +74,7 @@ fn the_measurement_modules_move_nothing_for_classes_they_do_not_speak_for() {
     let with = Engine::new(config(Mode::On), detomate_modules::all()).unwrap();
     let mut base = detomate_modules::all();
     base.retain(|m| m.decl().n != "latency_probe" && m.decl().n != "upload_vs_network");
-    assert_eq!(base.len(), 8);
+    assert_eq!(base.len(), 9);
     // `config` names every module; the subset engine needs its own list.
     let mut cfg = config(Mode::On);
     cfg.modules.remove("latency_probe");
@@ -303,4 +303,202 @@ fn hardware_probes_move_bot_only_on_a_mismatch_and_cannot_decide_alone() {
     let o = solo.evaluate(Stage::Probe, 0, &sig, &bad);
     assert!(o.scores.bot > 0.5 && o.scores.bot < 0.7, "{}", o.scores.bot);
     assert!(o.scores.auto < 0.7, "{}", o.scores.auto);
+}
+
+const DESKTOP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+fn obj(pairs: Vec<(&str, detomate_proto::Value)>) -> detomate_proto::Value {
+    detomate_proto::Value::Map(
+        pairs
+            .into_iter()
+            .map(|(k, v)| (detomate_proto::Value::from(k), v))
+            .collect(),
+    )
+}
+
+/// A `render_consistency` payload whose page and worker differ in exactly the fields `edit` names.
+fn render_cli(page_edit: &[(&str, detomate_proto::Value)], leak: bool) -> detomate_proto::Value {
+    use detomate_proto::Value;
+    let mut page = vec![
+        ("renderer", Value::from("SwiftShader")),
+        ("vendor", Value::from("Google Inc.")),
+        ("plat", Value::from("Linux x86_64")),
+        ("hc", Value::from(6)),
+        ("lang", Value::from("en-US")),
+        ("ua", Value::from("UA/1")),
+    ];
+    let worker = obj(page.clone());
+    for (k, v) in page_edit {
+        page.iter_mut().find(|(n, _)| n == k).unwrap().1 = v.clone();
+    }
+    obj(vec![
+        ("page", obj(page)),
+        ("worker", worker),
+        ("leak", Value::Boolean(leak)),
+    ])
+}
+
+/// Bot evidence the funnel counts after the probe: positive `eff` on the bot feed.
+fn bot_pos(o: &detomate_core::Outcome) -> f64 {
+    o.scores
+        .reasons
+        .iter()
+        .filter(|r| r.feed == detomate_proto::Feed::Bot && r.eff > 0.0)
+        .map(|r| f64::from(r.eff))
+        .sum()
+}
+
+/// The weight and cap of `render_consistency`, proven against the guard's pass line (0.15 nats of
+/// bot evidence after the probe): a renderer mismatch, a platform mismatch or a wrapped function
+/// alone stops an otherwise clean client from passing; a difference in `hc`, `lang` or `ua` alone
+/// does not. "Otherwise clean" carries the faint item the matrix runs showed from
+/// `hardware_probes` (a null WebGL context: 0.2 * 0.4 = 0.08 nats).
+#[test]
+fn render_consistency_weight_and_cap_against_the_pass_line() {
+    use detomate_proto::Value;
+    let mut cfg = Config::default();
+    for n in ["hardware_probes", "render_consistency"] {
+        cfg.modules.insert(
+            n.into(),
+            ModuleCfg {
+                mode: Mode::On,
+                w: None,
+                cap: None,
+            },
+        );
+    }
+    let engine = || {
+        Engine::new(
+            cfg.clone(),
+            vec![
+                Box::new(detomate_modules::hardware_probes::HardwareProbes::new()),
+                Box::new(detomate_modules::render_consistency::RenderConsistency::new()),
+            ],
+        )
+        .unwrap()
+    };
+    let mut sig = Signals {
+        asn_class: Some(AsnClass::Residential),
+        ua: Some(DESKTOP_UA.into()),
+        ..Signals::default()
+    };
+    sig.caps.script = true;
+    let faint = |with_render: Option<Value>| {
+        let mut cli = BTreeMap::from([(
+            "hardware_probes".to_owned(),
+            obj(vec![("gl", Value::Nil), ("nan", Value::from(255))]),
+        )]);
+        if let Some(r) = with_render {
+            cli.insert("render_consistency".to_owned(), r);
+        }
+        cli
+    };
+    let funnel = Funnel::new(&cfg);
+    let decide = |o: &detomate_core::Outcome| {
+        funnel.decide(Stage::Probe, &o.scores, o.strong, true, &GateSet::default())
+    };
+    let passes = |d: Decision| matches!(d, Decision::Pass { .. });
+    let eng = engine();
+
+    // The baseline: 0.08 nats, passes.
+    let base = eng.evaluate(Stage::Probe, 0, &sig, &faint(None));
+    assert!((bot_pos(&base) - 0.08).abs() < 1e-6, "{}", bot_pos(&base));
+    assert!(passes(decide(&base)));
+
+    let cases: [(&str, Value, f64, bool); 7] = [
+        (
+            "renderer",
+            render_cli(&[("renderer", Value::from("Iris"))], false),
+            0.18,
+            false,
+        ),
+        (
+            "vendor",
+            render_cli(&[("vendor", Value::from("Intel"))], false),
+            0.12,
+            false,
+        ),
+        (
+            "platform",
+            render_cli(&[("plat", Value::from("Win32"))], false),
+            0.14,
+            false,
+        ),
+        ("leak", render_cli(&[], true), 0.10, false),
+        (
+            "hc",
+            render_cli(&[("hc", Value::from(4))], false),
+            0.06,
+            true,
+        ),
+        (
+            "lang",
+            render_cli(&[("lang", Value::from("de"))], false),
+            0.06,
+            true,
+        ),
+        (
+            "ua",
+            render_cli(&[("ua", Value::from("UA/2"))], false),
+            0.06,
+            true,
+        ),
+    ];
+    for (name, render, nats, passes_still) in cases {
+        let o = eng.evaluate(Stage::Probe, 0, &sig, &faint(Some(render)));
+        let r = o
+            .scores
+            .reasons
+            .iter()
+            .find(|r| r.m == "render_consistency")
+            .unwrap();
+        assert!(
+            (f64::from(r.eff) - nats).abs() < 1e-6,
+            "{name}: eff {}",
+            r.eff
+        );
+        assert_eq!(passes(decide(&o)), passes_still, "{name}: {}", bot_pos(&o));
+        assert_eq!(eng.rejected(), 0);
+    }
+
+    // Rule 1 alone, with nothing else faint, is 0.18 nats and also refuses the pass.
+    let mut only = BTreeMap::new();
+    only.insert(
+        "render_consistency".to_owned(),
+        render_cli(&[("renderer", Value::from("Iris"))], false),
+    );
+    let o = eng.evaluate(Stage::Probe, 0, &sig, &only);
+    assert!(!passes(decide(&o)), "{}", bot_pos(&o));
+
+    // Agreement earns nothing: not a human-credit module, so the item is listed at eff 0 and the
+    // scores equal those without the module.
+    let agree = eng.evaluate(Stage::Probe, 0, &sig, &faint(Some(render_cli(&[], false))));
+    let r = agree
+        .scores
+        .reasons
+        .iter()
+        .find(|r| r.m == "render_consistency")
+        .unwrap();
+    assert_eq!((r.eff, r.str), (0.0, 0.0));
+    assert_eq!(
+        (agree.scores.bot, agree.scores.proxy, agree.scores.auto),
+        (base.scores.bot, base.scores.proxy, base.scores.auto)
+    );
+
+    // The strongest item alone cannot decide: 0.18 nats is far from the strict `high`.
+    assert!(
+        logit(eng.evaluate(Stage::Probe, 0, &sig, &only).scores.bot) < 0.7_f64.ln() - 0.3_f64.ln()
+    );
+
+    // Record mode (the default for a module the owner has not turned on) moves nothing.
+    let rec = Engine::new(
+        Config::default(),
+        vec![Box::new(
+            detomate_modules::render_consistency::RenderConsistency::new(),
+        )],
+    )
+    .unwrap();
+    let o = rec.evaluate(Stage::Probe, 0, &sig, &only);
+    assert_eq!(bot_pos(&o), 0.0);
+    assert_eq!(o.scores.bot, 0.5);
 }

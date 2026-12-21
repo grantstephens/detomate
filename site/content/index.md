@@ -16,7 +16,7 @@ It is for people who run a website, a form or an API and want to raise the cost 
 ## How a visit flows
 
 1. **Passive.** The server looks at what it sees for free: the network the address belongs to, headers, how the page's other files are fetched. No work for the visitor. Most people stop here.
-2. **Probe and a small puzzle.** A script runs a few cheap checks (clocks, a hidden request, round-trip pings, hardware claims) alongside a small proof-of-work puzzle that is itself a measurement. It takes a fraction of a second.
+2. **Probe and a small puzzle.** A script runs a few cheap checks (clocks, a hidden request, round-trip pings, hardware claims, the page's graphics and browser values against a worker's) alongside a small proof-of-work puzzle that is itself a measurement. It takes a fraction of a second.
 3. **Heavy puzzle and upload test.** Only for clients that still look off. A larger, memory-hard puzzle, sized from what the earlier stages measured, with a short upload test. The price is higher for clients that look more like proxies.
 
 A client leaves the funnel as soon as its score is low enough, and never moves backwards. The details are on [how it works](/how-it-works/).

@@ -15,7 +15,7 @@ There are three stages. Each is cheap to the client compared with the next, and 
 
 **Stage 1, passive.** Only what the server sees for free: the address's network class (hosting, residential, mobile, VPN), the user agent and TLS fingerprint where available, headers, and how the page's other files are fetched. The client does nothing. A client we can see little about starts in the middle of the score range, so missing information means a quick probe rather than a free pass.
 
-**Stage 2, probe and small puzzle.** In one round trip the browser script runs its checks and a small SHA-256 puzzle. Up to six round-trip pings come first (within a 1.2 second budget), then a short hardware probe (about 30 ms in headless Chromium, 60 ms hard stop), then the hidden request and the clock checks. The puzzle is also a measurement: its solve rate is compared with the device the user agent claims.
+**Stage 2, probe and small puzzle.** In one round trip the browser script runs its checks and a small SHA-256 puzzle. Up to six round-trip pings come first (within a 1.2 second budget), then a short hardware probe (about 30 ms in headless Chromium, 60 ms hard stop) while a short-lived same-origin worker reports its own graphics renderer and browser values for comparison with the page's (0.4 second hard stop), then the hidden request and the clock checks. The puzzle is also a measurement: its solve rate is compared with the device the user agent claims.
 
 **Stage 3, heavy.** For clients still above the pass line. A memory-hard puzzle of a different kind from stage 2, so a farm that solved the small puzzle cheaply gets no head start. Its difficulty is set from the measured hash rate. An upload test runs at the same time, sent in small chunks and time-boxed (1.5 seconds by default), and timed by the server's own clock.
 
@@ -89,6 +89,7 @@ Each signal is a module with the same shape. A module is off, record-only (runs,
 - **Hidden-URL timing:** a request to an unguessable per-load address, checked for timing and script-initiated headers.
 - **Heavy rate against the stage-2 rate, and against the claimed device:** how fast the heavy puzzle was solved.
 - **Latency and upload:** round trips and upload speed, timed by the server, against the network class.
+- **Render consistency:** the graphics renderer, platform name and a few browser values as the page reports them, against the same values as a short-lived same-origin worker reports them. A browser agrees with itself; tools that rewrite what the page sees usually do not reach the worker.
 - **Hardware probes:** the user agent's claim against runtime floating-point behaviour, the graphics renderer and memory access timing. These judge mismatches with the claim, never a fixed speed.
 
 Behavioural signals such as mouse movement are out of scope.

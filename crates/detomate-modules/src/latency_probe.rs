@@ -3,10 +3,15 @@
 //! arrivals (`srv_rtts`, injected by the service). Rules: docs/contracts/modules.md, section 9.
 //!
 //! The evidence always carries the measurement in `val`, so every load is a datapoint. Its strength
-//! is zero except for one small human-direction rule: on a residential or mobile address, a
+//! is zero except for two small rules. A human-direction one: on a residential or mobile address, a
 //! server-measured round trip inside the span real access lines gave counts as "consistent with an
 //! access line". It speaks only for those classes: a VPN's 250-460 ms or a datacenter's 25 ms say
-//! nothing without knowing where the address is.
+//! nothing without knowing where the address is. And a proxy-direction one, the transport gap: the
+//! browser's round trip to the origin (`srv_rtts`, the whole path) compared with the round trip of
+//! the connection the edge sees (`sig.client_rtt_us`, which ends at the first hop). A long gap is a
+//! hop the edge cannot see. A real VPN or privacy relay shows the same gap, so it prices a visit as
+//! proxied and is never bot evidence. The module has one evidence item (one per feed), so a fired
+//! gap rule replaces the human-direction item.
 
 use detomate_core::Module;
 use detomate_proto::{
@@ -23,14 +28,31 @@ const RTT_BAND: (f64, f64) = (15.0, 150.0);
 const MIN_SAMPLES: usize = 3;
 // UNVERIFIED: small on purpose; with weight 0.4 this is 0.12 nats toward "not proxied".
 const HUMAN_STR: f32 = 0.3;
+// UNVERIFIED: the gap rule's strengths and bands are guesses until the record has loads through a
+// known distant exit (`demo/harness/lan/delay-proxy.mjs`) and a plain CDN. Ships in record mode.
+/// Extra milliseconds (beyond `origin_rtt_ms`) at which the gap is strong proxy evidence.
+const GAP_STRONG_MS: f64 = 80.0;
+const GAP_STRONG_STR: f32 = 0.6;
+/// Extra milliseconds at which the gap is weak proxy evidence.
+const GAP_WEAK_MS: f64 = 40.0;
+const GAP_WEAK_STR: f32 = 0.3;
 
 pub struct LatencyProbe {
     decl: ModuleDecl,
+    /// Round trip between a CDN and this origin in ms (0 without one). It lies inside `srv_rtts`
+    /// but not inside the client's own connection RTT, so the gap rule subtracts it.
+    origin_rtt_ms: f64,
 }
 
 impl LatencyProbe {
     pub fn new() -> Self {
+        Self::with_origin_rtt_ms(0)
+    }
+
+    /// With the CDN-to-origin round trip of this deployment, in whole milliseconds.
+    pub fn with_origin_rtt_ms(origin_rtt_ms: u32) -> Self {
         Self {
+            origin_rtt_ms: f64::from(origin_rtt_ms),
             decl: util::decl(
                 "latency_probe",
                 Stage::Probe,
@@ -107,21 +129,51 @@ impl Module for LatencyProbe {
         let fits = util::is_access_line(input.sig.asn_class)
             && srv.len() >= MIN_SAMPLES
             && (RTT_BAND.0..=RTT_BAND.1).contains(&srv[0]);
-        let (strength, why) = if fits {
-            (HUMAN_STR, "round trip fits a residential or mobile line")
-        } else {
-            (0.0, "latency measured")
-        };
         pairs.push((
             Value::from("net"),
             Value::from(util::class_name(input.sig.asn_class)),
         ));
+        let client_rtt_ms = input
+            .sig
+            .client_rtt_us
+            .map(|us| f64::from(us) / 1000.0)
+            .filter(|ms| *ms > 0.0);
+        let gap_ms = client_rtt_ms
+            .filter(|_| srv.len() >= MIN_SAMPLES)
+            .map(|c| srv[0] - c);
+        let num_or_nil = |x: Option<f64>| x.map_or(Value::Nil, Value::from);
+        pairs.push((Value::from("client_rtt_ms"), num_or_nil(client_rtt_ms)));
+        pairs.push((Value::from("gap_ms"), num_or_nil(gap_ms)));
+        let extra = gap_ms.map_or(0.0, |g| g - self.origin_rtt_ms);
+        let (dir, strength, why) = if extra >= GAP_WEAK_MS {
+            let str = if extra >= GAP_STRONG_MS {
+                GAP_STRONG_STR
+            } else {
+                GAP_WEAK_STR
+            };
+            (
+                Direction::Bot,
+                str,
+                format!(
+                    "round trip is {} ms longer than the connection the edge sees: a hop the edge cannot see",
+                    extra.round() as u64
+                ),
+            )
+        } else if fits {
+            (
+                Direction::Human,
+                HUMAN_STR,
+                "round trip fits a residential or mobile line".to_owned(),
+            )
+        } else {
+            (Direction::Human, 0.0, "latency measured".to_owned())
+        };
         ModuleOutput::evidence(vec![util::ev(
             Value::Map(pairs),
-            Direction::Human,
+            dir,
             Feed::Proxy,
             strength,
-            why,
+            &why,
         )])
     }
 }
@@ -316,5 +368,200 @@ mod tests {
         );
         i.cli = Some(util::map([("rtts", arr(&[34.0, 35.0, 36.0, 34.0]))]));
         assert_eq!(strength(&m.run(&i)), 0.0);
+    }
+
+    /// One run with `srv` server-measured round trips, the client's own connection RTT in
+    /// microseconds, and the deployment's `origin_rtt_ms`.
+    fn gap(
+        class: Option<AsnClass>,
+        srv: &[f64],
+        client_us: Option<u32>,
+        origin: u32,
+    ) -> ModuleOutput {
+        let m = LatencyProbe::with_origin_rtt_ms(origin);
+        let mut i = ModuleInput::new(
+            Stage::Probe,
+            0,
+            Signals {
+                asn_class: class,
+                client_rtt_us: client_us,
+                ..Signals::default()
+            },
+        );
+        i.cli = Some(util::map([("srv_rtts", arr(srv)), ("rtts", arr(&[]))]));
+        let out = m.run(&i);
+        validate_output(m.decl(), &out).unwrap();
+        out
+    }
+
+    /// `(dir, str)` of the single item.
+    fn item(out: &ModuleOutput) -> (Direction, f32) {
+        assert_eq!(out.ev.len(), 1);
+        assert_eq!(out.ev[0].feed, Feed::Proxy);
+        (out.ev[0].dir, out.ev[0].str)
+    }
+
+    const NONE: (Direction, f32) = (Direction::Human, 0.0);
+    const WEAK: (Direction, f32) = (Direction::Bot, 0.3);
+    const STRONG: (Direction, f32) = (Direction::Bot, 0.6);
+
+    #[test]
+    fn the_gap_thresholds_are_at_40_and_80_ms() {
+        // The edge sees 20 ms; the browser's minimum is 20 ms + gap. Hosting class: the human rule is silent.
+        let h = Some(AsnClass::Hosting);
+        for (srv_min, want) in [
+            (100.0, STRONG),
+            (99.999, WEAK),
+            (60.0, WEAK),
+            (59.999, NONE),
+            (20.0, NONE),
+            (500.0, STRONG),
+            // The browser measuring a shorter trip than the edge's is no evidence either way.
+            (5.0, NONE),
+        ] {
+            let out = gap(h, &[srv_min, srv_min + 5.0, srv_min + 9.0], Some(20_000), 0);
+            assert_eq!(item(&out), want, "srv_min {srv_min}");
+        }
+    }
+
+    #[test]
+    fn the_gap_is_measured_against_the_smallest_server_round_trip() {
+        // A slow first ping must not create a gap: only the minimum counts.
+        let out = gap(None, &[300.0, 40.0, 90.0, 41.0], Some(30_000), 0);
+        assert_eq!(item(&out), NONE);
+        assert_eq!(util::num(val(&out, "gap_ms")), Some(10.0));
+        // Sub-millisecond precision of the edge value is kept (20.001 ms).
+        let out = gap(None, &[60.0, 61.0, 62.0], Some(20_001), 0);
+        assert_eq!(item(&out), NONE, "39.999 ms is under the weak line");
+    }
+
+    #[test]
+    fn val_carries_the_edge_rtt_and_the_gap() {
+        let out = gap(None, &[120.0, 130.0, 140.0], Some(25_000), 0);
+        assert_eq!(util::num(val(&out, "client_rtt_ms")), Some(25.0));
+        assert_eq!(util::num(val(&out, "gap_ms")), Some(95.0));
+        // The existing keys are untouched.
+        assert_eq!(util::num(val(&out, "srv_min")), Some(120.0));
+        assert_eq!(util::num(val(&out, "srv_n")), Some(3.0));
+        assert_eq!(val(&out, "net"), &Value::from("unknown"));
+        assert_eq!(
+            out.ev[0].why,
+            "round trip is 95 ms longer than the connection the edge sees: a hop the edge cannot see"
+        );
+        let out = gap(None, &[60.0, 61.0, 62.0], Some(20_000), 0);
+        assert_eq!(
+            out.ev[0].why,
+            "round trip is 40 ms longer than the connection the edge sees: a hop the edge cannot see"
+        );
+    }
+
+    #[test]
+    fn origin_rtt_shifts_both_thresholds() {
+        // A CDN-to-origin leg of 30 ms is inside the browser's round trip but not the edge's.
+        for (srv_min, want) in [
+            (130.0, STRONG), // gap 110, extra 80
+            (129.0, WEAK),   // extra 79
+            (90.0, WEAK),    // gap 70, extra 40
+            (89.0, NONE),    // extra 39
+            (50.0, NONE),    // gap 30, the CDN leg alone
+        ] {
+            let out = gap(None, &[srv_min, srv_min, srv_min], Some(20_000), 30);
+            assert_eq!(item(&out), want, "srv_min {srv_min}");
+            // `gap_ms` itself is the raw difference.
+            assert_eq!(util::num(val(&out, "gap_ms")), Some(srv_min - 20.0));
+        }
+        // The same load without the parameter is flagged.
+        let out = gap(None, &[100.0, 100.0, 100.0], Some(20_000), 0);
+        assert_eq!(item(&out), STRONG);
+        let out = gap(None, &[100.0, 100.0, 100.0], Some(20_000), 30);
+        assert_eq!(item(&out), WEAK);
+        // A larger origin RTT than the gap never goes negative into a rule.
+        let out = gap(None, &[25.0, 25.0, 25.0], Some(20_000), 500);
+        assert_eq!(item(&out), NONE);
+    }
+
+    #[test]
+    fn absent_edge_rtt_leaves_the_module_as_it_was() {
+        let srv = [34.0, 35.0, 34.0, 36.0, 40.0];
+        let r = Some(AsnClass::Residential);
+        let with_none = gap(r, &srv, None, 0);
+        assert_eq!(item(&with_none), (Direction::Human, HUMAN_STR));
+        assert_eq!(
+            with_none.ev[0].why,
+            "round trip fits a residential or mobile line"
+        );
+        assert_eq!(val(&with_none, "client_rtt_ms"), &Value::Nil);
+        assert_eq!(val(&with_none, "gap_ms"), &Value::Nil);
+        // The same load through the helper without an edge value gives the same item.
+        let old = on(r, &srv);
+        assert_eq!(old.ev[0].dir, with_none.ev[0].dir);
+        assert_eq!(old.ev[0].str, with_none.ev[0].str);
+        assert_eq!(old.ev[0].val, with_none.ev[0].val);
+        // A zero edge value (nothing measured) is the same as absent.
+        let zero = gap(r, &srv, Some(0), 0);
+        assert_eq!(zero.ev[0].val, with_none.ev[0].val);
+    }
+
+    #[test]
+    fn fewer_than_three_server_samples_make_no_gap() {
+        for srv in [vec![300.0], vec![300.0, 310.0]] {
+            let out = gap(None, &srv, Some(20_000), 0);
+            assert_eq!(item(&out), NONE);
+            assert_eq!(util::num(val(&out, "client_rtt_ms")), Some(20.0));
+            assert_eq!(val(&out, "gap_ms"), &Value::Nil);
+        }
+        // Entries dropped as invalid do not count toward the three.
+        let out = gap(None, &[300.0, 310.0, -1.0, f64::NAN], Some(20_000), 0);
+        assert_eq!(val(&out, "gap_ms"), &Value::Nil);
+        // No server round trips at all (only the client's own): still no gap.
+        let m = LatencyProbe::new();
+        let mut i = ModuleInput::new(
+            Stage::Probe,
+            0,
+            Signals {
+                client_rtt_us: Some(20_000),
+                ..Signals::default()
+            },
+        );
+        i.cli = Some(util::map([("rtts", arr(&[300.0, 300.0, 300.0]))]));
+        let out = m.run(&i);
+        assert_eq!(item(&out), NONE);
+        assert_eq!(val(&out, "gap_ms"), &Value::Nil);
+    }
+
+    #[test]
+    fn a_gap_replaces_the_human_rule_and_speaks_for_every_class() {
+        // 110 ms is inside the residential band, which alone would earn human credit.
+        let srv = [110.0, 115.0, 120.0];
+        assert_eq!(
+            item(&gap(Some(AsnClass::Residential), &srv, None, 0)),
+            (Direction::Human, HUMAN_STR)
+        );
+        for class in [
+            Some(AsnClass::Residential),
+            Some(AsnClass::Mobile),
+            Some(AsnClass::Hosting),
+            Some(AsnClass::Vpn),
+            None,
+        ] {
+            assert_eq!(
+                item(&gap(class, &srv, Some(20_000), 0)),
+                STRONG,
+                "{class:?}"
+            );
+        }
+        // A gap below the weak line leaves the human rule in force.
+        assert_eq!(
+            item(&gap(Some(AsnClass::Residential), &srv, Some(100_000), 0)),
+            (Direction::Human, HUMAN_STR)
+        );
+    }
+
+    #[test]
+    fn an_absurd_gap_still_gives_a_valid_short_reason() {
+        for us in [Some(u32::MAX), Some(1), Some(5_000_000)] {
+            let out = gap(None, &[1.0e300, 1.0e300, 1.0e300], us, 5000);
+            assert_eq!(item(&out), STRONG);
+        }
     }
 }

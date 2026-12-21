@@ -28,6 +28,7 @@ const SCHEMA: &[(&str, &[&str], &[&str])] = &[
         &["nan", "gl", "chase", "cores", "touch", "mem", "ms"],
         &[],
     ),
+    ("render_consistency", &["page", "worker", "leak", "ms"], &[]),
     ("heavy_rate_vs_device", &[], &["heavy_hps"]),
     (
         "upload_vs_network",
@@ -37,6 +38,36 @@ const SCHEMA: &[(&str, &[&str], &[&str])] = &[
         ],
     ),
 ];
+
+/// Per module and key: the only sub-keys a client may report inside that key's map.
+const NESTED: &[(&str, &str, &[&str])] = &[
+    (
+        "render_consistency",
+        "page",
+        &["renderer", "vendor", "plat", "hc", "lang", "ua"],
+    ),
+    (
+        "render_consistency",
+        "worker",
+        &["renderer", "vendor", "plat", "hc", "lang", "ua"],
+    ),
+];
+
+/// A declared key's value cut down to its sub-keys, when the schema names them.
+fn trim_nested(module: &str, key: &str, v: &Value) -> Value {
+    let Some((_, _, allowed)) = NESTED.iter().find(|(m, k, _)| *m == module && *k == key) else {
+        return v.clone();
+    };
+    match v {
+        Value::Map(m) => Value::Map(
+            m.iter()
+                .filter(|(k, _)| k.as_str().is_some_and(|k| allowed.contains(&k)))
+                .cloned()
+                .collect(),
+        ),
+        _ => v.clone(),
+    }
+}
 
 /// The keys a client may report for `module`; `None` when the module takes nothing from a client.
 pub fn client_keys(module: &str) -> Option<&'static [&'static str]> {
@@ -61,8 +92,10 @@ pub fn trim_cli(cli: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
             let Value::Map(m) = v else { return None };
             let kept: Vec<(Value, Value)> = m
                 .iter()
-                .filter(|(k, _)| k.as_str().is_some_and(|k| declared(name, k)))
-                .cloned()
+                .filter_map(|(k, v)| {
+                    let key = k.as_str().filter(|key| declared(name, key))?;
+                    Some((k.clone(), trim_nested(name, key, v)))
+                })
                 .collect();
             (!kept.is_empty()).then(|| (name.clone(), Value::Map(kept)))
         })
@@ -111,5 +144,46 @@ mod tests {
         };
         assert_eq!(m.len(), 2);
         assert!(m.iter().all(|(k, _)| k.as_str() != Some("junk")));
+    }
+
+    #[test]
+    fn render_consistency_keeps_its_declared_keys_and_sub_keys_only() {
+        let side = |extra: &str| {
+            Value::Map(vec![
+                ("renderer".into(), "r".into()),
+                ("plat".into(), "Linux".into()),
+                (extra.into(), "x".into()),
+            ])
+        };
+        let cli = BTreeMap::from([(
+            "render_consistency".to_owned(),
+            Value::Map(vec![
+                ("page".into(), side("canvas_hash")),
+                ("worker".into(), side("fonts")),
+                ("worker2".into(), Value::Nil),
+                ("leak".into(), Value::Boolean(true)),
+                ("ms".into(), 12.5.into()),
+            ]),
+        )]);
+        let t = trim_cli(&cli);
+        let Value::Map(m) = &t["render_consistency"] else {
+            panic!()
+        };
+        let keys: Vec<_> = m.iter().map(|(k, _)| k.as_str().unwrap()).collect();
+        assert_eq!(keys, ["page", "worker", "leak", "ms"]);
+        for (_, v) in m.iter().take(2) {
+            let Value::Map(side) = v else { panic!() };
+            let inner: Vec<_> = side.iter().map(|(k, _)| k.as_str().unwrap()).collect();
+            assert_eq!(inner, ["renderer", "plat"]);
+        }
+        // `worker: null` (the Worker failed) stays null.
+        let cli = BTreeMap::from([(
+            "render_consistency".to_owned(),
+            Value::Map(vec![("worker".into(), Value::Nil)]),
+        )]);
+        let Value::Map(m) = &trim_cli(&cli)["render_consistency"] else {
+            panic!()
+        };
+        assert_eq!(m[0].1, Value::Nil);
     }
 }

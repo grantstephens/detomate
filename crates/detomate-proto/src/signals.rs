@@ -76,6 +76,11 @@ pub struct Signals {
     pub ip: Option<String>,
     #[serde(default)]
     pub tcp_rtt_us: Option<u32>,
+    /// Round trip in microseconds between the client and whatever terminates its TCP/QUIC
+    /// connection (its own socket, the signed edge header, or a trusted proxy's RTT header). Unlike
+    /// `tcp_rtt_us` it is also known behind a trusted proxy chain. Absent in older lines.
+    #[serde(default)]
+    pub client_rtt_us: Option<u32>,
     #[serde(default)]
     pub ttl: Option<u8>,
     #[serde(default)]

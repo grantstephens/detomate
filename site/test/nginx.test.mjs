@@ -462,6 +462,47 @@ const denied = [
   check('(g) the no-script continuation is proxied with its query and the pass cookie only', cont.res.status === 200 && cont.log[0]?.url === '/__guard/continue?l=abc&r=%2Fblock-test%2F' && cont.log[0]?.headers.cookie === 'detomate_pass=N', JSON.stringify(cont.log[0]));
 }
 
+// ---------------------------------------------------------------- (i) the CDN's client round-trip headers reach the service
+{
+  const RTT = { 'X-Edge-Tcp-Rtt': '42', 'X-Edge-Quic-Rtt': '57', 'X-Forwarded-For': '198.51.100.230' };
+  const post = { 'Content-Type': 'application/json' };
+  const cases = [
+    ['mirror (a page view)', () => site({ path: '/docs/', headers: RTT }), '/__detomate/check'],
+    ['GET /__detomate/a/widget.js', () => site({ path: '/__detomate/a/widget.js', headers: RTT }), '/__detomate/a/widget.js'],
+    ['GET /__detomate/ping', () => site({ path: `/__detomate/ping/${L}`, headers: RTT }), `/__detomate/ping/${L}`],
+    ['GET /__detomate/h', () => site({ path: `/__detomate/h/${L}`, headers: RTT }), `/__detomate/h/${L}`],
+    ['POST /__detomate/api/start', () => site({ method: 'POST', path: '/__detomate/api/start', headers: { ...RTT, ...post }, body: '{}' }), '/__detomate/api/start'],
+    ['POST /__detomate/api/answer', () => site({ method: 'POST', path: '/__detomate/api/answer', headers: { ...RTT, ...post }, body: '{}' }), '/__detomate/api/answer'],
+    ['POST /__detomate/api/heavy', () => site({ method: 'POST', path: '/__detomate/api/heavy', headers: { ...RTT, ...post }, body: '{}' }), '/__detomate/api/heavy'],
+    ['POST /__detomate/api/label', () => site({ method: 'POST', path: '/__detomate/api/label', headers: { ...RTT, ...post }, body: '{}' }), '/__detomate/api/label'],
+    ['POST /__detomate/api/up', () => site({ method: 'POST', path: `/__detomate/api/up/${L}`, headers: RTT, body: Buffer.alloc(1024) }), `/__detomate/api/up/${L}`],
+    ['GET /__guard/a', () => site({ path: '/__guard/a/loader.js', headers: RTT }), '/__guard/a/loader.js'],
+    ['GET /__guard/ping', () => site({ path: `/__guard/ping/${L}`, headers: RTT }), `/__guard/ping/${L}`],
+    ['GET /__guard/continue', () => site({ path: '/__guard/continue?l=abc&r=%2F', headers: RTT }), '/__guard/continue?l=abc&r=%2F'],
+    ['POST /__guard/api/answer', () => site({ method: 'POST', path: '/__guard/api/answer', headers: { ...RTT, ...post }, body: '{}' }), '/__guard/api/answer'],
+    ['POST /__guard/api/heavy', () => site({ method: 'POST', path: '/__guard/api/heavy', headers: { ...RTT, ...post }, body: '{}' }), '/__guard/api/heavy'],
+    ['POST /__guard/api/up', () => site({ method: 'POST', path: `/__guard/api/up/${L}`, headers: RTT, body: Buffer.alloc(1024) }), `/__guard/api/up/${L}`],
+  ];
+  for (const [name, action, url] of cases) {
+    const { log } = await upstreamAfter(action, 250);
+    const h = log[0]?.headers || {};
+    check(`(i) ${name}: both RTT headers reach the service`, log.length === 1 && log[0].url === url && h['x-edge-tcp-rtt'] === '42' && h['x-edge-quic-rtt'] === '57', JSON.stringify({ n: log.length, u: log[0]?.url, t: h['x-edge-tcp-rtt'], q: h['x-edge-quic-rtt'] }));
+  }
+  // The guard's auth subrequest and its challenge-render call (two calls to /__guard/check).
+  const chal = await upstreamAfter(() => site({ path: '/block-test/', headers: { ...RTT, 'X-Test-Guard': 'challenge' } }));
+  check('(i) the guard\'s auth subrequest and challenge render both carry the RTT headers', chal.log.length === 2 && chal.log.every((l) => l.url === '/__guard/check' && l.headers['x-edge-tcp-rtt'] === '42' && l.headers['x-edge-quic-rtt'] === '57'), JSON.stringify(chal.log.map((l) => [l.url, l.headers['x-edge-tcp-rtt'], l.headers['x-edge-quic-rtt']])));
+  const clear = await upstreamAfter(() => site({ path: '/block-test/', headers: { ...RTT, 'X-Test-Guard': 'clear' } }));
+  check('(i) the guard\'s auth subrequest carries them when the page is cleared', clear.res.status === 200 && clear.log.length === 1 && clear.log[0].headers['x-edge-tcp-rtt'] === '42', JSON.stringify(clear.log.map((l) => l.headers['x-edge-tcp-rtt'])));
+  // Absent stays absent: nothing is invented on the way.
+  const none = await upstreamAfter(() => site({ path: `/__detomate/ping/${L}`, headers: { 'X-Forwarded-For': '198.51.100.231' } }), 250);
+  const nh = none.log[0]?.headers || {};
+  check('(i) no RTT header is sent when the visitor-facing request had none', none.log.length === 1 && !('x-edge-tcp-rtt' in nh) && !('x-edge-quic-rtt' in nh), JSON.stringify(nh));
+  // Only one of the two present.
+  const tcp = await upstreamAfter(() => site({ path: `/__detomate/ping/${L}`, headers: { 'X-Edge-Tcp-Rtt': '9', 'X-Forwarded-For': '198.51.100.232' } }), 250);
+  const th = tcp.log[0]?.headers || {};
+  check('(i) a lone TCP header is forwarded and no QUIC header is invented', th['x-edge-tcp-rtt'] === '9' && !('x-edge-quic-rtt' in th), JSON.stringify(th));
+}
+
 // ---------------------------------------------------------------- (h) real address and rate limits
 {
   const post = (extra = {}) => site({ method: 'POST', path: '/__detomate/api/answer', headers: { 'Content-Type': 'application/json', ...extra }, body: '{}' });

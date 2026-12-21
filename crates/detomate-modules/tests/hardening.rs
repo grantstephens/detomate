@@ -10,7 +10,7 @@ use detomate_core::{
 };
 use detomate_proto::{AsnClass, Direction, Feed, Mode, Scores, Signals, Stage, Value};
 
-/// The guard's configuration: eight modules on, the two unverified ones record-only, `low` 0.4
+/// The guard's configuration: nine modules on, the two unverified ones record-only, `low` 0.4
 /// and `high` 0.52, passive signals allowed to refuse.
 fn guard() -> Config {
     let mut c = Config::default();
@@ -23,6 +23,7 @@ fn guard() -> Config {
         "hidden_url_timing",
         "heavy_rate_vs_device",
         "hardware_probes",
+        "render_consistency",
     ] {
         c.modules.insert(
             n.into(),

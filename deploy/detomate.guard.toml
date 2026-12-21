@@ -19,6 +19,10 @@ geo_dir = "/app/net/geo"
 asn_types = "/app/net/peeringdb-net.json"
 hosting_dir = "/app/net/hosting"
 vpn_dir = "/app/net/vpn"
+# The visitor's round trip to Cloudflare (see detomate.prod.toml and deploy/cloudflare-transform-rule.md).
+client_rtt_header = "X-Edge-Tcp-Rtt"
+client_quic_rtt_header = "X-Edge-Quic-Rtt"
+# origin_rtt_ms = 0
 
 # What the guard decided, one line per evaluated visit (same fields as the main record, no address).
 # `check_src` marks the lines of /check as forward-auth ("guard"); the main service says "mirror".
@@ -66,6 +70,10 @@ mode = "on"
 [engine.modules.heavy_rate_vs_device]
 mode = "on"
 [engine.modules.hardware_probes]
+mode = "on"
+# render_consistency: page against a dedicated worker. Measured on a software-only machine against
+# two stealth plugins; not yet seen on a real GPU, so the record of the prod instance is the check.
+[engine.modules.render_consistency]
 mode = "on"
 
 # Record only. latency_probe and upload_vs_network: their bands are not verified yet.

@@ -99,7 +99,7 @@ The request body is at most 16 KiB:
 - `nonces` are the puzzle solutions, each below 2^53.
 - `s0` holds the client's measurements taken before solving, as base64url (no padding) of a JSON object keyed by module name. The puzzle is bound to the SHA-256 of those exact bytes, so the measurements cannot be changed after solving.
 - `s1` holds end-of-run values, as plain JSON of the same shape. It is not hashed. A key present in both `s0` and `s1` for the same module is `bad_request`.
-- Keys the server injects itself (`hps`, `srv_dt_ms`, `html_age_ms`, `probe_hps`, `heavy_hps`, `srv_rtts`, `bytes`, `ms`, `cli_ms`, `chunks`) are `bad_request` if the client sends them, anywhere in the payload. The one exception is `hardware_probes.ms`, the wall time of those probes. Unknown module names are dropped. The client's own `latency_probe.rtts` must be an array of at most 16 numbers in 0 to 600000.
+- Keys the server injects itself (`hps`, `srv_dt_ms`, `html_age_ms`, `probe_hps`, `heavy_hps`, `srv_rtts`, `bytes`, `ms`, `cli_ms`, `chunks`) are `bad_request` if the client sends them, anywhere in the payload. The one exception is `ms` at the top of `hardware_probes` and of `render_consistency`, the wall time of those probes. Unknown module names are dropped. The client's own `latency_probe.rtts` must be an array of at most 16 numbers in 0 to 600000.
 
 The service injects the hash rate it measured, the server-side elapsed time, the page's age and the gaps between ping arrivals. If the funnel then decides on the heavy stage, and the heavy stage is enabled and a hash rate was measured, the reply is `heavy`; otherwise it is `pass`, `gate` or `refuse`. In `interstitial` mode, a `pass` also sets:
 

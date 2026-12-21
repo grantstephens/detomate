@@ -19,6 +19,13 @@ geo_dir = "/app/net/geo"
 asn_types = "/app/net/peeringdb-net.json"
 hosting_dir = "/app/net/hosting"
 vpn_dir = "/app/net/vpn"   # empty in the image; may be bind-mounted with a licensed list
+# The visitor's round trip to Cloudflare, set on every request by the zone's request-header rule
+# (deploy/cloudflare-transform-rule.md); unsigned, so it is believed only because that rule overwrites any
+# visitor-supplied copy and the origin accepts only Cloudflare. Without the rule these stay empty.
+# `latency_probe` (record mode below) turns it into the transport-gap datapoints.
+client_rtt_header = "X-Edge-Tcp-Rtt"
+client_quic_rtt_header = "X-Edge-Quic-Rtt"
+# origin_rtt_ms = 0   # Cloudflare-to-origin round trip in ms, once measured from the record
 
 # `check_src` marks the lines of /check as page-view mirrors; the guard instance says "guard".
 [record]
@@ -46,6 +53,8 @@ mode = "record"
 [engine.modules.upload_vs_network]
 mode = "record"
 [engine.modules.hardware_probes]
+mode = "record"
+[engine.modules.render_consistency]
 mode = "record"
 
 # With every module at zero weight nobody scores low, so everybody reaches the gate; this gate

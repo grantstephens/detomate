@@ -89,6 +89,26 @@ pub struct NetCfg {
     pub vpn_dir: Option<PathBuf>,
     /// Request headers copied into the signals (case-insensitive).
     pub header_allowlist: Vec<String>,
+    /// Name of the header (for example `X-Edge-Tcp-Rtt`) in which a trusted proxy reports the
+    /// client's TCP round trip as whole milliseconds, 1 to 5000; anything else is ignored. Read
+    /// only from a peer in `trusted_proxies`, in any mode. Unset (the default) turns it off.
+    ///
+    /// This header is NOT signed. It is believed because the request came through a trusted proxy
+    /// chain and the CDN's request-header rule overwrites any client-supplied copy on EVERY
+    /// request (expression `true`, operation Set; see deploy/cloudflare-transform-rule.md). Where
+    /// the origin can be reached without the CDN, use the signed edge header instead.
+    pub client_rtt_header: Option<String>,
+    /// Name of the header (for example `X-Edge-Quic-Rtt`) with the client's QUIC round trip in
+    /// whole milliseconds, read when `client_rtt_header` is absent or invalid in the request
+    /// (a CDN reports 0 for the TCP value of a QUIC connection). Same trust as `client_rtt_header`.
+    pub client_quic_rtt_header: Option<String>,
+    /// Whole milliseconds of round trip between the CDN (or proxy) and this origin, 0 to 5000;
+    /// 0 (the default) when the client's connection ends at the origin. `latency_probe` subtracts
+    /// it from the gap between the round trip the browser measures (which includes that leg) and
+    /// the client's own connection RTT (which does not), so a plain CDN is not read as a hidden hop.
+    /// Measure it, for example with the median of `srv_rtts` minus `client_rtt_us` on the owner's
+    /// own loads.
+    pub origin_rtt_ms: u32,
 }
 
 impl Default for NetCfg {
@@ -104,6 +124,9 @@ impl Default for NetCfg {
             hosting_dir: None,
             vpn_dir: None,
             header_allowlist: Vec::new(),
+            client_rtt_header: None,
+            client_quic_rtt_header: None,
+            origin_rtt_ms: 0,
         }
     }
 }
@@ -366,6 +389,21 @@ impl Config {
                 )));
             }
         }
+        if self.net.origin_rtt_ms > 5000 {
+            return bad("net.origin_rtt_ms must be 0..=5000");
+        }
+        for (key, h) in [
+            ("client_rtt_header", &self.net.client_rtt_header),
+            ("client_quic_rtt_header", &self.net.client_quic_rtt_header),
+        ] {
+            if let Some(h) = h
+                && http::HeaderName::from_bytes(h.as_bytes()).is_err()
+            {
+                return Err(ConfigError::Invalid(format!(
+                    "net.{key}: `{h}` is not a header name"
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -396,6 +434,16 @@ impl Config {
                 .iter()
                 .map(|h| h.to_ascii_lowercase())
                 .collect(),
+            client_rtt_header: self
+                .net
+                .client_rtt_header
+                .as_ref()
+                .map(|h| h.to_ascii_lowercase()),
+            client_quic_rtt_header: self
+                .net
+                .client_quic_rtt_header
+                .as_ref()
+                .map(|h| h.to_ascii_lowercase()),
         })
     }
 }
@@ -447,9 +495,32 @@ mod tests {
             "[record]\ncheck_src = \"nginx\"",
             "[guard]\nnoscript = \"maybe\"",
             "[net]\nheader_allowlist = [\"bad header\"]",
+            "[net]\nclient_rtt_header = \"bad header\"",
+            "[net]\nclient_quic_rtt_header = \"\"",
+            "[net]\norigin_rtt_ms = 5001",
+            "[net]\norigin_rtt_ms = -1",
         ] {
             assert!(Config::from_toml(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn client_rtt_keys_default_off_and_header_names_are_lowercased() {
+        let c = Config::default();
+        assert_eq!((c.net.client_rtt_header, c.net.origin_rtt_ms), (None, 0));
+        let e = Config::default().edge_config().unwrap();
+        assert_eq!(
+            (e.client_rtt_header, e.client_quic_rtt_header),
+            (None, None)
+        );
+        let c = Config::from_toml(
+            "[net]\nclient_rtt_header = \"X-Edge-Tcp-Rtt\"\nclient_quic_rtt_header = \"X-Edge-Quic-Rtt\"\norigin_rtt_ms = 25",
+        )
+        .unwrap();
+        assert_eq!(c.net.origin_rtt_ms, 25);
+        let e = c.edge_config().unwrap();
+        assert_eq!(e.client_rtt_header.as_deref(), Some("x-edge-tcp-rtt"));
+        assert_eq!(e.client_quic_rtt_header.as_deref(), Some("x-edge-quic-rtt"));
     }
 
     #[test]
@@ -485,6 +556,15 @@ mod tests {
         assert_eq!(guard.record.check_src, CheckSrc::Guard);
         let prod = Config::from_toml(include_str!("../../../deploy/detomate.prod.toml")).unwrap();
         assert_eq!(prod.record.check_src, CheckSrc::Mirror);
+        // render_consistency: recorded on the prod instance, scored on the guard.
+        assert_eq!(
+            prod.engine.mode_of("render_consistency"),
+            detomate_proto::Mode::Record
+        );
+        assert_eq!(
+            guard.engine.mode_of("render_consistency"),
+            detomate_proto::Mode::On
+        );
     }
 
     #[test]
