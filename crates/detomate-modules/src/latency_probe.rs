@@ -26,6 +26,10 @@ use crate::util;
 const RTT_BAND: (f64, f64) = (15.0, 150.0);
 /// Fewer server-measured round trips than this are too thin to judge (a slow link gets few pings).
 const MIN_SAMPLES: usize = 3;
+/// The gap rule needs only two: the ping loop stops after 1.2 s, so a path of 300+ ms round trips
+/// (exactly the distant proxy the gap is for) fits three pings, which give two server-side gaps.
+/// The minimum of two can only read the path as longer, and a gap this rule flags is a big one.
+const GAP_MIN_SAMPLES: usize = 2;
 // UNVERIFIED: small on purpose; with weight 0.4 this is 0.12 nats toward "not proxied".
 const HUMAN_STR: f32 = 0.3;
 // UNVERIFIED: the gap rule's strengths and bands are guesses until the record has loads through a
@@ -139,7 +143,7 @@ impl Module for LatencyProbe {
             .map(|us| f64::from(us) / 1000.0)
             .filter(|ms| *ms > 0.0);
         let gap_ms = client_rtt_ms
-            .filter(|_| srv.len() >= MIN_SAMPLES)
+            .filter(|_| srv.len() >= GAP_MIN_SAMPLES)
             .map(|c| srv[0] - c);
         let num_or_nil = |x: Option<f64>| x.map_or(Value::Nil, Value::from);
         pairs.push((Value::from("client_rtt_ms"), num_or_nil(client_rtt_ms)));
@@ -503,16 +507,18 @@ mod tests {
     }
 
     #[test]
-    fn fewer_than_three_server_samples_make_no_gap() {
-        for srv in [vec![300.0], vec![300.0, 310.0]] {
+    fn a_gap_needs_two_server_samples_not_three() {
+        // One round trip is too thin; entries dropped as invalid do not count.
+        for srv in [vec![300.0], vec![300.0, -1.0, f64::NAN]] {
             let out = gap(None, &srv, Some(20_000), 0);
             assert_eq!(item(&out), NONE);
             assert_eq!(util::num(val(&out, "client_rtt_ms")), Some(20.0));
             assert_eq!(val(&out, "gap_ms"), &Value::Nil);
         }
-        // Entries dropped as invalid do not count toward the three.
-        let out = gap(None, &[300.0, 310.0, -1.0, f64::NAN], Some(20_000), 0);
-        assert_eq!(val(&out, "gap_ms"), &Value::Nil);
+        // Two is enough: a 300 ms path only fits three pings (two server-side gaps) in the loop's budget.
+        let out = gap(None, &[300.0, 310.0], Some(20_000), 0);
+        assert_eq!(util::num(val(&out, "gap_ms")), Some(280.0));
+        assert_eq!(item(&out), STRONG);
         // No server round trips at all (only the client's own): still no gap.
         let m = LatencyProbe::new();
         let mut i = ModuleInput::new(
