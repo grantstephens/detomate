@@ -75,6 +75,34 @@ fn addresses_we_have_seen_read_correctly() {
         let r = look(ip);
         assert_eq!((r.asn, r.class), (asn, AsnClass::Hosting), "{ip}");
     }
+    // Every provider list `fetch.sh` pulls must be there and must make its own addresses hosting. A
+    // missing file means that provider's ranges quietly stopped counting (Azure was once absent, so a
+    // CI runner on Microsoft's network read as an ordinary address): run demo/data/fetch.sh again.
+    for file in [
+        "azure.txt",
+        "oracle.txt",
+        "github-actions.txt",
+        "digitalocean.csv",
+        "linode.csv",
+    ] {
+        let text = std::fs::read_to_string(d.join("hosting").join(file))
+            .unwrap_or_else(|_| panic!("hosting/{file} is missing: run demo/data/fetch.sh"));
+        // Some listed prefixes are not announced (no ASN row): check the first few that are.
+        let seen: Vec<_> = text
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .filter_map(|l| {
+                let p = l.split(',').next()?.split('/').next()?;
+                p.contains('.').then(|| p.parse::<IpAddr>().ok()).flatten()
+            })
+            .filter_map(|ip| db.lookup(ip).map(|r| (ip, r)))
+            .take(5)
+            .collect();
+        assert!(!seen.is_empty(), "hosting/{file}: no prefix has an ASN row");
+        for (ip, r) in seen {
+            assert_eq!(r.class, AsnClass::Hosting, "{file}: {ip} (AS{})", r.asn);
+        }
+    }
     // PeeringDB calls Cloudflare a Content network, which fronts real people on relays: outside the
     // published ranges that is no evidence either way.
     let resolver = look("1.0.0.1");

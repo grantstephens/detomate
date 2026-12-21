@@ -38,6 +38,10 @@ export const STACKS = {
   'rebrowser-playwright': playwright(rebrowser, (c) => c.chrome),
   // Playwright fork with CDP-leak and automation-flag patches.
   patchright: playwright(patchright, (c) => c.chrome),
+  // The two forks above still announce HeadlessChrome. Add the lazy UA and viewport override, to
+  // see whether the UA string was all that was holding them back.
+  'rebrowser-spoofed-ua': playwright(rebrowser, (c) => c.chrome, { userAgent: WIN_UA, viewport: { width: 1920, height: 1080 } }),
+  'patchright-spoofed-ua': playwright(patchright, (c) => c.chrome, { userAgent: WIN_UA, viewport: { width: 1920, height: 1080 } }),
 };
 
 export async function openStack(name, ctx) {

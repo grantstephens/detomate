@@ -31,7 +31,7 @@ RUN --mount=type=cache,id=service-registry,target=/usr/local/cargo/registry \
     cargo build --release --locked -p detomate-service \
     && cp target/release/detomate-service /detomate-service
 
-# Stage 3: network data (iptoasn, DB-IP, RIR files, PeeringDB, AWS/GCP/Cloudflare ranges).
+# Stage 3: network data (iptoasn, DB-IP, RIR files, PeeringDB, AWS/GCP/Azure/Oracle/DigitalOcean/Linode/GitHub Actions/Cloudflare ranges).
 # No X4BNet lists: they carry no licence. The vpn directory holds only an empty list file (fetch.sh's
 # closing `wc` fails under pipefail when vpn/*.txt matches nothing).
 FROM debian:bookworm-slim AS netdata
