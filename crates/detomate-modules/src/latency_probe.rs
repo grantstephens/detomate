@@ -36,6 +36,13 @@ const GAP_MIN_SAMPLES: usize = 2;
 /// Measured 22 Dec through residential exits in the US and South Africa: 445 to 600 ms against edge
 /// round trips of 12 to 120 ms. UNVERIFIED on real humans with bad links; the strength is the strong one.
 const GAP_SINGLE_MS: f64 = 300.0;
+/// With NO server-timed round trip at all (the path is so slow that not even one ping came back inside
+/// the ping budget), the browser's own measurement of the same pings is used instead, at this many extra
+/// milliseconds and the weak strength. It is reported by the client, so a bot could report less: that
+/// only hides this one weak item, it never invents evidence. Measured 22 Dec: 1.5 s browser round trips
+/// through a US residential exit with the edge at 12 ms.
+const GAP_CLIENT_MS: f64 = 300.0;
+const GAP_CLIENT_STR: f32 = 0.3;
 // UNVERIFIED: small on purpose; with weight 0.4 this is 0.12 nats toward "not proxied".
 const HUMAN_STR: f32 = 0.3;
 // UNVERIFIED: the gap rule's strengths and bands are guesses until the record has loads through a
@@ -160,9 +167,15 @@ impl Module for LatencyProbe {
                 None
             }
         });
+        // No server-timed sample at all: the browser's own smallest round trip, if it is enormous.
+        let cli_gap_ms = client_rtt_ms
+            .filter(|_| srv.is_empty())
+            .and_then(|c| cli.first().map(|m| m - c))
+            .filter(|g| g - self.origin_rtt_ms >= GAP_CLIENT_MS);
         let num_or_nil = |x: Option<f64>| x.map_or(Value::Nil, Value::from);
         pairs.push((Value::from("client_rtt_ms"), num_or_nil(client_rtt_ms)));
         pairs.push((Value::from("gap_ms"), num_or_nil(gap_ms)));
+        pairs.push((Value::from("cli_gap_ms"), num_or_nil(cli_gap_ms)));
         let extra = gap_ms.map_or(0.0, |g| g - self.origin_rtt_ms);
         let (dir, strength, why) = if extra >= GAP_WEAK_MS {
             let str = if extra >= GAP_STRONG_MS {
@@ -176,6 +189,15 @@ impl Module for LatencyProbe {
                 format!(
                     "round trip is {} ms longer than the connection the edge sees: a hop the edge cannot see",
                     extra.round() as u64
+                ),
+            )
+        } else if let Some(g) = cli_gap_ms {
+            (
+                Direction::Bot,
+                GAP_CLIENT_STR,
+                format!(
+                    "the browser reports a round trip {} ms longer than the connection the edge sees (client-reported: weaker)",
+                    (g - self.origin_rtt_ms).round() as u64
                 ),
             )
         } else if fits {
@@ -576,6 +598,64 @@ mod tests {
             item(&gap(None, &[511.0, -1.0, f64::NAN], Some(26_000), 0)),
             STRONG
         );
+    }
+
+    /// The helper with the browser's own round trips as well.
+    fn gap_cli(srv: &[f64], cli: &[f64], client_us: Option<u32>, origin: u32) -> ModuleOutput {
+        let m = LatencyProbe::with_origin_rtt_ms(origin);
+        let mut i = ModuleInput::new(
+            Stage::Probe,
+            0,
+            Signals {
+                client_rtt_us: client_us,
+                ..Signals::default()
+            },
+        );
+        i.cli = Some(util::map([("srv_rtts", arr(srv)), ("rtts", arr(cli))]));
+        let out = m.run(&i);
+        validate_output(m.decl(), &out).unwrap();
+        out
+    }
+
+    #[test]
+    fn with_no_server_sample_an_enormous_browser_round_trip_is_weak_evidence() {
+        // Residential exits on 22 Dec: the browser measured 1563 ms and 1686 ms, the edge saw 12 and 116 ms.
+        for (cli, edge_us) in [(1563.5, 12_000), (1685.9, 116_000), (400.0, 20_000)] {
+            let out = gap_cli(&[], &[cli], Some(edge_us), 0);
+            assert_eq!(item(&out), WEAK, "{cli} vs {edge_us}");
+            assert_eq!(
+                val(&out, "gap_ms"),
+                &Value::Nil,
+                "never mistaken for a server-timed gap"
+            );
+            assert_eq!(
+                util::num(val(&out, "cli_gap_ms")),
+                Some(cli - f64::from(edge_us) / 1000.0)
+            );
+        }
+        // The smallest of the browser's round trips is used.
+        assert_eq!(
+            item(&gap_cli(&[], &[900.0, 1500.0, 700.0], Some(20_000), 0)),
+            WEAK
+        );
+        assert_eq!(item(&gap_cli(&[], &[900.0, 250.0], Some(20_000), 0)), NONE);
+        // 300 extra ms, inclusive; the origin leg is subtracted first.
+        assert_eq!(item(&gap_cli(&[], &[320.0], Some(20_000), 0)), WEAK);
+        assert_eq!(item(&gap_cli(&[], &[319.0], Some(20_000), 0)), NONE);
+        assert_eq!(item(&gap_cli(&[], &[500.0], Some(20_000), 250)), NONE);
+        // Not without an edge round trip, and not when any server-timed sample exists: that one speaks.
+        assert_eq!(item(&gap_cli(&[], &[1500.0], None, 0)), NONE);
+        let with_srv = gap_cli(&[60.0], &[1500.0], Some(20_000), 0);
+        assert_eq!(item(&with_srv), NONE);
+        assert_eq!(val(&with_srv, "cli_gap_ms"), &Value::Nil);
+        // Hostile entries are dropped, and a gap from the server-timed side wins over this weaker one.
+        assert!(
+            gap_cli(&[], &[-5.0, f64::NAN], Some(20_000), 0)
+                .ev
+                .is_empty(),
+            "nothing usable: no opinion"
+        );
+        assert_eq!(item(&gap_cli(&[600.0], &[1500.0], Some(20_000), 0)), STRONG);
     }
 
     #[test]
