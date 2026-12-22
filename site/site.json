@@ -3,7 +3,7 @@
   "tagline": "Bot detection that charges by how automated a visit looks.",
   "url": "https://detomate.hub13.xyz",
   "contact": "hello@hub13.xyz",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "repo": "https://github.com/grantstephens/detomate",
   "license": "AGPL-3.0",
   "license_url": "https://www.gnu.org/licenses/agpl-3.0.html"

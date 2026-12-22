@@ -104,6 +104,18 @@ fn differs(a: &Option<String>, b: &Option<String>) -> Option<bool> {
     Some(a.to_lowercase() != b.to_lowercase())
 }
 
+/// `navigator.platform` differs between the page and a worker. One real-device pair is NOT a difference:
+/// iPadOS Safari in its default desktop-class mode reports `MacIntel` in the page (with a Macintosh user
+/// agent) but `iPad` in a worker. Seen on a real iPad Pro on BrowserStack (iPadOS 26); the same device
+/// otherwise passes every check. Only that exact page/worker pair is excused.
+fn platform_differs(page: &Option<String>, worker: &Option<String>) -> Option<bool> {
+    let (p, w) = (page.as_ref()?, worker.as_ref()?);
+    if p.eq_ignore_ascii_case("MacIntel") && w.eq_ignore_ascii_case("iPad") {
+        return Some(false);
+    }
+    differs(page, worker)
+}
+
 fn opt_str(s: &Option<String>) -> Value {
     s.as_deref().map_or(Value::Nil, Value::from)
 }
@@ -152,7 +164,7 @@ impl Module for RenderConsistency {
                     "vendor",
                 ),
                 (
-                    differs(&page.plat, &w.plat),
+                    platform_differs(&page.plat, &w.plat),
                     STR_PLATFORM,
                     "navigator.platform differs between the page and a worker",
                     "plat",
@@ -352,6 +364,38 @@ mod tests {
                 "navigator.platform differs between the page and a worker"
             )
         );
+    }
+
+    #[test]
+    fn rule_3_ipados_desktop_class_safari_is_not_a_platform_difference() {
+        // Real iPad Pro (iPadOS 26): the page says MacIntel, the worker says iPad.
+        let page = with(honest(), "plat", Some(Value::from("MacIntel")));
+        let worker = with(honest(), "plat", Some(Value::from("iPad")));
+        let (dir, _, why) = judge(payload(page, Some(worker), None));
+        assert_ne!(
+            why,
+            "navigator.platform differs between the page and a worker"
+        );
+        assert_ne!(dir, Direction::Bot);
+        // The excuse is only that exact pair: another claimed platform on the page still counts, and so does
+        // the reverse direction.
+        for (p, w) in [
+            ("Win32", "iPad"),
+            ("iPad", "MacIntel"),
+            ("MacIntel", "Linux armv8l"),
+        ] {
+            let page = with(honest(), "plat", Some(Value::from(p)));
+            let worker = with(honest(), "plat", Some(Value::from(w)));
+            let (dir, _, why) = judge(payload(page, Some(worker), None));
+            assert_eq!(
+                (dir, why.as_str()),
+                (
+                    Direction::Bot,
+                    "navigator.platform differs between the page and a worker"
+                ),
+                "{p} vs {w}"
+            );
+        }
     }
 
     #[test]

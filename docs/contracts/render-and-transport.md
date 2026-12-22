@@ -35,7 +35,7 @@ Module name `render_consistency`, stage 2 (same place as `hardware_probes`, run 
 Inputs: `cli` = the payload above. Strings are compared trimmed and case-insensitively; only when both sides are non-empty strings. One evidence item, the strongest applicable rule:
 1. page and worker `renderer` both present and different -> bot `str 0.9`, why "WebGL renderer differs between the page and a worker".
 2. page and worker `vendor` both present and different -> bot `str 0.6`, why "WebGL vendor differs between the page and a worker".
-3. `plat` differs -> bot `str 0.7`, why "navigator.platform differs between the page and a worker".
+3. `plat` differs -> bot `str 0.7`, why "navigator.platform differs between the page and a worker". Exception (v0.5.7): page `MacIntel` with worker `iPad` is NOT a difference. iPadOS Safari in its default desktop-class mode (Macintosh user agent) reports exactly that pair on a real iPad Pro; no other pair is excused, and the reverse direction still counts.
 4. `leak` is true -> bot `str 0.5`, why "WebGL function is wrapped".
 5. `hc`, `lang` or `ua` differ -> bot `str 0.3`, why "navigator values differ between the page and a worker".
 6. worker present and every comparable field equal -> `str 0.0`, dir Human, why "page and worker agree". **No human credit**: this module is NOT in `human_credit_modules`; agreement is what every honest browser shows.
