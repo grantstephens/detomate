@@ -716,3 +716,29 @@ html.js .no-js-note {
     display: none;
   }
 }
+
+/* ---- the invitation to calibrate (shown by measure.js to visitors who have not opted out) ---- */
+.invite {
+  margin: 1.5rem 0;
+  padding: 0.25rem 1.1rem;
+  border: 1px solid var(--line);
+  border-left: 5px solid var(--ok);
+  border-radius: 8px;
+  background: var(--bg-soft);
+}
+
+.invite[hidden] {
+  display: none;
+}
+
+.invite .btn,
+.invite button {
+  margin-right: 0.5rem;
+}
+
+.content .invite button[data-invite-dismiss] {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  text-decoration: underline;
+}

@@ -10,6 +10,14 @@ order: 2
 
 Detomate prices a page load by how automated it looks. This page covers the funnel, the scores, the thresholds, the gates, the price curve, the pass note and what is measured. For the settings themselves see [configuration](/docs/configuration/) and the [module reference](/docs/modules/).
 
+<aside class="invite" data-calibrate-invite data-nosnippet hidden aria-label="Help tune Detomate">
+
+**Help tune Detomate in about 40 seconds.** We need real visits from real people on all kinds of phones, computers and networks, and we have very few. Press one button and a short slide show runs by itself. It labels your visits as a person on your device, so the data has ground truth, and your IP address is never stored.
+
+<a class="btn primary" href="/calibrate/">Take part</a> <button type="button" data-invite-dismiss>Not now</button>
+
+</aside>
+
 ## The funnel
 
 There are three stages. Each is cheap to the client compared with the next, and a client only moves up when its running score looks off. The score is checked against the owner's thresholds at the end of each stage.

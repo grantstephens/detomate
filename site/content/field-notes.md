@@ -10,6 +10,14 @@ order: 1
 
 What we have measured so far, as of December 2026. These are early results from small samples, mostly from one person's devices and one bot harness. None of them is a detection rate, and the numbers will change. Where something turned out wrong, it says so.
 
+<aside class="invite" data-calibrate-invite data-nosnippet hidden aria-label="Help tune Detomate">
+
+**Help tune Detomate in about 40 seconds.** We need real visits from real people on all kinds of phones, computers and networks, and we have very few. Press one button and a short slide show runs by itself. It labels your visits as a person on your device, so the data has ground truth, and your IP address is never stored.
+
+<a class="btn primary" href="/calibrate/">Take part</a> <button type="button" data-invite-dismiss>Not now</button>
+
+</aside>
+
 ## The setup
 
 The bot side comes from a harness that runs eight browser stacks (Playwright, Puppeteer, stealth variants, Rebrowser, Patchright) and nine plain HTTP bots against a demo in record mode. The human side is a handful of real sessions on desktop and Android phones, over home wifi, mobile data and a VPN. Early runs were from loopback, so they carried no network evidence.

@@ -114,6 +114,11 @@ function seoChecks(url, page) {
       err(file, `JSON-LD does not parse: ${e.message}`);
     }
   }
+  // The invitation to calibrate is revealed by measure.js only for a visitor who has not opted out: in the
+  // markup it must start hidden, or a visitor without JavaScript or one who opted out would see it.
+  for (const m of html.matchAll(/<[a-z]+\b[^>]*\sdata-calibrate-invite\b[^>]*>/g)) {
+    if (!/\shidden(\s|>|=)/.test(m[0])) err(file, 'the calibration invitation must carry the hidden attribute');
+  }
   const levels = [...html.matchAll(/<h([1-6])[\s>]/g)].map((m) => Number(m[1]));
   for (let i = 1; i < levels.length; i++) if (levels[i] > levels[i - 1] + 1) err(file, `heading level jumps from h${levels[i - 1]} to h${levels[i]}`);
   if (noindex || url === '/404.html') return;

@@ -20,6 +20,14 @@ It is for people who run a website, a form or an API and want to raise the cost 
 
 **The name.** *Detomate* is *de-automate* run together: it takes the advantage out of automating requests by making automation cost more.
 
+<aside class="invite" data-calibrate-invite data-nosnippet hidden aria-label="Help tune Detomate">
+
+**Help tune Detomate in about 40 seconds.** We need real visits from real people on all kinds of phones, computers and networks, and we have very few. Press one button and a short slide show runs by itself. It labels your visits as a person on your device, so the data has ground truth, and your IP address is never stored.
+
+<a class="btn primary" href="/calibrate/">Take part</a> <button type="button" data-invite-dismiss>Not now</button>
+
+</aside>
+
 <aside class="oss" aria-labelledby="oss-h">
 
 ## Open source {#oss-h}

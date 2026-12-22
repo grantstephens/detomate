@@ -30,6 +30,11 @@
  *    is loaded here, not as a static tag, so that it obeys exactly the same opt-out rules as the
  *    measurement: the opt-out cookie, Global Privacy Control and Do Not Track. Pressing "Don't
  *    measure me" also sets Umami's own off switch (`umami.disabled`) so it stops at once.
+ * 6. An invitation to calibrate (<aside data-calibrate-invite hidden> on the home page, how-it-works and the
+ *    field notes): shown by this script only to a visitor who has not opted out (cookie, GPC, DNT; the
+ *    calibration override does not count), has no label cookie yet and has not run calibration in this
+ *    tab. "Not now" (<button data-invite-dismiss>) hides it for 14 days; the only thing kept is that
+ *    date, in localStorage (`detomate-invite-until`). It links to /calibrate/ and starts nothing itself.
  */
 (function () {
   'use strict';
@@ -67,6 +72,8 @@
   var CALIBRATION_FIRST_WAIT_MS = 25000; // longest wait on the first stop for the measurement to finish
   var CALIBRATION_AFTER_DONE_MS = 800; // pause after the measurement finished, before moving on
   var CALIBRATION_DWELL_MS = 6000; // reading time when a slide does not say (`data-slide-ms`)
+  var INVITE_KEY = 'detomate-invite-until'; // localStorage: ms timestamp until which "Not now" hides the invitation
+  var INVITE_HIDE_MS = 14 * 24 * 60 * 60 * 1000;
   var UMAMI_SRC = 'https://a7s.hub13.xyz/script.js';
   var UMAMI_ID = 'a58bfa8e-5c6a-49b7-b2b9-81e478658664';
   var UMAMI_OFF_KEY = 'umami.disabled'; // Umami's documented switch: while set, its tracker sends nothing
@@ -600,11 +607,43 @@
     var calibrationStart = target.closest('button[data-calibrate="start"]');
     if (calibrationStart) return startCalibration(calibrationStart);
     if (target.closest('button[data-calibrate-stop]')) return stopCalibration();
+    var invite = target.closest('button[data-invite-dismiss]');
+    if (invite) return dismissInvite(invite);
     var label = target.closest('button[data-dlabel]');
     if (label) return onLabel(label);
     var optout = target.closest('button[data-optout]');
     if (optout) onOptOut(optout);
   });
+
+  // ---- the invitation to calibrate --------------------------------------------------------
+  function inviteWanted() {
+    if (optOutSignal() !== '') return false; // the visitor's own opt-out, never the calibration override
+    if (readCookie(LABEL_COOKIE)) return false; // already labelled (24 hours)
+    try {
+      if (win.sessionStorage.getItem(CALIBRATION_DONE_KEY)) return false;
+      var until = Number(win.localStorage.getItem(INVITE_KEY));
+      if (until > Date.now()) return false;
+    } catch (e) {
+      /* storage blocked: show it, "Not now" then only lasts for this page */
+    }
+    return true;
+  }
+
+  function showInvites() {
+    var boxes = doc.querySelectorAll('[data-calibrate-invite]');
+    if (!boxes.length || !inviteWanted()) return;
+    for (var i = 0; i < boxes.length; i++) boxes[i].hidden = false;
+  }
+
+  function dismissInvite(button) {
+    var box = button.closest('[data-calibrate-invite]');
+    if (box) box.hidden = true;
+    try {
+      win.localStorage.setItem(INVITE_KEY, String(Date.now() + INVITE_HIDE_MS));
+    } catch (e) {
+      /* nothing stored: it returns on the next page */
+    }
+  }
 
   // Show the current state next to the buttons, so a returning visitor sees it.
   function showCurrentState() {
@@ -630,6 +669,7 @@
     }
     calibrationButtons();
     showCalibrationEnd();
+    showInvites();
     var statuses = doc.querySelectorAll('[data-status]');
     for (i = 0; i < statuses.length; i++) {
       statuses[i].setAttribute('role', 'status');

@@ -47,6 +47,10 @@ The full set-up (behind nginx or Caddy, the widget on a form, Cloudflare) is in 
 
 The service stores nothing about visitors by default. The record mode that the project's own site uses to collect calibration data is off unless you turn it on, and the [data page](https://detomate.hub13.xyz/data/) lists every field it keeps.
 
+## Help tune it
+
+The thresholds and weights are set from measurements, and real people on real devices are what is scarce. If you have a minute, open <https://detomate.hub13.xyz/calibrate/> and press the button: a 40-second slide show runs by itself and labels your visits as a person on your device. It is skipped if you opted out or your browser sends Global Privacy Control or Do Not Track, and your IP address is never stored.
+
 ## Contact
 
 <hello@hub13.xyz>
