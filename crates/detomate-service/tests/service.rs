@@ -1162,10 +1162,10 @@ async fn record_mode_shows_what_the_server_injected() {
     // between the hidden hit and the answer.
     let hashes = cli["hash_rate_vs_device"]["hashes"].as_f64().unwrap();
     assert!(hashes >= 8.0);
-    assert_eq!(
-        cli["hash_rate_vs_device"]["hps"].as_f64().unwrap(),
-        hashes / (60.0 / 1000.0)
-    );
+    // Equal up to float rounding: which way the last digit falls depends on the (random) nonce count.
+    let hps = cli["hash_rate_vs_device"]["hps"].as_f64().unwrap();
+    let want = hashes / (60.0 / 1000.0);
+    assert!((hps - want).abs() <= want * 1e-9, "{hps} vs {want}");
 }
 
 // ---- per-visit randomness (docs/contracts/randomness.md) ----
