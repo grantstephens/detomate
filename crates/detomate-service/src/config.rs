@@ -116,6 +116,12 @@ pub struct NetCfg {
     /// Measure it, for example with the median of `srv_rtts` minus `client_rtt_us` on the owner's
     /// own loads.
     pub origin_rtt_ms: u32,
+    /// The same round trip per CDN data centre (`sig.colo`, see `colo_header`): `[net.origin_rtt_by_colo]`
+    /// `LHR = 18`. The leg between a CDN data centre and the origin grows with the visitor's distance
+    /// from the origin, so one number misreads far-away visitors as proxied. A visit whose data centre is
+    /// listed uses its entry instead of `origin_rtt_ms`; any other visit uses `origin_rtt_ms`. Keys are
+    /// 3 or 4 capital letters, values 0 to 5000. Derive it with `demo/harness/colo-baseline.mjs`.
+    pub origin_rtt_by_colo: std::collections::BTreeMap<String, u32>,
 }
 
 impl Default for NetCfg {
@@ -135,6 +141,7 @@ impl Default for NetCfg {
             colo_header: None,
             client_quic_rtt_header: None,
             origin_rtt_ms: 0,
+            origin_rtt_by_colo: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -400,6 +407,17 @@ impl Config {
         if self.net.origin_rtt_ms > 5000 {
             return bad("net.origin_rtt_ms must be 0..=5000");
         }
+        for (colo, ms) in &self.net.origin_rtt_by_colo {
+            let ok = (3..=4).contains(&colo.len()) && colo.bytes().all(|b| b.is_ascii_uppercase());
+            if !ok {
+                return bad(&format!(
+                    "net.origin_rtt_by_colo: `{colo}` is not a data centre code (3 or 4 capital letters)"
+                ));
+            }
+            if *ms > 5000 {
+                return bad(&format!("net.origin_rtt_by_colo.{colo} must be 0..=5000"));
+            }
+        }
         for (key, h) in [
             ("client_rtt_header", &self.net.client_rtt_header),
             ("client_quic_rtt_header", &self.net.client_quic_rtt_header),
@@ -514,6 +532,9 @@ mod tests {
             "[net]\ncolo_header = \"bad header\"",
             "[net]\norigin_rtt_ms = 5001",
             "[net]\norigin_rtt_ms = -1",
+            "[net.origin_rtt_by_colo]\nlhr = 10",
+            "[net.origin_rtt_by_colo]\nLONDON1 = 10",
+            "[net.origin_rtt_by_colo]\nLHR = 5001",
         ] {
             assert!(Config::from_toml(bad).is_err(), "{bad}");
         }

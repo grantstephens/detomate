@@ -2430,6 +2430,37 @@ async fn the_cdn_data_centre_reaches_the_record_as_letters_only_never_the_ray_id
 }
 
 #[tokio::test]
+async fn a_configured_data_centre_leg_is_used_for_that_data_centre_only() {
+    let base = PROBE_PASS.replace(
+        "[net]\n",
+        "[net]\nclient_rtt_header = \"X-Edge-Tcp-Rtt\"\ncolo_header = \"CF-Ray\"\n",
+    );
+    let table = format!("{base}\n[net.origin_rtt_by_colo]\nLHR = 100\n");
+    // Pings 150 ms apart and an edge of 20 ms: a 130 ms gap. London's own leg is 100 ms: 30 extra, nothing.
+    let ray = [("x-edge-tcp-rtt", "20"), ("cf-ray", "8a1b2c3d4e5f6071-LHR")];
+    let line = answer_with_headers(&table, &ray).await;
+    let r = reason_of(&line, "latency_probe");
+    assert_eq!(r["str"], 0.0, "{r}");
+    assert_eq!(r["val"]["origin_src"], "colo");
+    assert_eq!(r["val"]["origin_rtt_ms"], 100.0);
+    // Another data centre, and no data centre, fall back to the default (0): the same gap is strong.
+    for headers in [
+        vec![("x-edge-tcp-rtt", "20"), ("cf-ray", "8a1b2c3d4e5f6071-AMS")],
+        vec![("x-edge-tcp-rtt", "20")],
+    ] {
+        let r = reason_of(
+            &answer_with_headers(&table, &headers).await,
+            "latency_probe",
+        );
+        assert_eq!(r["str"].as_f64(), Some(0.6), "{r}");
+        assert_eq!(r["val"]["origin_src"], "default");
+    }
+    // Without the table nothing changes for London either.
+    let line = answer_with_headers(&base, &ray).await;
+    assert_eq!(reason_of(&line, "latency_probe")["str"].as_f64(), Some(0.6));
+}
+
+#[tokio::test]
 async fn the_edge_round_trip_header_reaches_the_record_and_the_gap_rule() {
     let on = PROBE_PASS.replace("[net]\n", "[net]\nclient_rtt_header = \"X-Edge-Tcp-Rtt\"\n");
     // Pings 150 ms apart, the edge sees 20 ms: a 130 ms gap is a hop the edge cannot see.

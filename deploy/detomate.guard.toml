@@ -26,6 +26,10 @@ client_quic_rtt_header = "X-Edge-Quic-Rtt"
 # `sig.colo`, never the ray id: the Cloudflare-to-origin round trip depends on it, so the transport gap has
 # to be judged per data centre.
 colo_header = "CF-Ray"
+# Per data centre Cloudflare-to-origin round trips in ms (a far-away visitor must not read as a proxy). Derive
+# from the record with demo/harness/colo-baseline.mjs once a data centre has many visits; empty until then.
+# [net.origin_rtt_by_colo]
+# LHR = 18
 # origin_rtt_ms = 0
 
 # What the guard decided, one line per evaluated visit (same fields as the main record, no address).

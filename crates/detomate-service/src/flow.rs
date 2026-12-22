@@ -406,7 +406,10 @@ impl Flow {
         engine_cfg.caps.direct = config.net.mode == signals::NetModeCfg::Direct;
         let engine = Engine::new(
             engine_cfg,
-            detomate_modules::all_with(config.net.origin_rtt_ms),
+            detomate_modules::all_with(detomate_modules::OriginRtt {
+                default_ms: config.net.origin_rtt_ms,
+                by_colo: config.net.origin_rtt_by_colo.clone(),
+            }),
         )?;
         let net = &config.net;
         let asn: Arc<dyn AsnDb> = match &net.asn_tsv {

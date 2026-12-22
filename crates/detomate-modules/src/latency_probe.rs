@@ -59,6 +59,8 @@ pub struct LatencyProbe {
     /// Round trip between a CDN and this origin in ms (0 without one). It lies inside `srv_rtts`
     /// but not inside the client's own connection RTT, so the gap rule subtracts it.
     origin_rtt_ms: f64,
+    /// The same per CDN data centre (`Signals.colo`); an entry wins over `origin_rtt_ms`.
+    by_colo: std::collections::BTreeMap<String, f64>,
 }
 
 impl LatencyProbe {
@@ -68,8 +70,21 @@ impl LatencyProbe {
 
     /// With the CDN-to-origin round trip of this deployment, in whole milliseconds.
     pub fn with_origin_rtt_ms(origin_rtt_ms: u32) -> Self {
+        Self::with_origin(crate::OriginRtt {
+            default_ms: origin_rtt_ms,
+            by_colo: std::collections::BTreeMap::new(),
+        })
+    }
+
+    /// With a default and per data centre CDN-to-origin round trips.
+    pub fn with_origin(origin: crate::OriginRtt) -> Self {
         Self {
-            origin_rtt_ms: f64::from(origin_rtt_ms),
+            origin_rtt_ms: f64::from(origin.default_ms),
+            by_colo: origin
+                .by_colo
+                .into_iter()
+                .map(|(colo, ms)| (colo, f64::from(ms)))
+                .collect(),
             decl: util::decl(
                 "latency_probe",
                 Stage::Probe,
@@ -155,6 +170,16 @@ impl Module for LatencyProbe {
             .client_rtt_us
             .map(|us| f64::from(us) / 1000.0)
             .filter(|ms| *ms > 0.0);
+        // The CDN-to-origin round trip for THIS visit: its data centre's entry, else the deployment's.
+        let (origin_ms, origin_src) = match input
+            .sig
+            .colo
+            .as_deref()
+            .and_then(|colo| self.by_colo.get(colo))
+        {
+            Some(ms) => (*ms, "colo"),
+            None => (self.origin_rtt_ms, "default"),
+        };
         // `srv[0]` is the smallest server-timed round trip. Two or more samples are enough for the normal
         // thresholds; a single one counts only when it is enormous (`GAP_SINGLE_MS`).
         let gap_ms = client_rtt_ms.and_then(|c| {
@@ -162,7 +187,7 @@ impl Module for LatencyProbe {
                 Some(srv[0] - c)
             } else if srv.len() == 1 {
                 let g = srv[0] - c;
-                (g - self.origin_rtt_ms >= GAP_SINGLE_MS).then_some(g)
+                (g - origin_ms >= GAP_SINGLE_MS).then_some(g)
             } else {
                 None
             }
@@ -171,12 +196,14 @@ impl Module for LatencyProbe {
         let cli_gap_ms = client_rtt_ms
             .filter(|_| srv.is_empty())
             .and_then(|c| cli.first().map(|m| m - c))
-            .filter(|g| g - self.origin_rtt_ms >= GAP_CLIENT_MS);
+            .filter(|g| g - origin_ms >= GAP_CLIENT_MS);
         let num_or_nil = |x: Option<f64>| x.map_or(Value::Nil, Value::from);
         pairs.push((Value::from("client_rtt_ms"), num_or_nil(client_rtt_ms)));
         pairs.push((Value::from("gap_ms"), num_or_nil(gap_ms)));
         pairs.push((Value::from("cli_gap_ms"), num_or_nil(cli_gap_ms)));
-        let extra = gap_ms.map_or(0.0, |g| g - self.origin_rtt_ms);
+        pairs.push((Value::from("origin_rtt_ms"), Value::from(origin_ms)));
+        pairs.push((Value::from("origin_src"), Value::from(origin_src)));
+        let extra = gap_ms.map_or(0.0, |g| g - origin_ms);
         let (dir, strength, why) = if extra >= GAP_WEAK_MS {
             let str = if extra >= GAP_STRONG_MS {
                 GAP_STRONG_STR
@@ -197,7 +224,7 @@ impl Module for LatencyProbe {
                 GAP_CLIENT_STR,
                 format!(
                     "the browser reports a round trip {} ms longer than the connection the edge sees (client-reported: weaker)",
-                    (g - self.origin_rtt_ms).round() as u64
+                    (g - origin_ms).round() as u64
                 ),
             )
         } else if fits {
@@ -656,6 +683,76 @@ mod tests {
             "nothing usable: no opinion"
         );
         assert_eq!(item(&gap_cli(&[600.0], &[1500.0], Some(20_000), 0)), STRONG);
+    }
+
+    fn at_colo(
+        m: &LatencyProbe,
+        colo: Option<&str>,
+        srv: &[f64],
+        cli: &[f64],
+        edge_us: u32,
+    ) -> ModuleOutput {
+        let mut i = ModuleInput::new(
+            Stage::Probe,
+            0,
+            Signals {
+                client_rtt_us: Some(edge_us),
+                colo: colo.map(str::to_owned),
+                ..Signals::default()
+            },
+        );
+        i.cli = Some(util::map([("srv_rtts", arr(srv)), ("rtts", arr(cli))]));
+        let out = m.run(&i);
+        validate_output(m.decl(), &out).unwrap();
+        out
+    }
+
+    #[test]
+    fn a_data_centres_own_origin_leg_stops_a_far_away_person_looking_proxied() {
+        // The real South African mobile visitor of 22 Dec: edge round trip 80 ms, browser to origin 198 ms,
+        // a 118 ms gap and no proxy at all. Flat, that is strong proxy evidence.
+        let flat = LatencyProbe::with_origin_rtt_ms(0);
+        let far = at_colo(&flat, Some("JNB"), &[198.0, 210.0], &[198.0], 80_000);
+        assert_eq!(item(&far), STRONG);
+        assert_eq!(val(&far, "origin_src"), &Value::from("default"));
+        // With the Johannesburg leg measured at 110 ms, 118 - 110 is nothing; London keeps its own.
+        let table = LatencyProbe::with_origin(crate::OriginRtt {
+            default_ms: 20,
+            by_colo: [("JNB".to_owned(), 110), ("LHR".to_owned(), 15)].into(),
+        });
+        let far = at_colo(&table, Some("JNB"), &[198.0, 210.0], &[198.0], 80_000);
+        assert_eq!(item(&far), NONE);
+        assert_eq!(val(&far, "origin_src"), &Value::from("colo"));
+        assert_eq!(util::num(val(&far, "origin_rtt_ms")), Some(110.0));
+        // A residential-proxied bot through the same data centre still shows: 300 ms gap, 110 subtracted.
+        assert_eq!(
+            item(&at_colo(
+                &table,
+                Some("JNB"),
+                &[400.0, 410.0],
+                &[400.0],
+                80_000
+            )),
+            STRONG
+        );
+        // London: a 90 ms gap is 75 beyond its 15 ms leg, the weak line; at the default of 20 it would be 70.
+        let near = at_colo(&table, Some("LHR"), &[100.0, 105.0], &[100.0], 10_000);
+        assert_eq!(item(&near), WEAK);
+        assert_eq!(util::num(val(&near, "origin_rtt_ms")), Some(15.0));
+        // A data centre not in the table, and a visit without one, use the default.
+        for colo in [Some("AMS"), None] {
+            let out = at_colo(&table, colo, &[100.0, 105.0], &[100.0], 10_000);
+            assert_eq!(util::num(val(&out, "origin_rtt_ms")), Some(20.0));
+            assert_eq!(val(&out, "origin_src"), &Value::from("default"));
+            // 90 ms gap minus the default 20 ms: 70 extra, the weak line.
+            assert_eq!(item(&out), WEAK, "{colo:?}");
+        }
+        // The single-sample and browser-reported rules subtract the same per-data-centre leg.
+        let one = |srv: &[f64], cli: &[f64]| item(&at_colo(&table, Some("JNB"), srv, cli, 30_000));
+        assert_eq!(one(&[500.0], &[500.0]), STRONG); // 470 - 110 = 360 extra
+        assert_eq!(one(&[400.0], &[400.0]), NONE); // 370 - 110 = 260: ordinary for Johannesburg
+        assert_eq!(one(&[], &[450.0]), WEAK); // 420 - 110 = 310 extra, browser-reported
+        assert_eq!(one(&[], &[400.0]), NONE);
     }
 
     #[test]
