@@ -111,6 +111,10 @@ This example was written by version 0.1.x, before the fields `run`, `src`, `rel`
 
 Read it as: a Linux desktop Chrome, on a residential network in the UK, whose three helper files and favicon were fetched, which fetched the hidden address 836 ms in with script headers, solved the first puzzle at about 460 thousand hashes per second and the second at about 2.9 million, and uploaded 512 KiB in 216 ms. Every reason is in `record` mode, so `eff` is zero everywhere and the scores stay at the neutral 0.5.
 
+## The physics page
+
+The hidden page `/physics/` has a button. Only when you press it, it measures your graphics and processor in your browser and sends the result to us, and we keep it as one extra line: the numbers it shows you (core count, graphics timings, 25 graphics limits, 64 small test renders as short codes, your browser's graphics renderer name), plus the same `sig` fields as any other line and your label if you have one. Never your IP address. An opted-out visitor (cookie, Global Privacy Control, Do Not Track) sends nothing: the page says so. Those lines are kept for the same time as all the others.
+
 ## What is not stored
 
 - **Your IP address.** Not in any field. Checked in the code: the recorder sets `ip` to empty before it serialises a line, and a test checks that an address handed to it does not appear in the file.

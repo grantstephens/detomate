@@ -30,7 +30,7 @@ use crate::geo::GeoDb;
 use crate::observe::{HeavyAttach, LoadStore, Pending, Profile, UploadRefused, random_id};
 use crate::payload;
 use crate::prefixes::PrefixSet;
-use crate::record::{Dec, ExpiredLine, LabelRec, Line, Price, Recorder, Src};
+use crate::record::{Dec, ExpiredLine, LabelRec, Line, PhysicsLine, Price, Recorder, Src};
 use crate::signals::{self, EdgeConfig, RequestMeta};
 use crate::storage::FileSecretStorage;
 
@@ -98,6 +98,8 @@ const LABEL_TRACKED_MAX: usize = 10_000;
 const HOUR_MS: u64 = 3_600_000;
 /// Longest label request body, bytes.
 pub const MAX_LABEL_BODY: usize = 256;
+/// Largest `POST P/api/physics` body: the dump is about 8 KiB, with headroom for more devices' strings.
+pub const MAX_PHYSICS_BODY: usize = 32 * 1024;
 const LABEL_KINDS: [&str; 2] = ["calibrate", "human"];
 const LABEL_DEVICES: [&str; 3] = ["phone", "tablet", "desktop"];
 /// How long the first and the render call of one challenge page may be apart and still be the
@@ -1656,6 +1658,49 @@ impl Flow {
             "{LABEL_COOKIE}={signed}.{}; Path=/; Max-Age={LABEL_TTL_SECS}{secure}; SameSite=Lax",
             to_hex(&mac)
         ))
+    }
+
+    /// Keep a visitor's physics-page dump in the record (`POST P/api/physics`). The body is a JSON
+    /// object `{"v":1,"data":{..}}`; `data` must be an object. At most [`LABEL_ISSUES_PER_HOUR`]
+    /// per client address (the label limiter, shared).
+    pub fn record_physics(
+        &self,
+        peer: PeerInfo,
+        headers: &HeaderMap,
+        body: &[u8],
+        now_ms: u64,
+    ) -> Result<(), ApiError> {
+        #[derive(Deserialize)]
+        struct Body {
+            #[serde(default)]
+            v: Option<u8>,
+            data: serde_json::Value,
+        }
+        let b: Body = serde_json::from_slice(body).map_err(|_| ApiError::BadRequest)?;
+        match b.v {
+            None | Some(1) => {}
+            Some(v) if v > 1 => return Err(ApiError::Unsupported),
+            Some(_) => return Err(ApiError::BadRequest),
+        }
+        if !b.data.is_object() {
+            return Err(ApiError::BadRequest);
+        }
+        let sig = self.extract(peer, headers, now_ms);
+        let client = sig.ip.clone().unwrap_or_else(|| peer.addr.ip().to_string());
+        if !self.label_allowed(&client, now_ms) {
+            return Err(ApiError::RateLimited);
+        }
+        if let Some(r) = &self.recorder {
+            r.write_physics(&PhysicsLine {
+                ts: now_ms,
+                stage: "physics",
+                rel: &self.rel,
+                sig: &sig,
+                data: &b.data,
+                label: &self.label_rec(headers),
+            });
+        }
+        Ok(())
     }
 
     /// Count one label issue for `client`; `false` when it already had its share this hour.

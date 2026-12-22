@@ -8,7 +8,8 @@
 //         (docs/contracts/randomness.md), so real devices give the reference values.
 // ES module (<script type="module">): defines window.detomatePhysics(opts) (opts.workerUrl, opts.ks, opts.n). The
 // worker is a real file because the site's CSP allows workers from 'self' only (no blob:). On a page with
-// [data-physics] it also wires the Run and Copy buttons. Nothing is sent anywhere.
+// [data-physics] it also wires the Run and Copy buttons. Pressing Run measures and then sends the result to
+// POST /__detomate/api/physics (kept in the record; 202 means the visitor opted out and nothing was kept).
 import { POOL_SIZE, SCENES, SCENE_SIDE, readPool, renderScene } from '/assets/glpool.js';
 
 window.detomatePhysics = async function detomatePhysics(opts = {}) {
@@ -95,14 +96,25 @@ document.addEventListener('DOMContentLoaded', () => {
   const run = root.querySelector('[data-physics-run]');
   const copy = root.querySelector('[data-physics-copy]');
   const out = root.querySelector('[data-physics-out]');
+  const note = root.querySelector('[data-physics-note]');
   run.addEventListener('click', async () => {
     run.disabled = true;
+    note.textContent = '';
     out.textContent = 'Measuring, about five seconds. Please leave this tab in front.';
     try {
       const r = await window.detomatePhysics();
       r.ua = navigator.userAgent;
       out.textContent = JSON.stringify(r, null, 1);
       copy.hidden = false;
+      try {
+        const res = await fetch('/__detomate/api/physics', {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ v: 1, data: r }),
+        });
+        note.textContent = res.status === 204 ? 'Sent to the server and kept in the log.'
+          : res.status === 202 ? 'Not sent: your opt-out (or Global Privacy Control, or Do Not Track) is on, so nothing was kept.'
+          : 'Not kept by the server (it answered ' + res.status + '). You can still copy the result.';
+      } catch (_e) { note.textContent = 'Could not reach the server. You can still copy the result.'; }
     } catch (e) {
       out.textContent = 'The measurement failed: ' + String((e && e.message) || e);
     }

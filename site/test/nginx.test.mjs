@@ -245,6 +245,7 @@ const denied = [
     ['POST', '/__detomate/api/answer', '/__detomate/api/answer'],
     ['POST', '/__detomate/api/heavy', '/__detomate/api/heavy'],
     ['POST', '/__detomate/api/label', '/__detomate/api/label'],
+    ['POST', '/__detomate/api/physics', '/__detomate/api/physics'],
     ['POST', `/__detomate/api/up/${L}`, `/__detomate/api/up/${L}`],
     ['GET', `/__detomate/h/${L}`, `/__detomate/h/${L}`],
     ['GET', `/__detomate/hi/${L}`, `/__detomate/hi/${L}`],
@@ -257,7 +258,7 @@ const denied = [
     const l = log[0];
     check(`(e) ${method} ${path} reaches the service as ${want}`, (res.status === 200 || res.status === 204) && log.length === 1 && l.url === want && l.method === method && l.headers['x-forwarded-for'] === '198.51.100.7' && l.headers['x-detomate'] === L, JSON.stringify({ s: res.status, n: log.length, u: l?.url }));
   }
-  for (const [method, path] of [['GET', '/__detomate/api/label'], ['GET', '/__detomate/api/start'], ['POST', '/__detomate/a/widget.js'], ['POST', `/__detomate/h/${L}`], ['GET', `/__detomate/api/up/${L}`], ['PUT', `/__detomate/api/answer`]]) {
+  for (const [method, path] of [['GET', '/__detomate/api/label'], ['GET', '/__detomate/api/physics'], ['GET', '/__detomate/api/start'], ['POST', '/__detomate/a/widget.js'], ['POST', `/__detomate/h/${L}`], ['GET', `/__detomate/api/up/${L}`], ['PUT', `/__detomate/api/answer`]]) {
     const { res, log } = await upstreamAfter(() => site({ method, path, body: method === 'GET' ? undefined : 'x' }), 150);
     check(`(e) ${method} ${path} -> 405, not forwarded`, res.status === 405 && log.length === 0, `${res.status} ${log.length}`);
   }
@@ -265,6 +266,12 @@ const denied = [
   check('(e) a 301 KiB body is refused with 413', big.status === 413, String(big.status));
   const lbl = await site({ method: 'POST', path: '/__detomate/api/label', headers: { 'Content-Type': 'application/json' }, body: 'x'.repeat(2048) });
   check('(e) a 2 KiB body on the label call is refused with 413', lbl.status === 413, String(lbl.status));
+  const phys = await site({ method: 'POST', path: '/__detomate/api/physics', headers: { 'Content-Type': 'application/json' }, body: 'x'.repeat(33 * 1024) });
+  check('(e) a 33 KiB body on the physics call is refused with 413', phys.status === 413, String(phys.status));
+  for (const [what, headers] of [['the opt-out cookie', { Cookie: 'detomate_optout=1' }], ['Sec-GPC', { 'Sec-GPC': '1' }], ['DNT', { DNT: '1' }]]) {
+    const { res, log } = await upstreamAfter(() => site({ method: 'POST', path: '/__detomate/api/physics', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.7', ...headers }, body: '{"v":1,"data":{}}' }), 150);
+    check(`(e) physics dump with ${what}: 202 and nothing forwarded`, res.status === 202 && log.length === 0, `${res.status} ${log.length}`);
+  }
   const chunk = await upstreamAfter(() => site({ method: 'POST', path: `/__detomate/api/up/${L}`, body: Buffer.alloc(262144, 1) }), 150);
   check('(e) a 256 KiB upload chunk is accepted', chunk.res.status === 204 && chunk.log[0]?.body_bytes === 262144, `${chunk.res.status} ${chunk.log[0]?.body_bytes}`);
 }

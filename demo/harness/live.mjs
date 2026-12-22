@@ -59,9 +59,9 @@ function effectiveLabel(line) {
 /** True when a label is present on a line that cannot prove it (written before label signing). */
 export const unverifiable = (line) => effectiveLabel(line) !== null && line.label_ok === undefined;
 
-/** Bucket of one line, or null when the line is dropped (test traffic, expired challenge). */
+/** Bucket of one line, or null when the line is dropped (test traffic, expired challenge, a physics-page dump: not a visit). */
 export function bucket(line, { infraAsn = new Set([13335, 132892]) } = {}) {
-  if (line.stage === 'expired') return null;
+  if (line.stage === 'expired' || line.stage === 'physics') return null;
   if (isStr(line.label) && line.label.startsWith('test-')) return null;
   const sig = line.sig ?? {};
   const ua = typeof sig.ua === 'string' ? sig.ua : '';
@@ -232,7 +232,7 @@ function main(argv) {
   console.log(`${total} lines${dropped ? `, ${dropped} dropped by --drop-ua` : ''}${dd.removed ? `, ${dd.removed} duplicate guard evaluations removed` : ''}${testLines ? `, ${testLines} test-* lines dropped` : ''}${expired ? `, ${expired} expired-challenge lines not counted` : ''}`);
   console.log(`${vs.length} visits; ${by.get('infra')?.visits ?? 0} excluded as infrastructure`);
   const unver = dd.lines.filter(unverifiable).length;
-  const noRun = dd.lines.filter((l) => !isStr(l.run) && l.stage !== 'expired').length;
+  const noRun = dd.lines.filter((l) => !isStr(l.run) && l.stage !== 'expired' && l.stage !== 'physics').length;
   if (unver) console.log(`${unver} labelled lines predate label signing and are unverifiable (self-declared); treat human/calibrate as claims.`);
   if (noRun) console.log(`${noRun} lines have no run id (old data): visits for those are inferred from passive lines and the same UA and ASN.`);
   for (const name of ORDER) {
@@ -286,6 +286,7 @@ function selftest() {
   assert.equal(bucket(L(res, 'test-upload-cf')), null, 'test-* dropped');
   assert.equal(bucket(L(res, 'test-x', { label_ok: false })), null);
   assert.equal(bucket({ ts: 1, stage: 'expired', run: 'r', sig: res }), null, 'expired lines are not visitors');
+  assert.equal(bucket({ ts: 1, stage: 'physics', sig: res, data: {} }), null, 'physics dumps are not visits');
   assert.equal(unverifiable(L(res, 'human-desktop')), true, 'old labelled line');
   assert.equal(unverifiable(L(res, 'human-desktop', { label_ok: true })), false);
   assert.equal(unverifiable(L(res)), false);

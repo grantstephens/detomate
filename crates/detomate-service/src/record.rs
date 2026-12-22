@@ -83,6 +83,19 @@ pub struct Line<'a> {
     pub label: &'a LabelRec,
 }
 
+/// A visitor's own physics-page dump (`POST P/api/physics`): the page's measurement object as sent.
+#[derive(Serialize)]
+pub struct PhysicsLine<'a> {
+    pub ts: u64,
+    /// Always `"physics"`.
+    pub stage: &'static str,
+    pub rel: &'a str,
+    pub sig: &'a Signals,
+    pub data: &'a serde_json::Value,
+    #[serde(flatten)]
+    pub label: &'a LabelRec,
+}
+
 /// A challenge that was issued and never answered.
 #[derive(Serialize)]
 pub struct ExpiredLine<'a> {
@@ -146,6 +159,23 @@ impl Recorder {
             label: line.label,
         };
         self.push(line.ts, &out);
+    }
+
+    /// Append a `physics` line. The client address is dropped.
+    pub fn write_physics(&self, line: &PhysicsLine<'_>) {
+        let mut sig = line.sig.clone();
+        sig.ip = None;
+        self.push(
+            line.ts,
+            &PhysicsLine {
+                ts: line.ts,
+                stage: line.stage,
+                rel: line.rel,
+                sig: &sig,
+                data: line.data,
+                label: line.label,
+            },
+        );
     }
 
     /// Append an `expired` line.

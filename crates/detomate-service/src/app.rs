@@ -23,7 +23,7 @@ use tokio::net::TcpListener;
 use crate::config::Config;
 use crate::flow::{
     Answered, ApiError, BuildError, COOKIE_NAME, Checked, Clock, Continued, Flow, MAX_LABEL_BODY,
-    PeerInfo, parse_body,
+    MAX_PHYSICS_BODY, PeerInfo, parse_body,
 };
 use crate::observe::HiddenVariant;
 use crate::signals;
@@ -79,6 +79,7 @@ pub fn build(config: Config, clock: Clock, gates: GateSet) -> Result<Built, Buil
         .route("/api/heavy", post(heavy))
         .route("/api/verify", post(verify))
         .route("/api/label", post(label))
+        .route("/api/physics", post(physics))
         .route("/h/{load}", get(hidden_script))
         .route("/hi/{load}", get(hidden_image))
         .route("/ping/{load}", get(ping))
@@ -387,6 +388,31 @@ async fn label(
             set(&mut r, header::SET_COOKIE, &cookie);
             r
         }
+        Err(e) => api_error(e),
+    }
+}
+
+/// The physics page's dump, kept in the record (record mode only, else `404`).
+async fn physics(
+    State(f): State<Arc<Flow>>,
+    ConnectInfo(peer): ConnectInfo<PeerInfo>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if !f.recording() {
+        return not_found();
+    }
+    let now = f.now_ms();
+    let run = async {
+        let raw = read_body(&headers, body, MAX_PHYSICS_BODY).await?;
+        f.record_physics(peer, &headers, &raw, now)
+    };
+    match run.await {
+        Ok(()) => reply(
+            StatusCode::NO_CONTENT,
+            "text/plain; charset=utf-8",
+            Body::empty(),
+        ),
         Err(e) => api_error(e),
     }
 }

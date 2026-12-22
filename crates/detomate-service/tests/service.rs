@@ -3592,3 +3592,79 @@ async fn a_mirror_instance_marks_its_lines_and_never_expects_an_answer() {
             .all(|l| l["src"] == "mirror" && l["stage"] == "passive")
     );
 }
+
+// ---- the physics page's dump ----
+
+async fn post_physics(env: &Env, body: Vec<u8>, extra: &[(&str, &str)]) -> Resp {
+    let mut h = vec![("user-agent", CHROME)];
+    h.extend_from_slice(extra);
+    env.send(request(
+        "POST",
+        "/__detomate/api/physics",
+        BROWSER,
+        &h,
+        body,
+    ))
+    .await
+}
+
+#[tokio::test]
+async fn a_physics_dump_is_kept_with_its_signals_and_label_but_never_the_address() {
+    let env = Env::new(&with_record(PROBE_PASS));
+    let dump =
+        json!({"v": 1, "data": {"hc": 8, "pool": {"12": "65536,65536"}, "scenes": ["a1b2c3d4"]}});
+    let r = post_physics(
+        &env,
+        serde_json::to_vec(&dump).unwrap(),
+        &[("x-detomate-label", "test-phys")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let lines = record_lines(&env);
+    assert_eq!(lines.len(), 1);
+    let l = &lines[0];
+    assert_eq!(l["stage"], "physics");
+    assert_eq!(l["data"], dump["data"]);
+    assert_eq!(l["label"], "test-phys");
+    assert_eq!(l["sig"]["ua"], CHROME);
+    assert!(l["sig"]["ip"].is_null(), "{l}");
+}
+
+#[tokio::test]
+async fn a_malformed_or_oversized_physics_dump_is_refused_and_nothing_is_written() {
+    let env = Env::new(&with_record(PROBE_PASS));
+    for body in [
+        b"not json".to_vec(),
+        br#"{"v":1,"data":[1,2]}"#.to_vec(),
+        br#"{"v":1}"#.to_vec(),
+        br#"{"v":0,"data":{}}"#.to_vec(),
+    ] {
+        let r = post_physics(&env, body, &[]).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    }
+    let r = post_physics(&env, br#"{"v":2,"data":{}}"#.to_vec(), &[]).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let big = format!(r#"{{"v":1,"data":{{"x":"{}"}}}}"#, "a".repeat(40 * 1024));
+    let r = post_physics(&env, big.into_bytes(), &[]).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let n = std::fs::read_dir(env.dir.path().join("record"))
+        .map(|d| d.count())
+        .unwrap_or(0);
+    assert_eq!(n, 0, "nothing may be written for refused dumps");
+}
+
+#[tokio::test]
+async fn physics_dumps_are_rate_limited_per_client_and_404_without_record_mode() {
+    let env = Env::new(&with_record(PROBE_PASS));
+    let ok = br#"{"v":1,"data":{}}"#;
+    let mut last = StatusCode::NO_CONTENT;
+    for _ in 0..8 {
+        last = post_physics(&env, ok.to_vec(), &[]).await.status;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    let off = Env::new(PROBE_PASS);
+    assert_eq!(
+        post_physics(&off, ok.to_vec(), &[]).await.status,
+        StatusCode::NOT_FOUND
+    );
+}

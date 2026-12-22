@@ -23,6 +23,8 @@ It is not used for advertising or profiling, and nothing is built to follow you 
 
 For each page view, and for a short background check that runs once per browser per 12 hours, one line is stored (pages your browser or Cloudflare fetches in advance in case you click them are not page views and are not counted): your browser's user agent, the network and country of your address, some timings and hardware facts your browser reports (such as your processor type, graphics renderer and time zone), a second reading of your graphics renderer, platform name, core count, language setting and user agent taken by a short-lived background worker so that it can be compared with the page's (a browser agrees with itself; a tool that rewrites what the page sees usually does not reach the worker), and the scores the system gave. **Your IP address is not stored.** Nor is the page you looked at or anything you typed. A random number for the visit ties together the lines of that one visit. The full list is on [What is stored](/data/), and the honest limits of "not stored" are under "Why this is allowed" below.
 
+One more case: the hidden page `/physics/` keeps a line only when you press its Run button, holding the same kind of hardware readings (graphics limits and test renders) plus the usual user agent and network fields. It sends nothing if you opted out or your browser sends Global Privacy Control or Do Not Track. [The data page](/data/#the-physics-page) lists it.
+
 ## Why this is allowed
 
 There are two separate rules, and they ask different questions. Neither of the answers below is legal advice, and this notice is not legal advice either.
