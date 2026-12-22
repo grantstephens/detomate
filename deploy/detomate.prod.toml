@@ -29,13 +29,78 @@ client_quic_rtt_header = "X-Edge-Quic-Rtt"
 # `sig.colo`, never the ray id: the Cloudflare-to-origin round trip depends on it, so the transport gap has
 # to be judged per data centre.
 colo_header = "CF-Ray"
-# Per data centre Cloudflare-to-origin round trips in ms (a far-away visitor must not read as a proxy). Derive
-# from the record with demo/harness/colo-baseline.mjs once a data centre has many visits; empty until then.
-# [net.origin_rtt_by_colo]
-# LHR = 18
 # origin_rtt_ms = 0   # Cloudflare-to-origin round trip in ms, once measured from the record
 
 # `check_src` marks the lines of /check as page-view mirrors; the guard instance says "guard".
+# Per data centre Cloudflare-to-origin round trips in ms: a MODEL (18 ms + 1.2 ms per 100 km from the origin
+# to the data centre), NOT measured; made with `node demo/harness/colo-baseline.mjs --model --origin LAT,LON`.
+# Replace an entry with the measured value from the record (same tool, `--min 8`) when a data centre has real
+# visits. A data centre not listed uses origin_rtt_ms (default 0) and a much higher bot line (400 ms extra).
+[net.origin_rtt_by_colo]
+MAN = 18
+DUB = 21
+LHR = 21
+AMS = 24
+BRU = 24
+CDG = 25
+DUS = 26
+FRA = 28
+CPH = 30
+ZRH = 30
+OSL = 31
+MUC = 32
+MXP = 32
+PRG = 32
+ARN = 35
+BCN = 35
+MAD = 35
+VIE = 35
+WAW = 37
+BUD = 38
+LIS = 38
+HEL = 40
+OTP = 45
+SOF = 45
+ATH = 50
+IST = 50
+CAI = 63
+TLV = 63
+YUL = 78
+BOS = 79
+LOS = 81
+JFK = 82
+EWR = 83
+YYZ = 84
+DXB = 86
+IAD = 87
+CMH = 90
+ORD = 92
+ATL = 97
+DEL = 100
+MIA = 101
+NBO = 103
+DEN = 105
+BOM = 106
+DFW = 107
+SEA = 107
+SFO = 119
+SJC = 119
+LAX = 120
+ICN = 123
+JNB = 130
+KIX = 131
+GRU = 132
+NRT = 132
+HKG = 133
+BKK = 134
+CPT = 137
+SIN = 149
+EZE = 152
+SCL = 158
+MEL = 221
+SYD = 222
+AKL = 236
+
 [record]
 dir = "/data/record"
 check_src = "mirror"

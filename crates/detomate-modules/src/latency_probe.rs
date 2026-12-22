@@ -43,6 +43,16 @@ const GAP_SINGLE_MS: f64 = 300.0;
 /// through a US residential exit with the edge at 12 ms.
 const GAP_CLIENT_MS: f64 = 300.0;
 const GAP_CLIENT_STR: f32 = 0.3;
+/// A server-timed gap this far beyond the CDN-to-origin leg of the visitor's data centre is BOT evidence
+/// as well as proxy evidence: far more than a hop through a home line explains (the residential exits
+/// of 22 Dec through European data centres sat 50 to 100 ms above their leg). Only where the data
+/// centre's leg is known (`origin_rtt_by_colo`), because only then is "beyond it" a measurement.
+/// UNVERIFIED on real visitors; it can only matter in `on` mode.
+const GAP_BOT_MS: f64 = 150.0;
+/// Without a known leg for the data centre the default leg is a guess, and a real visitor on the far side
+/// of the world legitimately sits hundreds of milliseconds above it, so the line is much higher.
+const GAP_BOT_UNKNOWN_MS: f64 = 400.0;
+const GAP_BOT_STR: f32 = 0.5;
 // UNVERIFIED: small on purpose; with weight 0.4 this is 0.12 nats toward "not proxied".
 const HUMAN_STR: f32 = 0.3;
 // UNVERIFIED: the gap rule's strengths and bands are guesses until the record has loads through a
@@ -89,7 +99,7 @@ impl LatencyProbe {
                 "latency_probe",
                 Stage::Probe,
                 &[Need::ClientScript],
-                &[Feed::Proxy],
+                &[Feed::Proxy, Feed::Bot],
                 Silence::Ignore,
                 0.4,
                 0.4,
@@ -236,13 +246,32 @@ impl Module for LatencyProbe {
         } else {
             (Direction::Human, 0.0, "latency measured".to_owned())
         };
-        ModuleOutput::evidence(vec![util::ev(
+        let mut items = vec![util::ev(
             Value::Map(pairs),
             dir,
             Feed::Proxy,
             strength,
             &why,
-        )])
+        )];
+        // Way above the baseline: also bot evidence (a server-timed gap only, never the browser's own).
+        let bot_line = if origin_src == "colo" {
+            GAP_BOT_MS
+        } else {
+            GAP_BOT_UNKNOWN_MS
+        };
+        if extra >= bot_line {
+            items.push(util::ev(
+                Value::Nil,
+                Direction::Bot,
+                Feed::Bot,
+                GAP_BOT_STR,
+                &format!(
+                    "round trip is {} ms beyond the leg from the visitor's data centre to the origin: far more than a hop through a home line",
+                    extra.round() as u64
+                ),
+            ));
+        }
+        ModuleOutput::evidence(items)
     }
 }
 
@@ -281,7 +310,7 @@ mod tests {
         assert_eq!(d.n, "latency_probe");
         assert_eq!(d.stage, Stage::Probe);
         assert_eq!(d.needs, vec![Need::ClientScript]);
-        assert_eq!(d.feeds, vec![Feed::Proxy]);
+        assert_eq!(d.feeds, vec![Feed::Proxy, Feed::Bot]);
         assert_eq!(d.silence, Silence::Ignore);
         assert_eq!((d.w, d.cap), (0.4, 0.4));
     }
@@ -464,7 +493,6 @@ mod tests {
 
     /// `(dir, str)` of the single item.
     fn item(out: &ModuleOutput) -> (Direction, f32) {
-        assert_eq!(out.ev.len(), 1);
         assert_eq!(out.ev[0].feed, Feed::Proxy);
         (out.ev[0].dir, out.ev[0].str)
     }
@@ -753,6 +781,56 @@ mod tests {
         assert_eq!(one(&[400.0], &[400.0]), NONE); // 370 - 110 = 260: ordinary for Johannesburg
         assert_eq!(one(&[], &[450.0]), WEAK); // 420 - 110 = 310 extra, browser-reported
         assert_eq!(one(&[], &[400.0]), NONE);
+    }
+
+    /// The bot-feed item of an output, if any: `(dir, str)`.
+    fn bot_item(out: &ModuleOutput) -> Option<(Direction, f32)> {
+        let bots: Vec<_> = out.ev.iter().filter(|e| e.feed == Feed::Bot).collect();
+        assert!(bots.len() <= 1);
+        bots.first().map(|e| (e.dir, e.str))
+    }
+
+    #[test]
+    fn a_gap_way_above_a_known_data_centre_leg_is_also_bot_evidence() {
+        let table = LatencyProbe::with_origin(crate::OriginRtt {
+            default_ms: 0,
+            by_colo: [("JNB".to_owned(), 110), ("AMS".to_owned(), 25)].into(),
+        });
+        let jnb = |srv: &[f64]| at_colo(&table, Some("JNB"), srv, &[], 80_000);
+        // A real visitor at the baseline or a little above: proxy-level at most, never bot evidence.
+        assert_eq!(bot_item(&jnb(&[198.0, 210.0])), None); // the real 118 ms gap: 8 extra
+        assert_eq!(bot_item(&jnb(&[330.0, 340.0])), None); // 250 - 110 = 140 extra
+        // 150 extra ms, inclusive: 80 + 110 + 150 = 340 ms round trip.
+        let out = jnb(&[340.0, 345.0]);
+        assert_eq!(bot_item(&out), Some((Direction::Bot, 0.5)));
+        assert_eq!(item(&out), STRONG, "the proxy item is still there");
+        assert_eq!(out.ev.len(), 2);
+        assert_eq!(out.ev[1].val, Value::Nil);
+        // The 22 Dec residential exits through Johannesburg: 418 ms gap, 308 beyond the leg.
+        assert_eq!(bot_item(&jnb(&[498.0, 505.0])), Some((Direction::Bot, 0.5)));
+        // Amsterdam, leg 25: a proxied visit 100 ms above it is proxy evidence only; 150 above is bot evidence.
+        let ams = |srv: f64| at_colo(&table, Some("AMS"), &[srv, srv + 5.0], &[], 15_000);
+        assert_eq!(bot_item(&ams(15.0 + 25.0 + 100.0)), None);
+        assert_eq!(item(&ams(15.0 + 25.0 + 100.0)), STRONG);
+        assert_eq!(
+            bot_item(&ams(15.0 + 25.0 + 150.0)),
+            Some((Direction::Bot, 0.5))
+        );
+        // A data centre the table does not know uses the default leg and a much higher line: 400 extra.
+        let other = |srv: f64| at_colo(&table, Some("SYD"), &[srv, srv + 5.0], &[], 20_000);
+        assert_eq!(bot_item(&other(20.0 + 399.0)), None);
+        assert_eq!(bot_item(&other(20.0 + 400.0)), Some((Direction::Bot, 0.5)));
+        assert_eq!(
+            bot_item(&at_colo(&table, None, &[420.0, 425.0], &[], 20_000)),
+            Some((Direction::Bot, 0.5))
+        );
+        // One very slow server sample counts the same way; the browser's own report never does.
+        assert_eq!(bot_item(&jnb(&[600.0])), Some((Direction::Bot, 0.5)));
+        let cli_only = at_colo(&table, Some("JNB"), &[], &[2000.0], 80_000);
+        assert_eq!(item(&cli_only), WEAK);
+        assert_eq!(bot_item(&cli_only), None);
+        // Without an edge round trip there is no gap and so no bot evidence.
+        assert_eq!(bot_item(&gap(None, &[900.0, 910.0], None, 0)), None);
     }
 
     #[test]

@@ -281,6 +281,75 @@ fn real_gpus_are_never_taken_for_software_under_any_stratified_draw() {
     assert_eq!(draws, 56);
 }
 
+/// `latency_probe` on, with a per data centre origin leg: a far-away real visitor passes, a proxied visit
+/// far above its data centre's leg is bot evidence and is refused, a nearby proxy stays proxy evidence only
+/// (a VPN user is never refused for it), and the same far-away visitor passes with no table at all.
+#[test]
+fn the_gap_far_above_a_data_centres_leg_is_bot_evidence_on_the_guard_and_nothing_else_is() {
+    let base = record("home_phone_probe");
+    let mut cfg = guard();
+    cfg.modules.insert(
+        "latency_probe".into(),
+        ModuleCfg {
+            mode: Mode::On,
+            w: None,
+            cap: None,
+        },
+    );
+    let origin = detomate_modules::OriginRtt {
+        default_ms: 0,
+        by_colo: [("JNB".to_owned(), 110), ("AMS".to_owned(), 25)].into(),
+    };
+    let visit = |table: &detomate_modules::OriginRtt, colo: &str, edge_ms: u32, srv: &[f64]| {
+        let mut sig = base.sig.clone();
+        sig.colo = Some(colo.to_owned());
+        sig.client_rtt_us = Some(edge_ms * 1000);
+        let mut cli = base.cli.clone();
+        let lp: Value =
+            serde_json::from_value(serde_json::json!({"srv_rtts": srv, "rtts": []})).unwrap();
+        cli.insert("latency_probe".into(), lp);
+        let e = Engine::new(cfg.clone(), detomate_modules::all_with(table.clone())).unwrap();
+        let o = e.evaluate(base.stage, 0, &sig, &cli);
+        let d =
+            Funnel::new(&cfg).decide(base.stage, &o.scores, o.strong, true, &GateSet::default());
+        (o.scores, d)
+    };
+    let passes = |d: Decision| matches!(d, Decision::Pass { .. });
+
+    // The real South African mobile visitor of 22 Dec (edge 80 ms, 198 ms to the origin): let in, with a table
+    // that knows Johannesburg and with none at all.
+    for table in [&origin, &detomate_modules::OriginRtt::default()] {
+        let (s, d) = visit(table, "JNB", 80, &[198.0, 210.0]);
+        assert!(passes(d), "{s:?}");
+        assert_eq!(bot_evidence(&s), 0.0, "{s:?}");
+    }
+    // A residential exit through the same data centre (a 418 ms gap, 308 above the leg): refused.
+    let (s, d) = visit(&origin, "JNB", 80, &[498.0, 505.0]);
+    assert!(!passes(d), "{s:?}");
+    assert!(bot_evidence(&s) > cfg.probe_pass_bot_nats.into(), "{s:?}");
+    // With a smaller gap (360 ms: 250 above the leg) the table still refuses it, and with NO table it does not:
+    // 360 is under the unknown-leg line (400), so it only prices.
+    let (s, d) = visit(&origin, "JNB", 80, &[440.0, 445.0]);
+    assert!(!passes(d), "{s:?}");
+    let (s, d) = visit(
+        &detomate_modules::OriginRtt::default(),
+        "JNB",
+        80,
+        &[440.0, 445.0],
+    );
+    assert!(passes(d), "{s:?}");
+    assert_eq!(bot_evidence(&s), 0.0);
+    // A European proxy exit 100 ms above Amsterdam's leg is proxy evidence only: passed, never refused for it.
+    let (s, d) = visit(&origin, "AMS", 15, &[140.0, 145.0]);
+    assert!(passes(d), "{s:?}");
+    assert_eq!(bot_evidence(&s), 0.0, "{s:?}");
+    // An unknown data centre needs 400 extra ms.
+    let (s, d) = visit(&origin, "SYD", 20, &[380.0, 390.0]);
+    assert!(passes(d), "{s:?}");
+    let (s, d) = visit(&origin, "SYD", 20, &[450.0, 455.0]);
+    assert!(!passes(d), "{s:?}");
+}
+
 #[test]
 fn a_recorded_home_phone_passes_the_probe() {
     let cfg = guard();

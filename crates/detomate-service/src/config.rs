@@ -606,6 +606,23 @@ mod tests {
             guard.engine.mode_of("render_consistency"),
             detomate_proto::Mode::On
         );
+        // The transport gap: scored on the guard, recorded on the prod instance; both carry the
+        // per data centre origin legs, and the one next to the origin is the measured 18 ms.
+        assert_eq!(
+            guard.engine.mode_of("latency_probe"),
+            detomate_proto::Mode::On
+        );
+        assert_eq!(
+            prod.engine.mode_of("latency_probe"),
+            detomate_proto::Mode::Record
+        );
+        for c in [&guard, &prod] {
+            assert_eq!(c.net.colo_header.as_deref(), Some("CF-Ray"));
+            assert_eq!(c.net.origin_rtt_by_colo.get("MAN"), Some(&18));
+            assert!(c.net.origin_rtt_by_colo.len() > 50);
+            let jnb = c.net.origin_rtt_by_colo["JNB"];
+            assert!((110..=150).contains(&jnb), "{jnb}");
+        }
     }
 
     #[test]
