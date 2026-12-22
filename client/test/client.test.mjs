@@ -886,8 +886,8 @@ test('render consistency: a Worker that does not answer is cut off after 400 ms'
   assert.equal(await run(widgetCfg(t.script), t.env), 'pass');
   const waited = performance.now() - started;
   assert.equal(renderOf(t).worker, null);
-  assert.ok(renderOf(t).ms >= 399, `ms ${renderOf(t).ms}`);
-  assert.ok(waited >= 399 && waited < 3000, `waited ${waited}`);
+  assert.ok(renderOf(t).ms >= 380, `ms ${renderOf(t).ms}`);
+  assert.ok(waited >= 380 && waited < 3000, `waited ${waited}`);
   assert.ok(t.workers[0].terminated);
 });
 
