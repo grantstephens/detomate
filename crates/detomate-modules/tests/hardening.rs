@@ -126,6 +126,89 @@ fn a_lighthouse_load_stays_refused_after_the_probe_and_is_only_challenged_before
     }
 }
 
+/// `gl_signature` payload as the client sends it: `r` is the claimed renderer, `limits` the answered
+/// readings (index, value), identical in the page and the worker.
+fn gl_payload(r: &str, limits: &[(u32, &str)]) -> Value {
+    let g: serde_json::Map<String, serde_json::Value> = limits
+        .iter()
+        .map(|(i, v)| (i.to_string(), serde_json::Value::from(*v)))
+        .collect();
+    let asked: Vec<u32> = limits.iter().map(|(i, _)| *i).collect();
+    serde_json::from_value(serde_json::json!({
+        "r": r,
+        "page": {"g": g.clone()},
+        "worker": {"g": g},
+        "asked": {"g": asked, "s": []},
+    }))
+    .unwrap()
+}
+
+/// The page-and-worker patcher that beat `render_consistency` ten visits in ten: a fake Intel renderer in
+/// both realms, SwiftShader's limits underneath. In record mode the module is a datapoint; switched on, the
+/// limits alone put it past the post-probe line, and real-looking limits still pass.
+#[test]
+fn gl_signature_refuses_a_spoofed_renderer_over_software_limits_only_when_on() {
+    let r = record("home_phone_probe");
+    let software = [
+        (0, "8192"),
+        (3, "4096"),
+        (4, "4096"),
+        (5, "31"),
+        (11, "1,1023"),
+        (13, "4"),
+    ];
+    let real = [
+        (0, "16384"),
+        (3, "1024"),
+        (4, "1024"),
+        (5, "30"),
+        (11, "1,1024"),
+        (13, "8"),
+    ];
+    let with = |limits: &[(u32, &str)]| {
+        let mut cli = r.cli.clone();
+        cli.insert(
+            "gl_signature".into(),
+            gl_payload("Intel Iris OpenGL Engine", limits),
+        );
+        cli
+    };
+    let reason = |s: &Scores| {
+        s.reasons
+            .iter()
+            .find(|x| x.m == "gl_signature")
+            .cloned()
+            .unwrap()
+    };
+
+    // Record mode (the default for a module the config does not name): visible, weightless.
+    let (s, d) = run(&guard(), r.stage, &r.sig, &with(&software));
+    assert_eq!(d, Decision::Pass { trust: Trust::Full }, "{s:?}");
+    assert!(
+        reason(&s).str > 0.5 && reason(&s).eff == 0.0,
+        "{:?}",
+        reason(&s)
+    );
+
+    let mut on = guard();
+    on.modules.insert(
+        "gl_signature".into(),
+        ModuleCfg {
+            mode: Mode::On,
+            w: None,
+            cap: None,
+        },
+    );
+    let (s, d) = run(&on, r.stage, &r.sig, &with(&software));
+    assert_ne!(d, Decision::Pass { trust: Trust::Full }, "{s:?}");
+    assert!(bot_evidence(&s) > on.probe_pass_bot_nats.into(), "{s:?}");
+    assert!(reason(&s).eff > 0.0, "{:?}", reason(&s));
+
+    let (s, d) = run(&on, r.stage, &r.sig, &with(&real));
+    assert_eq!(d, Decision::Pass { trust: Trust::Full }, "{s:?}");
+    assert_eq!(bot_evidence(&s), 0.0, "{s:?}");
+}
+
 #[test]
 fn a_recorded_home_phone_passes_the_probe() {
     let cfg = guard();
