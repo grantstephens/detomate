@@ -62,6 +62,7 @@ A label is a visitor's own statement: the service signs it so it can tell its ow
 | `ip` | **Always `null`.** The address is removed before writing. |
 | `tcp_rtt_us` | Round-trip time of the connection to the service. `null` on this site, because the connection is from the web server, not from you. |
 | `client_rtt_us` | Round-trip time between your device and the first server that ends your connection, as measured by that server (a CDN, if the site is behind one), in microseconds. It is passed to the service in a request header the CDN sets itself on every request. `null` when the site is not behind a CDN that reports it. It is not shown to you. |
+| `colo` | The Cloudflare data centre that served your request, as a three or four letter code such as `LHR`. It is taken from the end of a header Cloudflare adds to each request; the rest of that header, a per-request id, is not stored. It is used to judge round-trip times fairly, because the distance between the data centre and our server varies. |
 | `ttl` | Network hop limit. `null` on this site. |
 | `ja4`, `h2` | TLS and HTTP/2 fingerprints. `null` on this site, because nothing in front of it supplies them. |
 | `ua` | Your browser's `User-Agent` header, cut at 512 bytes. |

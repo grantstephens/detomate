@@ -2381,6 +2381,15 @@ async fn an_answer_without_pings_still_gets_an_empty_srv_rtts() {
 
 /// Answer a load with three 150 ms pings through the proxy, which says the visitor's edge round trip.
 async fn answer_with_edge_rtt(toml: &str, edge_ms: Option<&str>) -> Value {
+    let extra: Vec<(&str, &str)> = edge_ms
+        .map(|ms| ("x-edge-tcp-rtt", ms))
+        .into_iter()
+        .collect();
+    answer_with_headers(toml, &extra).await
+}
+
+/// The same, with any headers the proxy adds.
+async fn answer_with_headers(toml: &str, extra: &[(&str, &str)]) -> Value {
     let env = Env::new(&with_record(toml));
     let probe = env.check("/", &[]).await.challenge();
     for gap in [0, 150, 150, 150] {
@@ -2388,7 +2397,7 @@ async fn answer_with_edge_rtt(toml: &str, edge_ms: Option<&str>) -> Value {
         assert_eq!(ping(&env, &probe).await.status, StatusCode::NO_CONTENT);
     }
     let mut headers = vec![("x-forwarded-for", BROWSER), ("user-agent", CHROME)];
-    headers.extend(edge_ms.map(|ms| ("x-edge-tcp-rtt", ms)));
+    headers.extend_from_slice(extra);
     let body = answer_body(&probe, "widget", &s0(), s1());
     let r = env
         .send(request(
@@ -2401,6 +2410,23 @@ async fn answer_with_edge_rtt(toml: &str, edge_ms: Option<&str>) -> Value {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     record_lines(&env).remove(1)
+}
+
+#[tokio::test]
+async fn the_cdn_data_centre_reaches_the_record_as_letters_only_never_the_ray_id() {
+    let on = PROBE_PASS.replace("[net]\n", "[net]\ncolo_header = \"CF-Ray\"\n");
+    let line = answer_with_headers(&on, &[("cf-ray", "8a1b2c3d4e5f6071-LHR")]).await;
+    assert_eq!(line["sig"]["colo"], "LHR");
+    let text = line.to_string();
+    assert!(
+        !text.contains("8a1b2c3d4e5f6071"),
+        "the per-request id must not be recorded: {text}"
+    );
+    // Off by default; a value that is not a data centre code is dropped.
+    let line = answer_with_headers(PROBE_PASS, &[("cf-ray", "8a1b2c3d4e5f6071-LHR")]).await;
+    assert!(line["sig"]["colo"].is_null());
+    let line = answer_with_headers(&on, &[("cf-ray", "8a1b2c3d4e5f6071")]).await;
+    assert!(line["sig"]["colo"].is_null());
 }
 
 #[tokio::test]

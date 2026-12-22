@@ -30,6 +30,12 @@ const MIN_SAMPLES: usize = 3;
 /// (exactly the distant proxy the gap is for) fits three pings, which give two server-side gaps.
 /// The minimum of two can only read the path as longer, and a gap this rule flags is a big one.
 const GAP_MIN_SAMPLES: usize = 2;
+/// A path whose round trips are slower than the 1.2 s ping budget allows two of (a residential exit
+/// 500+ ms away) leaves ONE server-timed round trip. That is judged only when it alone is far beyond
+/// anything a long ordinary path explains: this many extra milliseconds (beyond `origin_rtt_ms`).
+/// Measured 22 Dec through residential exits in the US and South Africa: 445 to 600 ms against edge
+/// round trips of 12 to 120 ms. UNVERIFIED on real humans with bad links; the strength is the strong one.
+const GAP_SINGLE_MS: f64 = 300.0;
 // UNVERIFIED: small on purpose; with weight 0.4 this is 0.12 nats toward "not proxied".
 const HUMAN_STR: f32 = 0.3;
 // UNVERIFIED: the gap rule's strengths and bands are guesses until the record has loads through a
@@ -142,9 +148,18 @@ impl Module for LatencyProbe {
             .client_rtt_us
             .map(|us| f64::from(us) / 1000.0)
             .filter(|ms| *ms > 0.0);
-        let gap_ms = client_rtt_ms
-            .filter(|_| srv.len() >= GAP_MIN_SAMPLES)
-            .map(|c| srv[0] - c);
+        // `srv[0]` is the smallest server-timed round trip. Two or more samples are enough for the normal
+        // thresholds; a single one counts only when it is enormous (`GAP_SINGLE_MS`).
+        let gap_ms = client_rtt_ms.and_then(|c| {
+            if srv.len() >= GAP_MIN_SAMPLES {
+                Some(srv[0] - c)
+            } else if srv.len() == 1 {
+                let g = srv[0] - c;
+                (g - self.origin_rtt_ms >= GAP_SINGLE_MS).then_some(g)
+            } else {
+                None
+            }
+        });
         let num_or_nil = |x: Option<f64>| x.map_or(Value::Nil, Value::from);
         pairs.push((Value::from("client_rtt_ms"), num_or_nil(client_rtt_ms)));
         pairs.push((Value::from("gap_ms"), num_or_nil(gap_ms)));
@@ -508,7 +523,7 @@ mod tests {
 
     #[test]
     fn a_gap_needs_two_server_samples_not_three() {
-        // One round trip is too thin; entries dropped as invalid do not count.
+        // One ordinary round trip is too thin; entries dropped as invalid do not count.
         for srv in [vec![300.0], vec![300.0, -1.0, f64::NAN]] {
             let out = gap(None, &srv, Some(20_000), 0);
             assert_eq!(item(&out), NONE);
@@ -533,6 +548,34 @@ mod tests {
         let out = m.run(&i);
         assert_eq!(item(&out), NONE);
         assert_eq!(val(&out, "gap_ms"), &Value::Nil);
+    }
+
+    #[test]
+    fn one_enormous_server_sample_counts_and_one_ordinary_one_does_not() {
+        // Residential exits measured on 22 Dec: one round trip of 511 ms against a 26 ms edge, 444 against 70.
+        for (srv, edge_us) in [(511.0, 26_000), (444.0, 70_000), (599.0, 120_000)] {
+            let out = gap(None, &[srv], Some(edge_us), 0);
+            assert_eq!(item(&out), STRONG, "{srv} vs {edge_us}");
+            assert_eq!(util::num(val(&out, "srv_n")), Some(1.0));
+            assert_eq!(
+                util::num(val(&out, "gap_ms")),
+                Some(srv - f64::from(edge_us) / 1000.0)
+            );
+        }
+        // The line is 300 extra ms, inclusive; just under it is not judged at all.
+        assert_eq!(item(&gap(None, &[320.0], Some(20_000), 0)), STRONG);
+        let under = gap(None, &[319.0], Some(20_000), 0);
+        assert_eq!(item(&under), NONE);
+        assert_eq!(val(&under, "gap_ms"), &Value::Nil);
+        // The CDN-to-origin leg is subtracted first: 511 - 26 - 250 = 235 is ordinary for that origin.
+        assert_eq!(item(&gap(None, &[511.0], Some(26_000), 250)), NONE);
+        assert_eq!(item(&gap(None, &[511.0], Some(26_000), 150)), STRONG);
+        // No edge round trip, or an invalid sample next to a real one: nothing changes.
+        assert_eq!(item(&gap(None, &[511.0], None, 0)), NONE);
+        assert_eq!(
+            item(&gap(None, &[511.0, -1.0, f64::NAN], Some(26_000), 0)),
+            STRONG
+        );
     }
 
     #[test]

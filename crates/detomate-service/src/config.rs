@@ -105,6 +105,10 @@ pub struct NetCfg {
     /// whole milliseconds, read when `client_rtt_header` is absent or invalid in the request
     /// (a CDN reports 0 for the TCP value of a QUIC connection). Same trust as `client_rtt_header`.
     pub client_quic_rtt_header: Option<String>,
+    /// Name of the header (for example `CF-Ray`) that carries the CDN data centre code after its
+    /// last `-`; only the three or four capital letters are kept, as `Signals.colo`, and the rest
+    /// (a per-request id) is dropped. Read only from a peer in `trusted_proxies`. Unset by default.
+    pub colo_header: Option<String>,
     /// Whole milliseconds of round trip between the CDN (or proxy) and this origin, 0 to 5000;
     /// 0 (the default) when the client's connection ends at the origin. `latency_probe` subtracts
     /// it from the gap between the round trip the browser measures (which includes that leg) and
@@ -128,6 +132,7 @@ impl Default for NetCfg {
             vpn_dir: None,
             header_allowlist: Vec::new(),
             client_rtt_header: None,
+            colo_header: None,
             client_quic_rtt_header: None,
             origin_rtt_ms: 0,
         }
@@ -398,6 +403,7 @@ impl Config {
         for (key, h) in [
             ("client_rtt_header", &self.net.client_rtt_header),
             ("client_quic_rtt_header", &self.net.client_quic_rtt_header),
+            ("colo_header", &self.net.colo_header),
         ] {
             if let Some(h) = h
                 && http::HeaderName::from_bytes(h.as_bytes()).is_err()
@@ -445,6 +451,11 @@ impl Config {
             client_quic_rtt_header: self
                 .net
                 .client_quic_rtt_header
+                .as_ref()
+                .map(|h| h.to_ascii_lowercase()),
+            colo_header: self
+                .net
+                .colo_header
                 .as_ref()
                 .map(|h| h.to_ascii_lowercase()),
         })
@@ -500,6 +511,7 @@ mod tests {
             "[net]\nheader_allowlist = [\"bad header\"]",
             "[net]\nclient_rtt_header = \"bad header\"",
             "[net]\nclient_quic_rtt_header = \"\"",
+            "[net]\ncolo_header = \"bad header\"",
             "[net]\norigin_rtt_ms = 5001",
             "[net]\norigin_rtt_ms = -1",
         ] {
@@ -513,8 +525,13 @@ mod tests {
         assert_eq!((c.net.client_rtt_header, c.net.origin_rtt_ms), (None, 0));
         let e = Config::default().edge_config().unwrap();
         assert_eq!(
-            (e.client_rtt_header, e.client_quic_rtt_header),
-            (None, None)
+            (e.client_rtt_header, e.client_quic_rtt_header, e.colo_header),
+            (None, None, None)
+        );
+        let c = Config::from_toml("[net]\ncolo_header = \"CF-Ray\"").unwrap();
+        assert_eq!(
+            c.edge_config().unwrap().colo_header.as_deref(),
+            Some("cf-ray")
         );
         let c = Config::from_toml(
             "[net]\nclient_rtt_header = \"X-Edge-Tcp-Rtt\"\nclient_quic_rtt_header = \"X-Edge-Quic-Rtt\"\norigin_rtt_ms = 25",

@@ -77,3 +77,8 @@ Why proxy and not bot: a real VPN or privacy relay produces the same gap. This d
 
 ## Lead (not a slice)
 Workspace tests, client build, nginx suite, release v0.3.0, the Cloudflare rule on the zone, redeploy, then the live matrix: home direct (stealth refused?), home through `delay-proxy` at 0/60/150 ms (does `gap_ms` track the delay?).
+
+## 4c. Per data centre and one slow sample (v0.5.1)
+Measured 22 Dec through three real residential exits (Sky UK, Comcast US, a South African ISP) with the bot at home in the UK: the gap fired at 90 to 99 ms on the UK exit; the US and ZA exits gave one server-timed round trip of 444 to 599 ms (the 1.2 s ping budget fits no more), against edge round trips of 12 to 120 ms. And a real visitor on a South African mobile network showed a 118 ms gap with no proxy at all: the Cloudflare-edge-to-origin leg grows with the visitor's distance from the origin, so a flat 80 ms is not a proxy test on a CDN. Two changes:
+1. `Signals.colo` records the data centre (service-protocol.md, `net.colo_header`), so the normal gap per data centre can be learned from real visitors and only gaps above it flagged. NOT built: the per data centre calibration itself.
+2. `latency_probe`: with exactly one server-timed round trip the gap is judged only when it is at least 300 ms beyond `origin_rtt_ms` (`GAP_SINGLE_MS`), at the strong strength; with two or more the thresholds are as before. Without an edge round trip, or below 300 ms, one sample still gives no gap.

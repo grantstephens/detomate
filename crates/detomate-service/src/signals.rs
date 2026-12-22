@@ -37,6 +37,8 @@ pub struct EdgeConfig {
     /// Lower-case name of the header with the client's QUIC round trip, read only when the TCP
     /// header is absent or invalid (a CDN reports 0 for QUIC connections in the TCP field).
     pub client_quic_rtt_header: Option<String>,
+    /// Lower-case header whose last `-` suffix is the CDN data centre code (`CF-Ray`). Trusted peer only.
+    pub colo_header: Option<String>,
 }
 
 /// What the HTTP layer knows about one request.
@@ -152,6 +154,11 @@ pub fn extract(cfg: &EdgeConfig, req: &RequestMeta<'_>, asn: &dyn AsnDb) -> Extr
             .flatten()
     });
 
+    // The CDN data centre, from the trusted proxy's header: only the letters after the last `-`.
+    signals.colo = peer_trusted
+        .then(|| colo_from_header(cfg, req.headers))
+        .flatten();
+
     signals.ip = Some(client_ip.to_string());
     signals.ua = req
         .headers
@@ -162,6 +169,7 @@ pub fn extract(cfg: &EdgeConfig, req: &RequestMeta<'_>, asn: &dyn AsnDb) -> Extr
         if name.starts_with(EDGE_HEADER)
             || cfg.client_rtt_header.as_deref() == Some(name.as_str())
             || cfg.client_quic_rtt_header.as_deref() == Some(name.as_str())
+            || cfg.colo_header.as_deref() == Some(name.as_str())
             || signals.hdr.contains_key(&name)
         {
             continue;
@@ -208,6 +216,17 @@ fn client_rtt_from_headers(cfg: &EdgeConfig, headers: &HeaderMap) -> Option<u32>
             let ms = rtt_header_ms(single(headers, name)?)?;
             Some(ms * 1000)
         })
+}
+
+/// The data centre code of a `CF-Ray`-style value (`8a1b2c3d4e5f6071-LHR`): the three or four ASCII
+/// letters after the last `-`, upper-cased. Anything else (no `-`, digits, a longer tail, a
+/// duplicated header) is `None`, so a per-request id can never be stored.
+fn colo_from_header(cfg: &EdgeConfig, headers: &HeaderMap) -> Option<String> {
+    let value = single(headers, cfg.colo_header.as_ref()?)?;
+    let text = std::str::from_utf8(value.as_bytes()).ok()?.trim();
+    let tail = text.rsplit_once('-')?.1;
+    let ok = (3..=4).contains(&tail.len()) && tail.bytes().all(|b| b.is_ascii_alphabetic());
+    ok.then(|| tail.to_ascii_uppercase())
 }
 
 /// A decimal integer of whole milliseconds within `CLIENT_RTT_MS`; no sign, no spaces inside.
@@ -1172,5 +1191,65 @@ mod tests {
         assert!(rtt.is_some_and(|r| r < 5_000_000), "{rtt:?}");
         let file = std::fs::File::open("/dev/null").unwrap();
         assert_eq!(tcp_rtt_us(file.as_raw_fd()), None, "not a socket");
+    }
+
+    #[test]
+    fn the_colo_is_the_letters_after_the_last_dash_of_a_trusted_peers_header() {
+        let hmb = |pairs: &[(&str, &str)]| {
+            hm(&pairs
+                .iter()
+                .map(|(k, v)| (*k, v.as_bytes()))
+                .collect::<Vec<_>>())
+        };
+        let cfg = EdgeConfig {
+            colo_header: Some("cf-ray".into()),
+            trusted_proxies: vec!["10.0.0.0/8".parse().unwrap()],
+            ..EdgeConfig::default()
+        };
+        let colo =
+            |peer: &str, pairs: &[(&str, &str)]| run(&cfg, peer, &hmb(pairs), None).signals.colo;
+        assert_eq!(
+            colo("10.0.0.5", &[("cf-ray", "8a1b2c3d4e5f6071-LHR")]),
+            Some("LHR".into())
+        );
+        assert_eq!(
+            colo("10.0.0.5", &[("cf-ray", "8a1b-jnb")]),
+            Some("JNB".into())
+        );
+        // Not a colo: no dash, digits, too short or long, empty, a plain request id.
+        for bad in [
+            "8a1b2c3d4e5f6071",
+            "8a1b-LH",
+            "8a1b-LHRXX",
+            "8a1b-L1R",
+            "8a1b-",
+            "-",
+            "",
+        ] {
+            assert_eq!(colo("10.0.0.5", &[("cf-ray", bad)]), None, "{bad}");
+        }
+        // A client that is not a trusted proxy cannot set it; a duplicated header is ambiguous.
+        assert_eq!(colo("198.51.100.9", &[("cf-ray", "8a1b-LHR")]), None);
+        let mut dup = hmb(&[("cf-ray", "8a1b-LHR")]);
+        dup.append("cf-ray", "8a1b-AMS".parse().unwrap());
+        assert_eq!(run(&cfg, "10.0.0.5", &dup, None).signals.colo, None);
+        // Off by default, and the ray id is never copied into `hdr`, even when allowlisted.
+        let off = EdgeConfig {
+            colo_header: None,
+            ..cfg.clone()
+        };
+        assert_eq!(
+            run(&off, "10.0.0.5", &hmb(&[("cf-ray", "8a1b-LHR")]), None)
+                .signals
+                .colo,
+            None
+        );
+        let allow = EdgeConfig {
+            header_allowlist: vec!["cf-ray".into()],
+            ..cfg
+        };
+        let s = run(&allow, "10.0.0.5", &hmb(&[("cf-ray", "8a1b-LHR")]), None).signals;
+        assert!(s.hdr.is_empty(), "{:?}", s.hdr);
+        assert_eq!(s.colo, Some("LHR".into()));
     }
 }

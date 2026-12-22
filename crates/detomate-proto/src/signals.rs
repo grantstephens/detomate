@@ -97,6 +97,12 @@ pub struct Signals {
     /// ISO 3166 country code.
     #[serde(default)]
     pub cc: Option<String>,
+    /// The CDN data centre that served the visitor, from a trusted proxy's header (Cloudflare's
+    /// `CF-Ray` suffix, for example `LHR`): three or four capital letters. The round trip between
+    /// a CDN and the origin depends on it, so the transport gap has to be judged per data centre.
+    /// Absent in older lines and without `net.colo_header`.
+    #[serde(default)]
+    pub colo: Option<String>,
     /// Reverse DNS name.
     #[serde(default)]
     pub ptr: Option<String>,
