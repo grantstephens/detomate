@@ -75,11 +75,12 @@ mode = "on"
 # two stealth plugins; not yet seen on a real GPU, so the record of the prod instance is the check.
 [engine.modules.render_consistency]
 mode = "on"
-# gl_signature: 8 random WebGL readings per visit against a software renderer's table. The table is
-# from one software-only machine; it flips to "on" after real-GPU data (the /physics/ page dumps it)
-# shows it does not misfire.
+# gl_signature: 8 random WebGL readings per visit (3 of them from the anchor set, see
+# docs/contracts/randomness.md) against a software renderer's table. "on" since real-GPU data (a phone's
+# Mali-G715, a desktop's Radeon 780M, via the /physics/ page) showed neither can match every asked limit.
+# Weight 0.4, cap 0.6: it cannot refuse alone.
 [engine.modules.gl_signature]
-mode = "record"
+mode = "on"
 
 # Record only. latency_probe and upload_vs_network: their bands are not verified yet.
 [engine.modules.latency_probe]

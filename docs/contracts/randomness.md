@@ -58,7 +58,7 @@ Stage `Probe`, needs `ClientScript`, feeds `[Bot]`, weight 0.4, cap 0.6 (the sco
 `NoAnswer` when the payload is absent or no `g` reading is usable. `val` always carries: `r`, `n`, `m`, `mm` (number of mismatching indices between realms), `asked_g`, `asked_s`, `g` (page readings), `s` (page scene hashes), `ws` (worker scene hashes) so the record keeps everything for later reference building.
 
 ## 6. Config
-`crates/detomate-modules` registers `gl_signature` (default mode `record`). `deploy/detomate.prod.toml` and `demo/detomate.toml`: `[engine.modules.gl_signature] mode = "record"`. `deploy/detomate.guard.toml`: `mode = "record"` with a comment that it flips to `on` after real-GPU data. A module that is not mentioned must still load (existing defaults rule).
+`crates/detomate-modules` registers `gl_signature` (default mode `record`). `deploy/detomate.prod.toml` and `demo/detomate.toml`: `[engine.modules.gl_signature] mode = "record"`. `deploy/detomate.guard.toml`: `mode = "on"` since v0.4.3 (after the stratified draw and real-GPU data from two devices); the main site stays `record`. A module that is not mentioned must still load (existing defaults rule).
 
 ## 7. Physics page
 `/physics/` output gains `pool` (all 25 readings from the page, `readPool(create, [0..24])`) and `scenes` (an array of 64 hashes, scene 0..63, from the page) next to the existing fields, so real devices give the reference values. `site/src/assets/glpool.js` is a byte-identical copy of `client/src/glpool.js` (a client test asserts equality); `physics.js` loads it as an ES module (`<script type="module">`), nothing is sent anywhere.
