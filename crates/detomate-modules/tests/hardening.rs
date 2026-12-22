@@ -256,13 +256,10 @@ fn real_gpus_are_never_taken_for_software_under_any_stratified_draw() {
         },
     );
     let mut draws = 0;
-    for a in 0..8 {
-        for b in (a + 1)..8 {
-            for c in (b + 1)..8 {
-                let asked: Vec<u32> = [ANCHORS[a], ANCHORS[b], ANCHORS[c]]
-                    .into_iter()
-                    .chain(SHARED)
-                    .collect();
+    for (a, &xa) in ANCHORS.iter().enumerate() {
+        for (b, &xb) in ANCHORS.iter().enumerate().skip(a + 1) {
+            for &xc in ANCHORS.iter().skip(b + 1) {
+                let asked: Vec<u32> = [xa, xb, xc].into_iter().chain(SHARED).collect();
                 for (name, device) in [
                     ("phone", &phone as &dyn Fn(u32) -> &'static str),
                     ("desktop", &desktop),
