@@ -209,6 +209,81 @@ fn gl_signature_refuses_a_spoofed_renderer_over_software_limits_only_when_on() {
     assert_eq!(bot_evidence(&s), 0.0, "{s:?}");
 }
 
+/// The two real GPUs recorded through `/physics/` on 22 Dec (a phone's Mali-G715, a desktop's Radeon 780M).
+/// The service asks every probe at least three of the readings below (`Profile::G_ANCHORS`); both devices
+/// report all eight differently from SwiftShader, so with the five readings they share with it as the rest
+/// of the draw (the worst case) they still never match every answered limit.
+#[test]
+fn real_gpus_are_never_taken_for_software_under_any_stratified_draw() {
+    const ANCHORS: [u32; 8] = [2, 3, 4, 10, 11, 12, 21, 22];
+    const SHARED: [u32; 5] = [6, 7, 8, 9, 13];
+    let phone = |i: u32| match i {
+        2 => "32768",
+        3 | 4 => "1024",
+        10 => "1,4095.9375",
+        11 => "1,1024",
+        12 => "65536,65536",
+        21 => "8192",
+        22 => "4096",
+        6 => "16",
+        7 | 8 => "32",
+        9 => "64",
+        13 => "4",
+        _ => unreachable!(),
+    };
+    let desktop = |i: u32| match i {
+        2 => "16384",
+        3 | 4 => "1024",
+        10 => "1,2048",
+        11 => "1,2048",
+        12 => "16384,16384",
+        21 => "8192",
+        22 => "4096",
+        6 => "16",
+        7 | 8 => "32",
+        9 => "64",
+        13 => "4",
+        _ => unreachable!(),
+    };
+    let r = record("home_phone_probe");
+    let mut on = guard();
+    on.modules.insert(
+        "gl_signature".into(),
+        ModuleCfg {
+            mode: Mode::On,
+            w: None,
+            cap: None,
+        },
+    );
+    let mut draws = 0;
+    for a in 0..8 {
+        for b in (a + 1)..8 {
+            for c in (b + 1)..8 {
+                let asked: Vec<u32> = [ANCHORS[a], ANCHORS[b], ANCHORS[c]]
+                    .into_iter()
+                    .chain(SHARED)
+                    .collect();
+                for (name, device) in [
+                    ("phone", &phone as &dyn Fn(u32) -> &'static str),
+                    ("desktop", &desktop),
+                ] {
+                    let limits: Vec<(u32, &str)> = asked.iter().map(|&i| (i, device(i))).collect();
+                    let mut cli = r.cli.clone();
+                    cli.insert(
+                        "gl_signature".into(),
+                        gl_payload("ANGLE (real GPU)", &limits),
+                    );
+                    let (s, _) = run(&on, r.stage, &r.sig, &cli);
+                    let gl = s.reasons.iter().find(|x| x.m == "gl_signature").unwrap();
+                    assert_eq!(gl.eff, 0.0, "{name} {asked:?}: {gl:?}");
+                }
+                draws += 1;
+            }
+        }
+    }
+    assert_eq!(draws, 56);
+}
+
 #[test]
 fn a_recorded_home_phone_passes_the_probe() {
     let cfg = guard();

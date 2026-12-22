@@ -61,21 +61,44 @@ pub struct Profile {
 impl Profile {
     const G_POOL: u8 = 25;
     const G_ASKED: usize = 8;
+    /// Pool readings that every real GPU measured so far (a phone's Mali-G715, a desktop's Radeon 780M)
+    /// reports differently from SwiftShader; every profile asks at least [`Self::G_ANCHORED`] of them, so a
+    /// real device cannot draw eight limits that all match the software signature. See
+    /// `docs/contracts/randomness.md` section 2.
+    pub const G_ANCHORS: [u8; 8] = [2, 3, 4, 10, 11, 12, 21, 22];
+    /// How many of [`Self::G_ANCHORS`] each profile includes.
+    pub const G_ANCHORED: usize = 3;
     const S_POOL: u8 = 64;
     const S_ASKED: usize = 2;
 
     /// A fresh profile from the operating system RNG.
     pub fn random() -> Self {
         Self {
-            g: pick(Self::G_POOL, Self::G_ASKED),
+            g: Self::draw_g(),
             s: pick(Self::S_POOL, Self::S_ASKED),
         }
     }
 }
 
-/// `n` distinct values of `0..pool`, ascending (a partial Fisher-Yates shuffle).
+impl Profile {
+    /// 8 distinct readings of the pool, ascending: [`Self::G_ANCHORED`] of the anchors, the rest drawn from
+    /// everything that is left.
+    fn draw_g() -> Vec<u8> {
+        let mut g = pick_from(Self::G_ANCHORS.to_vec(), Self::G_ANCHORED);
+        let rest: Vec<u8> = (0..Self::G_POOL).filter(|i| !g.contains(i)).collect();
+        g.extend(pick_from(rest, Self::G_ASKED - Self::G_ANCHORED));
+        g.sort_unstable();
+        g
+    }
+}
+
+/// `n` distinct values of `0..pool`, ascending.
 fn pick(pool: u8, n: usize) -> Vec<u8> {
-    let mut all: Vec<u8> = (0..pool).collect();
+    pick_from((0..pool).collect(), n)
+}
+
+/// `n` distinct values of `all`, ascending (a partial Fisher-Yates shuffle).
+fn pick_from(mut all: Vec<u8>, n: usize) -> Vec<u8> {
     for i in 0..n {
         let mut raw = [0u8; 4];
         getrandom::fill(&mut raw).expect("operating system RNG unavailable");
@@ -494,6 +517,47 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+
+    #[test]
+    fn every_profile_has_eight_distinct_readings_with_at_least_three_anchors() {
+        let mut seen_non_anchor = HashSet::new();
+        for _ in 0..3000 {
+            let p = Profile::random();
+            assert_eq!(p.g.len(), 8);
+            assert!(p.g.windows(2).all(|w| w[0] < w[1]), "{:?}", p.g);
+            assert!(p.g.iter().all(|&i| i < 25), "{:?}", p.g);
+            let anchors =
+                p.g.iter()
+                    .filter(|i| Profile::G_ANCHORS.contains(i))
+                    .count();
+            assert!(anchors >= 3, "{:?}", p.g);
+            seen_non_anchor.extend(
+                p.g.iter()
+                    .copied()
+                    .filter(|i| !Profile::G_ANCHORS.contains(i)),
+            );
+        }
+        // The rest stays random across the whole pool, and every anchor does get drawn.
+        assert_eq!(seen_non_anchor.len(), 17);
+    }
+
+    #[test]
+    fn the_anchors_are_drawn_evenly_so_a_bot_cannot_skip_one() {
+        let mut count = [0u32; 25];
+        for _ in 0..8000 {
+            for i in Profile::random().g {
+                count[i as usize] += 1;
+            }
+        }
+        for a in Profile::G_ANCHORS {
+            // 3 of 8 anchors plus a chance at the rest: about 3000 of 8000 draws; never anywhere near zero.
+            assert!(
+                count[a as usize] > 2400,
+                "anchor {a}: {}",
+                count[a as usize]
+            );
+        }
+    }
 
     #[test]
     fn ids_are_22_chars_url_safe_and_unique() {

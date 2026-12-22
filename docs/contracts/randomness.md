@@ -13,7 +13,7 @@ Not built, on purpose: random worker URLs and random extra realms (a bot that in
 
 ## 2. Profile (service)
 Chosen when a **probe** (stage 2) challenge is issued (`/check` probe and `/api/start`), with the OS CSPRNG already used for load ids:
-- `g`: 8 distinct integers from `0..=24`, ascending.
+- `g`: 8 distinct integers from `0..=24`, ascending, STRATIFIED (v0.4.2): 3 drawn from the anchors `{2, 3, 4, 10, 11, 12, 21, 22}` (the readings both real GPUs recorded on 22 Dec, a Mali-G715 phone and a Radeon 780M desktop, report differently from SwiftShader), the other 5 from everything left. Without this a real phone was about 1.2% likely, and the desktop two limits from, drawing eight readings that all matched SwiftShader and being taken for a spoofed software renderer. The anchors come from two devices: add to them when more real GPUs are recorded, never remove one a recorded GPU matches SwiftShader on. The draw stays random enough that a bot cannot skip any one anchor (each is asked in about 3 of 8 visits).
 - `s`: 2 distinct integers from `0..=63`, ascending.
 It is stored with the load (the `Load` record), is NOT part of the signed challenge token, and is not issued for the heavy stage. A load without a profile (older state) simply has none.
 
