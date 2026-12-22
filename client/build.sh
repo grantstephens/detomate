@@ -5,7 +5,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dist="$root/client/dist"
-js_budget=39936    # loader.js + worker.js + widget.js + glpool.js, unminified
+js_budget=45056    # loader.js + worker.js + widget.js + glpool.js, unminified
 wasm_budget=81920  # client_bg.wasm
 
 work="$(mktemp -d)"

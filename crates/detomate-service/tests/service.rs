@@ -517,6 +517,35 @@ async fn hosting_network_gets_an_interstitial_with_the_challenge() {
         assert!(html.contains(&needle), "missing {needle}\n{html}");
     }
     assert!(!html.contains("<2>"), "return path must be escaped");
+    assert!(
+        html.contains("Protected by <a href=\"https://github.com/grantstephens/detomate\""),
+        "the credit line is on by default\n{html}"
+    );
+}
+
+#[tokio::test]
+async fn the_credit_line_can_be_removed_and_nothing_else_changes() {
+    async fn page(toml: &str) -> String {
+        let env = Env::new(toml);
+        env.get(
+            "/__detomate/check",
+            PROXY,
+            &[
+                ("x-forwarded-for", HOSTING_IP),
+                ("x-forwarded-uri", "/p"),
+                ("user-agent", "python-requests/2.31"),
+            ],
+        )
+        .await
+        .text()
+        .to_owned()
+    }
+    let on = page(HOSTING).await;
+    let off = page(&format!("{HOSTING}\n[service]\ncredit = false\n")).await;
+    assert!(
+        on.contains("dt-credit") && !off.contains("dt-credit") && !off.contains("Protected by")
+    );
+    assert!(off.contains("Checking your browser") && off.contains("detomate-challenge"));
 }
 
 #[tokio::test]

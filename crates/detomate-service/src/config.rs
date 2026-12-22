@@ -47,6 +47,8 @@ pub struct ServiceCfg {
     /// answer travel on different connections and can arrive in either order; without a grace an
     /// honest client that was overtaken would be marked as never having fetched it.
     pub hidden_grace_ms: u64,
+    /// Show a small "Protected by Detomate" line on the interstitial page. Set to `false` to remove it.
+    pub credit: bool,
 }
 
 impl Default for ServiceCfg {
@@ -62,6 +64,7 @@ impl Default for ServiceCfg {
             admin_token: None,
             max_loads: 20_000,
             hidden_grace_ms: 1000,
+            credit: true,
         }
     }
 }

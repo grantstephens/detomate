@@ -8,6 +8,7 @@ import {
   b64uDecode,
   errorBody,
   heavyBody,
+  El,
   interstitialDoc,
   interstitialCfg,
   loader,
@@ -222,6 +223,41 @@ test('refuse renders a message in the status element and nothing else happens', 
   assert.match(statusOf(w.doc).textContent, /not granted/);
   assert.deepEqual(w.server.log.map((e) => e.path), [`${P}/api/start`], 'no hidden request, no solving');
   assert.equal(w.form.querySelectorAll('input').length, 0);
+});
+
+const stepsOf = (doc) => doc.querySelector('[class="dt-steps"]').children.map((li) => li.getAttribute('data-state'));
+const boxOf = (doc) => doc.querySelector('[class="dt-box"]');
+
+test('interstitial: the progress list shows what is being checked and ends with every step done', async () => {
+  const a = interstitial();
+  assert.equal(await run(interstitialCfg(), a.env), 'pass');
+  assert.deepEqual(stepsOf(a.document), ['done', 'done', 'done']);
+  assert.equal(boxOf(a.document).getAttribute('data-p'), '4');
+  assert.equal(boxOf(a.document).getAttribute('data-outcome'), null);
+  assert.equal(a.document.body.querySelectorAll('[aria-current="step"]').length, 0, 'nothing is still running');
+  assert.match(statusOf(a.document).textContent, /Done/);
+});
+
+test('interstitial: a heavy stage adds its own step; a refusal stops the bar where it was and marks the running step', async () => {
+  const heavy = interstitial({ answers: [[200, heavyBody()]] });
+  assert.equal(await run(interstitialCfg(), heavy.env), 'pass');
+  assert.deepEqual(stepsOf(heavy.document), ['done', 'done', 'done', 'done']);
+  assert.match(heavy.document.querySelector('[class="dt-steps"]').children[3].children[1].children[0].textContent, /larger puzzle/i);
+
+  const refused = interstitial({ answers: [[200, { v: 1, next: 'refuse' }]] });
+  const lead = refused.document.querySelector('main').appendChild(new El('p'));
+  lead.setAttribute('class', 'lead');
+  assert.equal(await run(interstitialCfg(), refused.env), 'refuse');
+  assert.equal(refused.document.querySelector('[class="lead"]'), null, 'the reassurance is gone from a refusal');
+  assert.equal(boxOf(refused.document).getAttribute('data-outcome'), 'refused');
+  assert.deepEqual(stepsOf(refused.document), ['done', 'done', 'stopped'], 'the step that was running is the one that stopped');
+  assert.notEqual(boxOf(refused.document).getAttribute('data-p'), '4');
+});
+
+test('a widget has no progress list: only the interstitial shows one', async () => {
+  const w = widget({ start: passBody() });
+  assert.equal(await run(widgetCfg(w.script), w.env), 'pass');
+  assert.equal(boxOf(w.doc), null);
 });
 
 test('immediate pass from /api/start skips the probe', async () => {

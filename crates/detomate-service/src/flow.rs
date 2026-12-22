@@ -1751,6 +1751,11 @@ impl Flow {
             .unwrap_or_default()
             .replace('<', "\\u003c");
         let continue_url = format!("{p}/continue?l={load}&r={}", percent_encode(return_path));
+        let credit = if self.config.service.credit {
+            r#"<p class="dt-credit">Protected by <a href="https://github.com/grantstephens/detomate" rel="noopener">Detomate</a></p>"#
+        } else {
+            ""
+        };
         render(
             INTERSTITIAL,
             &[
@@ -1760,6 +1765,7 @@ impl Flow {
                 ("continue_url", &continue_url),
                 ("challenge", &challenge),
                 ("return_path", return_path),
+                ("credit", credit),
             ],
         )
     }

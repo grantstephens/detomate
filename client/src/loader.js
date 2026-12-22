@@ -19,6 +19,7 @@ const UP_MIN = 16384; // a chunk that would be smaller ends the upload
 const UP_CHUNKS_MAX = 16;
 const UP_BUDGET_MS = 1500; // when the server names no budget
 const UP_SHARE = 0.5; // a chunk is sized to use at most this share of the time left
+const DONE_PAUSE_MS = 450; // the interstitial shows every step ticked this long before it moves on
 const UP_GRACE_MS = 400; // a chunk is aborted this long after the budget has run out
 const HW_BUDGET_MS = 60; // hard stop for the hardware probes: the remaining ones are skipped
 const RENDER_STOP_MS = 400; // hard stop for a Worker's answer (render_consistency and gl_signature)
@@ -468,7 +469,7 @@ function credentialsOf(cfg) {
 }
 
 /** One challenge -> answer (-> heavy) round trip. Returns a validated `pass|gate|refuse` response. */
-async function attempt(cfg, env) {
+async function attempt(cfg, env, ui) {
   let ch;
   if (cfg.mode === 'interstitial') {
     const el = env.document.getElementById('detomate-challenge');
@@ -483,6 +484,7 @@ async function attempt(cfg, env) {
   ch = checkNext(ch);
   if (ch.next !== 'probe') return ch;
 
+  ui.stage('look');
   const wasm = init();
   wasm.catch(() => {}); // surfaced when awaited below
   // Before the hidden request and the solve: no CPU contention, bracket unchanged.
@@ -501,6 +503,7 @@ async function attempt(cfg, env) {
   if (gl) sig.gl_signature = gl;
   const s0 = new TextEncoder().encode(JSON.stringify(sig));
   await wasm;
+  ui.stage('solve');
   const signalsHash = sha256(s0);
   // Fired right before the solve starts: the server brackets the solve between this
   // hit and the answer, and its timing is evidence in its own right.
@@ -522,6 +525,7 @@ async function attempt(cfg, env) {
     signalsHash,
   });
   const s1 = { clock_tz_consistency: { ts1: env.dateNow(), p1: env.perfNow() } };
+  ui.stage('send');
   const answer = await postJson(
     env,
     cfg.origin + ch.api,
@@ -530,6 +534,7 @@ async function attempt(cfg, env) {
   );
   const next = checkNext(answer, true);
   if (next.next !== 'heavy') return next;
+  ui.stage('heavy');
 
   // Heavy stage: memory-hard puzzle bound to a zero signals hash, in the worker.
   const creds = credentialsOf(cfg);
@@ -551,6 +556,82 @@ async function attempt(cfg, env) {
   return checkNext(heavy);
 }
 
+/** The stages the interstitial shows, in order. `heavy` is only added when the server asks for it. */
+const STEPS = {
+  look: ['Looking at your browser', 'Screen, clock, graphics and a few timing checks.'],
+  solve: ['Solving a small puzzle', 'A short calculation: cheap for one real browser, costly for a bot making thousands of requests.'],
+  send: ['Sending the answer', 'Your browser reports what it found.'],
+  heavy: ['A larger puzzle', 'The first check was not conclusive, so this one is bigger and comes with a short upload test.'],
+};
+const STEP_ORDER = ['look', 'solve', 'send', 'heavy'];
+
+/** The progress list under the interstitial's status line. Absent (a no-op) outside the interstitial. */
+function makeSteps(doc, after) {
+  const box = doc.createElement('div');
+  box.setAttribute('class', 'dt-box');
+  box.setAttribute('data-p', '0');
+  const bar = doc.createElement('div');
+  bar.setAttribute('class', 'dt-bar');
+  bar.appendChild(doc.createElement('i'));
+  const list = doc.createElement('ol');
+  list.setAttribute('class', 'dt-steps');
+  list.setAttribute('aria-label', 'Progress');
+  box.appendChild(bar);
+  box.appendChild(list);
+  after.parentNode.insertBefore(box, after.nextSibling);
+  const items = {};
+  const add = (name) => {
+    const li = doc.createElement('li');
+    li.setAttribute('data-state', 'todo');
+    const mark = doc.createElement('span');
+    mark.setAttribute('class', 'dt-mark');
+    mark.setAttribute('aria-hidden', 'true');
+    const body = doc.createElement('span');
+    const title = doc.createElement('b');
+    title.textContent = STEPS[name][0];
+    const dots = doc.createElement('span');
+    dots.setAttribute('class', 'dt-dots');
+    dots.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < 3; i++) dots.appendChild(doc.createElement('i'));
+    title.appendChild(dots);
+    const what = doc.createElement('small');
+    what.textContent = STEPS[name][1];
+    body.appendChild(title);
+    body.appendChild(what);
+    li.appendChild(mark);
+    li.appendChild(body);
+    list.appendChild(li);
+    items[name] = li;
+  };
+  for (const n of ['look', 'solve', 'send']) add(n);
+  return {
+    /** `look`, `solve`, `send`, `heavy` (active from there), `done`, or an outcome that stopped it. */
+    set(name) {
+      if (name === 'refused' || name === 'failed') {
+        // Stop where it was: keep the finished steps, mark the running one, leave the bar alone.
+        box.setAttribute('data-outcome', name);
+        for (const n of STEP_ORDER) {
+          if (items[n] && items[n].getAttribute('data-state') === 'active') {
+            items[n].setAttribute('data-state', 'stopped');
+            items[n].setAttribute('aria-current', 'false');
+          }
+        }
+        return;
+      }
+      if (name === 'heavy' && !items.heavy) add('heavy');
+      const shown = STEP_ORDER.filter((n) => items[n]);
+      const at = shown.indexOf(name);
+      shown.forEach((n, i) => {
+        const li = items[n];
+        li.setAttribute('data-state', name === 'done' || i < at ? 'done' : i === at ? 'active' : 'todo');
+        li.setAttribute('aria-current', i === at ? 'step' : 'false');
+      });
+      // The bar: 0 to 3 while a step runs, 4 when everything is done.
+      box.setAttribute('data-p', name === 'done' ? '4' : String(Math.max(0, at)));
+    },
+  };
+}
+
 function makeUi(cfg, env) {
   const doc = env.document;
   let el = cfg.mode === 'interstitial' ? doc.querySelector('[role="status"]') : null;
@@ -569,7 +650,17 @@ function makeUi(cfg, env) {
     if (extra) extra.remove();
     extra = null;
   };
+  const steps = cfg.mode === 'interstitial' ? makeSteps(doc, el) : null;
   return {
+    /** Move the interstitial's progress list to `name`; nothing outside the interstitial. */
+    stage(name) {
+      if (!steps) return;
+      steps.set(name);
+      if (STEPS[name]) {
+        clear();
+        el.textContent = STEPS[name][0] + '\u2026';
+      }
+    },
     status(text) {
       clear();
       el.textContent = text;
@@ -630,12 +721,13 @@ export async function run(cfg, env, ui = makeUi(cfg, env)) {
   for (let restarts = 0; ; restarts++) {
     let next;
     try {
-      next = await attempt(cfg, env);
+      next = await attempt(cfg, env, ui);
     } catch (e) {
       const code = e instanceof Failure ? e.code : 'solver';
       // A replayed or expired embedded challenge cannot be redeemed again.
       const restartable = interstitial ? code === 'bad_solution' : RESTARTABLE.includes(code);
       if (restartable && restarts < MAX_RESTARTS) continue;
+      ui.stage('failed');
       ui.retry(
         code === 'timeout' ? 'The check took too long.' : 'The check did not complete.',
         again,
@@ -647,6 +739,10 @@ export async function run(cfg, env, ui = makeUi(cfg, env)) {
       // blocked page and not a check that seems to be stuck.
       const heading = interstitial ? env.document.querySelector('h1') : null;
       if (heading) heading.textContent = 'Access not granted';
+      // "It takes a few seconds and needs nothing from you" would be wrong under a refusal.
+      const lead = interstitial ? env.document.querySelector('[class="lead"]') : null;
+      if (lead) lead.remove();
+      ui.stage('refused');
       ui.status('Access was not granted for this request.');
       return 'refuse';
     }
@@ -656,6 +752,7 @@ export async function run(cfg, env, ui = makeUi(cfg, env)) {
         return 'failed';
       }
       if (interstitial) {
+        ui.stage('done');
         ui.status('Continuing\u2026');
         env.location.assign(next.url);
       } else {
@@ -664,7 +761,10 @@ export async function run(cfg, env, ui = makeUi(cfg, env)) {
       return 'gate';
     }
     if (interstitial) {
+      ui.stage('done');
       ui.status('Done. Continuing\u2026');
+      // A beat with every step ticked, so a fast check is still seen to finish.
+      await new Promise((r) => env.setTimeout(r, DONE_PAUSE_MS));
       env.location.replace(isPath(cfg.ret) ? cfg.ret : '/');
     } else {
       writeField(cfg, env, next);

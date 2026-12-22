@@ -24,6 +24,7 @@ Anything you leave out takes its default. The sections are `[service]`, `[net]`,
 | `cookie_secure` | `true` | Add `Secure` to the `detomate_pass` cookie. Set `false` only for plain-HTTP testing. |
 | `admin_token` | not set | Bearer token for `<prefix>/admin/mix`. While unset, that endpoint answers `404`. If set, it must not be empty. |
 | `max_loads` | `20000` | How many in-flight checks the service remembers. When full, the oldest is dropped. Must be above zero. |
+| `credit` | `true` | Show a small "Protected by Detomate" line (a link to the project) at the bottom of the check page. Set `false` to remove it. |
 | `hidden_grace_ms` | `1000` | How long an answer may wait for the matching hidden-URL request, which travels on another connection and can arrive second. `0` means do not wait. |
 
 ## `[net]`
