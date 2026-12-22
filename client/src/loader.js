@@ -13,6 +13,7 @@ const DEADLINE_MS = 30000; // overall limit for solving
 const REQUEST_TIMEOUT_MS = 15000;
 const PING_MAX = 6; // latency pings before the solve
 const PING_BUDGET_MS = 1200; // wall time after which no further ping starts
+const PING_SECOND_MAX_MS = 3000; // ...except the second ping, which is sent unless the first took longer than this
 const UP_MAX = 4194304; // most bytes the upload test may send in total
 const UP_RAMP = [32768, 65536, 131072, 262144]; // planned chunk sizes; the last repeats
 const UP_MIN = 16384; // a chunk that would be smaller ends the upload
@@ -341,7 +342,11 @@ async function postJson(env, url, body, credentials) {
 async function pingRtts(env, url) {
   const rtts = [];
   const start = env.perfNow();
-  for (let i = 0; i < PING_MAX && (i === 0 || env.perfNow() - start < PING_BUDGET_MS); i++) {
+  // The server times the gap between two pings' arrivals, so a slow path (a distant proxy: 1.5 s round trips) must
+  // still get a second ping or the server has nothing to measure: it is sent unless the first took over 3 s.
+  for (let i = 0; i < PING_MAX; i++) {
+    const elapsed = env.perfNow() - start;
+    if (i > 0 && elapsed >= PING_BUDGET_MS && !(i === 1 && elapsed < PING_SECOND_MAX_MS)) break;
     const ctl = new AbortController();
     const timer = env.setTimeout(() => ctl.abort(), REQUEST_TIMEOUT_MS);
     try {

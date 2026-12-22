@@ -467,6 +467,16 @@ test('pings: the 1200 ms budget stops the loop (slow link does 2)', async () => 
   assert.ok(rtts.every((r) => r >= 650));
 });
 
+test('pings: a slow path still gets a second ping (the server times the gap between two), a very slow one does not', async () => {
+  const slow = widget({ start: probe({ ping: pingPath }), pingDelay: 1600 });
+  assert.equal(await run(widgetCfg(slow.script), slow.env), 'pass');
+  assert.equal(slow.server.pings().length, 2, 'past the 1.2 s budget after the first, but under 3 s: one more');
+  assert.equal(s0Of(slow).latency_probe.rtts.length, 2);
+  const vslow = widget({ start: probe({ ping: pingPath }), pingDelay: 3200 });
+  assert.equal(await run(widgetCfg(vslow.script), vslow.env), 'pass');
+  assert.equal(vslow.server.pings().length, 1, 'a first ping over 3 s ends the loop');
+});
+
 test('pings: a failed ping ends the loop; the stage still passes', async () => {
   for (const pingStatus of [0, 500]) {
     const t = widget({ start: probe({ ping: pingPath }), pingStatus });

@@ -32,10 +32,10 @@ const MIN_SAMPLES: usize = 3;
 const GAP_MIN_SAMPLES: usize = 2;
 /// A path whose round trips are slower than the 1.2 s ping budget allows two of (a residential exit
 /// 500+ ms away) leaves ONE server-timed round trip. That is judged only when it alone is far beyond
-/// anything a long ordinary path explains: this many extra milliseconds (beyond `origin_rtt_ms`).
+/// anything a long ordinary path explains: this many extra milliseconds (beyond the data centre's leg).
 /// Measured 22 Dec through residential exits in the US and South Africa: 445 to 600 ms against edge
 /// round trips of 12 to 120 ms. UNVERIFIED on real humans with bad links; the strength is the strong one.
-const GAP_SINGLE_MS: f64 = 300.0;
+const GAP_SINGLE_MS: f64 = 200.0;
 /// With NO server-timed round trip at all (the path is so slow that not even one ping came back inside
 /// the ping budget), the browser's own measurement of the same pings is used instead, at this many extra
 /// milliseconds and the weak strength. It is reported by the client, so a bot could report less: that
@@ -601,7 +601,7 @@ mod tests {
     #[test]
     fn a_gap_needs_two_server_samples_not_three() {
         // One ordinary round trip is too thin; entries dropped as invalid do not count.
-        for srv in [vec![300.0], vec![300.0, -1.0, f64::NAN]] {
+        for srv in [vec![200.0], vec![200.0, -1.0, f64::NAN]] {
             let out = gap(None, &srv, Some(20_000), 0);
             assert_eq!(item(&out), NONE);
             assert_eq!(util::num(val(&out, "client_rtt_ms")), Some(20.0));
@@ -639,14 +639,14 @@ mod tests {
                 Some(srv - f64::from(edge_us) / 1000.0)
             );
         }
-        // The line is 300 extra ms, inclusive; just under it is not judged at all.
-        assert_eq!(item(&gap(None, &[320.0], Some(20_000), 0)), STRONG);
-        let under = gap(None, &[319.0], Some(20_000), 0);
+        // The line is 200 extra ms, inclusive; just under it is not judged at all.
+        assert_eq!(item(&gap(None, &[220.0], Some(20_000), 0)), STRONG);
+        let under = gap(None, &[219.0], Some(20_000), 0);
         assert_eq!(item(&under), NONE);
         assert_eq!(val(&under, "gap_ms"), &Value::Nil);
-        // The CDN-to-origin leg is subtracted first: 511 - 26 - 250 = 235 is ordinary for that origin.
-        assert_eq!(item(&gap(None, &[511.0], Some(26_000), 250)), NONE);
-        assert_eq!(item(&gap(None, &[511.0], Some(26_000), 150)), STRONG);
+        // The CDN-to-origin leg is subtracted first: 511 - 26 - 300 = 185 is ordinary for that origin.
+        assert_eq!(item(&gap(None, &[511.0], Some(26_000), 300)), NONE);
+        assert_eq!(item(&gap(None, &[511.0], Some(26_000), 250)), STRONG);
         // No edge round trip, or an invalid sample next to a real one: nothing changes.
         assert_eq!(item(&gap(None, &[511.0], None, 0)), NONE);
         assert_eq!(
@@ -778,7 +778,7 @@ mod tests {
         // The single-sample and browser-reported rules subtract the same per-data-centre leg.
         let one = |srv: &[f64], cli: &[f64]| item(&at_colo(&table, Some("JNB"), srv, cli, 30_000));
         assert_eq!(one(&[500.0], &[500.0]), STRONG); // 470 - 110 = 360 extra
-        assert_eq!(one(&[400.0], &[400.0]), NONE); // 370 - 110 = 260: ordinary for Johannesburg
+        assert_eq!(one(&[300.0], &[300.0]), NONE); // 270 - 110 = 160: ordinary for Johannesburg
         assert_eq!(one(&[], &[450.0]), WEAK); // 420 - 110 = 310 extra, browser-reported
         assert_eq!(one(&[], &[400.0]), NONE);
     }

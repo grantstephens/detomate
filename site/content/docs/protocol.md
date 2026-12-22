@@ -112,7 +112,7 @@ Set-Cookie: detomate_pass=<note>; Path=/; Max-Age=<pass_ttl_secs>; HttpOnly; Sam
 
 ## Latency pings and the hidden URL
 
-Before it starts solving, the client makes up to six sequential `GET P/ping/<load>` requests, stopping once 1200 ms have passed. The service records each arrival (at most 16 per load); the gaps between arrivals become `srv_rtts` at the answer, measured on the server clock so the client cannot make them smaller than the path allows. Then the client fetches `P/h/<load>` with an `X-Detomate: <load>` header; the service notes whether the request carried script-style headers (`Sec-Fetch-Dest` absent or `empty`).
+Before it starts solving, the client makes up to six sequential `GET P/ping/<load>` requests, stopping once 1200 ms have passed, except that a second ping is always sent unless the first took 3000 ms or more (the server times the gap between two arrivals, so a slow path needs two). The service records each arrival (at most 16 per load); the gaps between arrivals become `srv_rtts` at the answer, measured on the server clock so the client cannot make them smaller than the path allows. Then the client fetches `P/h/<load>` with an `X-Detomate: <load>` header; the service notes whether the request carried script-style headers (`Sec-Fetch-Dest` absent or `empty`).
 
 ## `P/api/heavy` and `P/api/up/<load>`
 
