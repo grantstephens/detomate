@@ -1,0 +1,61 @@
+<svg viewBox="0 0 640 568" role="img" aria-labelledby="flow-t flow-d" xmlns="http://www.w3.org/2000/svg">
+  <title id="flow-t">Three stages, and most visits stop at the first</title>
+  <desc id="flow-d">Schematic, no measured data. A visit enters at the top and passes down through three stages. Stage 1, passive: what the server sees for free, which is the network, headers, TLS and how files are fetched; most visits end here. Stage 2, probe plus small puzzle: a script runs cheap checks and a tiny puzzle that is itself a measurement; this takes a fraction of a second. Stage 3, heavy puzzle plus upload: only if the visit still looks off, a bigger memory-hard puzzle and a short upload test; the price follows the evidence. From each stage a client that looks fine is let in, to the right. A client that still looks off moves down to the next stage, and after stage 3 it is refused or sent to a gate. A client leaves the funnel as soon as its score is low enough and never moves backwards.</desc>
+  <defs>
+    <marker id="flow-ok" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M1 1 L9 5 L1 9 Z" class="f-ok s-none"/>
+    </marker>
+    <marker id="flow-mut" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M1 1 L9 5 L1 9 Z" class="f-muted s-none"/>
+    </marker>
+  </defs>
+
+  <!-- visit -->
+  <rect x="136" y="4" width="100" height="38" rx="19" stroke-width="2" class="f-soft s-muted"/>
+  <text x="186" y="29" text-anchor="middle" font-size="17" font-weight="700" class="f-text">Visit</text>
+  <line x1="186" y1="44" x2="186" y2="64" stroke-width="2" class="s-muted" marker-end="url(#flow-mut)"/>
+
+  <!-- stage 1 -->
+  <rect x="16" y="66" width="340" height="108" rx="8" stroke-width="2" class="f-soft s-accent"/>
+  <text x="32" y="94" font-size="17" font-weight="700" class="f-text">1. Passive</text>
+  <text x="32" y="119" font-size="16" class="f-text">What the server sees for free:</text>
+  <text x="32" y="139" font-size="16" class="f-text">network, headers, TLS,</text>
+  <text x="32" y="159" font-size="16" class="f-text">how files are fetched</text>
+  <line x1="360" y1="100" x2="622" y2="100" stroke-width="3" class="s-ok" marker-end="url(#flow-ok)"/>
+  <text x="376" y="90" font-size="16" font-weight="700" class="f-ok">let in</text>
+  <text x="376" y="128" font-size="16" class="f-muted">Most visits end here</text>
+
+  <line x1="186" y1="176" x2="186" y2="214" stroke-width="2" class="s-muted" marker-end="url(#flow-mut)"/>
+  <text x="202" y="201" font-size="16" class="f-text">still looks off</text>
+
+  <!-- stage 2 -->
+  <rect x="16" y="216" width="340" height="108" rx="8" stroke-width="2" class="f-soft s-accent"/>
+  <text x="32" y="244" font-size="17" font-weight="700" class="f-text">2. Probe + small puzzle</text>
+  <text x="32" y="269" font-size="16" class="f-text">A script runs cheap checks;</text>
+  <text x="32" y="289" font-size="16" class="f-text">a tiny puzzle that is itself</text>
+  <text x="32" y="309" font-size="16" class="f-text">a measurement</text>
+  <line x1="360" y1="250" x2="622" y2="250" stroke-width="3" class="s-ok" marker-end="url(#flow-ok)"/>
+  <text x="376" y="240" font-size="16" font-weight="700" class="f-ok">let in</text>
+  <text x="376" y="278" font-size="16" class="f-muted">A fraction of a second</text>
+
+  <line x1="186" y1="326" x2="186" y2="364" stroke-width="2" class="s-muted" marker-end="url(#flow-mut)"/>
+  <text x="202" y="351" font-size="16" class="f-text">still looks off</text>
+
+  <!-- stage 3 -->
+  <rect x="16" y="366" width="340" height="108" rx="8" stroke-width="2" class="f-soft s-accent"/>
+  <text x="32" y="394" font-size="17" font-weight="700" class="f-text">3. Heavy puzzle + upload</text>
+  <text x="32" y="419" font-size="16" class="f-text">Only if it still looks off:</text>
+  <text x="32" y="439" font-size="16" class="f-text">a bigger memory-hard puzzle</text>
+  <text x="32" y="459" font-size="16" class="f-text">and a short upload test</text>
+  <line x1="360" y1="400" x2="622" y2="400" stroke-width="3" class="s-ok" marker-end="url(#flow-ok)"/>
+  <text x="376" y="390" font-size="16" font-weight="700" class="f-ok">let in</text>
+  <text x="376" y="428" font-size="16" class="f-muted">Price follows</text>
+  <text x="376" y="448" font-size="16" class="f-muted">the evidence</text>
+
+  <line x1="186" y1="476" x2="186" y2="514" stroke-width="2" class="s-muted" marker-end="url(#flow-mut)"/>
+  <text x="202" y="501" font-size="16" class="f-text">still looks off</text>
+
+  <!-- outcome -->
+  <rect x="16" y="516" width="340" height="48" rx="8" stroke-width="2" class="f-soft s-bad"/>
+  <text x="186" y="546" text-anchor="middle" font-size="16" font-weight="700" class="f-bad">Refused or sent to a gate</text>
+</svg>

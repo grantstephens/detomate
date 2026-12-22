@@ -1,6 +1,7 @@
 ---
 title: What is stored
-description: Exactly what this site records about each visit - every field of a record line, an example, what is not stored, and how long it is kept.
+seo_title: "What Detomate stores about each visit"
+description: "Exactly what this site records about each visit: every field of a record line, an example, what is not stored, and how long it is kept."
 section: legal
 order: 10
 ---

@@ -9,6 +9,9 @@
   --accent-text: #ffffff;
   --code-bg: #eef1f5;
   --focus: #b45309;
+  --ok: #1a7f4b;
+  --bad: #b3402a;
+  --warn: #9a6700;
   --measure: 70ch;
   color-scheme: light dark;
 }
@@ -24,6 +27,9 @@
     --accent-text: #0b1220;
     --code-bg: #1b2028;
     --focus: #fbbf24;
+    --ok: #4cc38a;
+    --bad: #ff8a73;
+    --warn: #f0b429;
   }
 }
 
@@ -566,16 +572,6 @@ html.js .no-js-note {
   color: var(--muted);
 }
 
-.cta {
-  display: inline-block;
-  padding: 0.6rem 1.2rem;
-  background: var(--accent);
-  color: var(--accent-text);
-  border-radius: 6px;
-  font-weight: 600;
-  text-decoration: none;
-}
-
 /* print: docs on paper */
 @media print {
   :root {
@@ -622,5 +618,101 @@ html.js .no-js-note {
   pre,
   table {
     break-inside: avoid;
+  }
+}
+
+/* ---- figures: inline SVGs from src/figures, coloured through these classes (the CSP forbids style attributes) ---- */
+.fig {
+  margin: 2rem 0;
+}
+
+.fig svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 46rem;
+  margin: 0 auto;
+  font-family: inherit;
+}
+
+.fig figcaption {
+  max-width: 46rem;
+  margin: 0.6rem auto 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.f-text { fill: var(--text); }
+.f-muted { fill: var(--muted); }
+.f-accent { fill: var(--accent); }
+.f-soft { fill: var(--bg-soft); }
+.f-bg { fill: var(--bg); }
+.f-line { fill: var(--line); }
+.f-ok { fill: var(--ok); }
+.f-bad { fill: var(--bad); }
+.f-warn { fill: var(--warn); }
+.f-none { fill: none; }
+.s-text { stroke: var(--text); }
+.s-muted { stroke: var(--muted); }
+.s-accent { stroke: var(--accent); }
+.s-line { stroke: var(--line); }
+.s-ok { stroke: var(--ok); }
+.s-bad { stroke: var(--bad); }
+.s-warn { stroke: var(--warn); }
+.s-none { stroke: none; }
+.on-accent { fill: var(--accent-text); }
+
+/* ---- home page: calls to action and the open-source band ---- */
+.content .cta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 1.25rem 0;
+}
+
+.btn {
+  display: inline-block;
+  padding: 0.55rem 1.05rem;
+  border: 2px solid var(--accent);
+  border-radius: 8px;
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.btn:hover {
+  background: var(--bg-soft);
+}
+
+.btn.primary {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.btn.primary:hover {
+  filter: brightness(1.1);
+}
+
+.oss {
+  margin: 2rem 0;
+  padding: 0.25rem 1.25rem 1rem;
+  border: 1px solid var(--line);
+  border-left: 5px solid var(--accent);
+  border-radius: 8px;
+  background: var(--bg-soft);
+}
+
+.oss h2 {
+  margin-top: 0.9rem;
+}
+
+.oss h2 {
+  padding-top: 0;
+  border-top: 0;
+}
+
+@media (max-width: 61.99rem) {
+  .home .toc {
+    display: none;
   }
 }

@@ -1,6 +1,7 @@
 ---
 title: Protocol
-description: The HTTP protocol of the Detomate service - endpoints, the Next objects, error codes, headers and limits.
+seo_title: "Detomate service protocol: HTTP API reference"
+description: "The HTTP protocol of the Detomate service: endpoints, the Next objects, error codes, headers and limits."
 section: docs
 order: 50
 ---

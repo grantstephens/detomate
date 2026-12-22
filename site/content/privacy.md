@@ -1,6 +1,7 @@
 ---
 title: Privacy notice
-description: Plain-language privacy notice for this site - what the measurement is for, the legal basis, your opt-out, cookies, and your rights.
+seo_title: "Detomate privacy notice and opt-out"
+description: "Plain-language privacy notice for this site: what the measurement is for, the legal basis, your opt-out, cookies, and your rights."
 section: legal
 order: 20
 ---

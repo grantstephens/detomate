@@ -1752,7 +1752,7 @@ impl Flow {
             .replace('<', "\\u003c");
         let continue_url = format!("{p}/continue?l={load}&r={}", percent_encode(return_path));
         let credit = if self.config.service.credit {
-            r#"<p class="dt-credit">Protected by <a href="https://github.com/grantstephens/detomate" rel="noopener">Detomate</a></p>"#
+            r#"<p class="dt-credit">Protected by <a href="https://detomate.hub13.xyz/" rel="noopener">Detomate</a></p>"#
         } else {
             ""
         };

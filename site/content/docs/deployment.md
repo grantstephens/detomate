@@ -1,6 +1,7 @@
 ---
 title: Deployment
-description: Direct and CDN mode, running behind a reverse proxy and Cloudflare, the upload-test buffering caveat, storage, and upgrade notes.
+seo_title: "Deploy Detomate behind nginx, Caddy or Cloudflare"
+description: "Direct and CDN mode, running behind a reverse proxy and Cloudflare, the upload-test buffering caveat, storage, and upgrade notes."
 section: docs
 order: 60
 ---

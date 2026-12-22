@@ -1,6 +1,7 @@
 ---
 title: Modules
-description: The eleven built-in Detomate modules, what each measures and concludes, and its default weight and cap.
+seo_title: "Detomate modules: the twelve bot-detection checks"
+description: "The twelve built-in Detomate modules, what each measures and concludes, and its default weight and cap."
 section: docs
 order: 40
 ---
@@ -29,11 +30,12 @@ When a module was expected to answer and did not, its **silence** setting decide
 | `hidden_url_timing` | probe | bot | 0.6 | 0.6 | mild |
 | `hardware_probes` | probe | bot | 0.4 | 0.5 | ignore |
 | `render_consistency` | probe | bot | 0.2 | 0.2 | ignore |
+| `gl_signature` | probe | bot | 0.4 | 0.6 | ignore |
 | `latency_probe` | probe | proxy | 0.4 | 0.4 | ignore |
 | `heavy_rate_vs_device` | heavy | bot | 0.6 | 0.6 | ignore |
 | `upload_vs_network` | heavy | proxy | 0.4 | 0.4 | ignore |
 
-Status: all eleven are built and tested. All run in `record` mode by default, and the strengths below are unverified first guesses pending calibration on real traffic. The strengths quoted are the raw confidence between 0 and 1, before the weight.
+Status: all twelve are built and tested. All run in `record` mode by default, and the strengths below are unverified first guesses pending calibration on real traffic. The strengths quoted are the raw confidence between 0 and 1, before the weight.
 
 A note on stages: the passive stage sees only the request. The probe stage adds what the browser reports and the small puzzle. The heavy stage adds the memory-hard puzzle and the upload test.
 
@@ -99,6 +101,16 @@ A note on stages: the passive stage sees only the request. The probe stage adds 
 
 **Concludes** (the strongest applies): the renderer differs, bot 0.9; the platform name differs, 0.7; the vendor differs, 0.6; a WebGL function looks wrapped, 0.5; the core count, language or user agent differs, 0.3; everything comparable agrees, human 0.0 (agreement is what every honest browser shows, so it is not a human-credit module and earns nothing). At weight 0.2 and cap 0.2 the strongest finding is 0.18 nats: alone it is enough to stop a client that is otherwise clean from passing the probe (the pass line is 0.15 nats of bot evidence), and the weakest (0.06) is not. The numbers come from one software-only machine and are unverified on real GPUs, Safari, Firefox and Brave. Privacy modes that spoof only some browser values in some contexts (Firefox's resist-fingerprinting, Brave's farbling) can cause a false finding, which is why the core count, language and user agent weigh least. A tool that also patches the worker passes.
 
+## `gl_signature` (probe)
+
+**Measures** a random set of the graphics driver's limits, so that a client cannot know in advance what it will be asked. For each visit the server picks 8 of 25 limits (the largest texture size, the number of shader inputs, shader precision, the supported extensions and similar; three of the eight always come from a set where real graphics cards differ from software renderers) and 2 of 64 small test drawings. The browser reports the limits from the page and from a worker, and a hash of each drawing.
+
+**Concludes** (the strongest applies): a limit differs between the page and the worker, bot 0.5; every limit it was asked equals what a software renderer (SwiftShader) reports, with at least five answered, and the browser claims a real graphics card, bot 0.6; the same but it names no renderer at all, 0.5; a browser that says it is a software renderer and is one, or anything else, human 0.0 (a datapoint, no credit, because a client can supply these values itself). At weight 0.4 and cap 0.6 it cannot refuse a visitor alone. The drawing hashes are recorded but not scored: there is no reference table yet, and two real devices checked so far (a phone and a desktop graphics card) shared none of them.
+
+**Why it exists.** Stealth plugins and patched browsers rewrite the renderer string in the page and in the worker, but they run on whatever graphics stack the machine has, and a cloud machine without a GPU renders in software. Claiming a hardware card while reporting a software renderer's limits is hard to hide across all 25 readings.
+
+**Limits.** The software table comes from one Chrome version on one software renderer. A bot with a real GPU is not caught by this. A visitor on a virtual machine whose browser masks the renderer could be flagged. It runs in `record` mode by default; the test page on this site has it on.
+
 ## `latency_probe` (probe)
 
 **Measures** the round-trip time of up to six sequential pings, timed by the server (gaps between arrivals) and by the client.
@@ -119,4 +131,4 @@ A note on stages: the passive stage sees only the request. The probe stage adds 
 
 ## Writing your own
 
-The modules are Rust types implementing the `Module` trait in `detomate-core`. The service runs exactly the eleven built-in modules above; running a custom one means changing the service's source. A loadable plugin interface is not built.
+The modules are Rust types implementing the `Module` trait in `detomate-core`. The service runs exactly the twelve built-in modules above; running a custom one means changing the service's source. A loadable plugin interface is not built.

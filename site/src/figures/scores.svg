@@ -1,0 +1,21 @@
+<svg viewBox="0 0 640 490" role="img" aria-labelledby="scores-t scores-d" xmlns="http://www.w3.org/2000/svg">
+<title id="scores-t">Where real visits landed on the test page</title>
+<desc id="scores-d">Dot strip of automation scores from one test run on the block-test page, a handful of visits each, on an axis from 0.44 to 0.62 with a refuse line at 0.52. Two visits from a real phone and desktop browser scored 0.48 and were let in. Everything else was refused: two Google PageSpeed (Lighthouse) visits at 0.55, one curl visit at 0.56, four plain headless Chromium visits at 0.56, and sixteen stealth-patched browser visits (four at 0.54, four at 0.565, eight at 0.584).</desc>
+<line class="s-bad" stroke-width="2" stroke-dasharray="6 5" x1="287.8" y1="44" x2="287.8" y2="430"/>
+<text class="f-bad" font-size="16" font-weight="600" x="296" y="40">refused from 0.52</text>
+<line class="s-muted" stroke-width="1.5" x1="30" y1="430" x2="610" y2="430"/>
+<rect class="f-bg" x="14" y="55" width="304" height="24"/><rect class="f-bg" x="14" y="117" width="304" height="24"/>
+<g class="f-text" font-size="16"><text x="20" y="72">Real phone and desktop browser</text><text x="20" y="134">Google PageSpeed (Lighthouse)</text><text x="20" y="196">curl</text><text x="20" y="258">Plain headless Chromium</text><text x="20" y="330">Stealth-patched browsers</text></g>
+<g class="f-ok"><circle cx="158.9" cy="92" r="5.5"/><circle cx="158.9" cy="104" r="5.5"/></g>
+<g class="f-bad">
+<circle cx="384.4" cy="154" r="5.5"/><circle cx="384.4" cy="166" r="5.5"/>
+<circle cx="416.7" cy="216" r="5.5"/>
+<circle cx="416.7" cy="262" r="5.5"/><circle cx="416.7" cy="274" r="5.5"/><circle cx="416.7" cy="286" r="5.5"/><circle cx="416.7" cy="298" r="5.5"/>
+<circle cx="352.2" cy="347" r="5.5"/><circle cx="352.2" cy="359" r="5.5"/><circle cx="352.2" cy="371" r="5.5"/><circle cx="352.2" cy="383" r="5.5"/>
+<circle cx="432.8" cy="347" r="5.5"/><circle cx="432.8" cy="359" r="5.5"/><circle cx="432.8" cy="371" r="5.5"/><circle cx="432.8" cy="383" r="5.5"/>
+<circle cx="494" cy="335" r="5.5"/><circle cx="494" cy="347" r="5.5"/><circle cx="494" cy="359" r="5.5"/><circle cx="494" cy="371" r="5.5"/><circle cx="494" cy="383" r="5.5"/><circle cx="494" cy="395" r="5.5"/><circle cx="494" cy="407" r="5.5"/><circle cx="494" cy="419" r="5.5"/>
+</g>
+<g class="s-muted" stroke-width="1.5"><line x1="62.2" y1="430" x2="62.2" y2="436"/><line x1="223.3" y1="430" x2="223.3" y2="436"/><line x1="384.4" y1="430" x2="384.4" y2="436"/><line x1="546.1" y1="430" x2="546.1" y2="436"/></g>
+<g class="f-text" font-size="16" text-anchor="middle"><text x="62.2" y="456">0.45</text><text x="223.3" y="456">0.50</text><text x="384.4" y="456">0.55</text><text x="546.1" y="456">0.60</text></g>
+<text class="f-muted" font-size="14" text-anchor="middle" x="320" y="482">one run, a handful of visits per row</text>
+</svg>

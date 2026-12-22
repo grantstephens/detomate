@@ -1,0 +1,30 @@
+<svg viewBox="0 0 640 395" role="img" aria-labelledby="price-t price-d" xmlns="http://www.w3.org/2000/svg">
+<title id="price-t">The price rises with the automation score</title>
+<desc id="price-d">Line chart of the default balanced preset. Below an automation score of 0.40 the visitor is let in with no puzzle. From 0.40 to 0.80 the stage-2 puzzle difficulty rises in a straight line from 12 to 20 leading zero bits. At 0.80 and above the visitor goes to a gate or is refused. Each extra bit doubles the work, so 12 to 20 bits is 256 times the work.</desc>
+<text class="f-muted" font-size="14" x="10" y="22">puzzle difficulty (leading zero bits)</text>
+<line class="s-muted" stroke-width="1.5" x1="70" y1="330" x2="610" y2="330"/>
+<line class="s-muted" stroke-width="1.5" x1="70" y1="70" x2="70" y2="330"/>
+<line class="s-line" stroke-width="1.5" stroke-dasharray="3 4" x1="70" y1="210" x2="286" y2="210"/>
+<line class="s-line" stroke-width="1.5" stroke-dasharray="3 4" x1="70" y1="130" x2="502" y2="130"/>
+<line class="s-accent" stroke-width="2" stroke-dasharray="6 5" x1="286" y1="70" x2="286" y2="330"/>
+<line class="s-accent" stroke-width="2" stroke-dasharray="6 5" x1="502" y1="70" x2="502" y2="330"/>
+<line class="s-ok" stroke-width="3" x1="70" y1="330" x2="286" y2="330"/>
+<line class="s-accent" stroke-width="3.5" x1="286" y1="210" x2="502" y2="130"/>
+<circle class="f-accent" cx="286" cy="210" r="6"/>
+<circle class="f-accent" cx="502" cy="130" r="6"/>
+<text class="f-text" font-size="16" font-weight="600" text-anchor="end" x="60" y="216">12</text>
+<text class="f-text" font-size="16" font-weight="600" text-anchor="end" x="60" y="136">20</text>
+<text class="f-text" font-size="16" font-weight="600" text-anchor="middle" x="286" y="58">low 0.40</text>
+<text class="f-text" font-size="16" font-weight="600" text-anchor="middle" x="502" y="58">high 0.80</text>
+<text class="f-ok" font-size="16" font-weight="600" text-anchor="middle" x="178" y="300">let in</text>
+<text class="f-muted" font-size="14" text-anchor="middle" x="178" y="318">no puzzle</text>
+<text class="f-bad" font-size="16" font-weight="600" text-anchor="middle" x="556" y="290">gate or</text>
+<text class="f-bad" font-size="16" font-weight="600" text-anchor="middle" x="556" y="310">refuse</text>
+<text class="f-text" font-size="16" text-anchor="middle" x="394" y="262">each extra bit</text>
+<text class="f-text" font-size="16" text-anchor="middle" x="394" y="282">doubles the work</text>
+<text class="f-text" font-size="16" text-anchor="middle" x="394" y="304">12 to 20 bits is</text>
+<text class="f-text" font-size="16" text-anchor="middle" x="394" y="324">256 times the work</text>
+<g class="f-text" font-size="16" text-anchor="middle">
+<text x="70" y="352">0</text><text x="286" y="352">0.4</text><text x="502" y="352">0.8</text><text x="610" y="352">1</text></g>
+<text class="f-muted" font-size="14" text-anchor="middle" x="340" y="380">automation score</text>
+</svg>

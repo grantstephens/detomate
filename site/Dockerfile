@@ -9,7 +9,7 @@ ARG CHECK_ARGS=""
 WORKDIR /site
 COPY package.json package-lock.json ./
 RUN npm ci
-COPY site.json build.mjs check.mjs ./
+COPY site.json content-dates.json build.mjs check.mjs ./
 COPY src ./src
 COPY content ./content
 # The build fails on a broken link, so a broken page never becomes an image.

@@ -8,12 +8,27 @@
 <link rel="canonical" href="{{canonical}}">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="{{name}}">
-<meta property="og:title" content="{{page_title}}">
+<meta property="og:title" content="{{og_title}}">
 <meta property="og:description" content="{{description}}">
 <meta property="og:url" content="{{canonical}}">
+<meta property="og:locale" content="en_GB">
+<meta property="og:image" content="{{url}}/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="{{name}}: {{tagline}}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{{og_title}}">
+<meta name="twitter:description" content="{{description}}">
+<meta name="twitter:image" content="{{url}}/assets/og.png">
+<meta name="robots" content="{{robots}}">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#101317" media="(prefers-color-scheme: dark)">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link rel="sitemap" type="application/xml" href="/sitemap.xml">
+{{jsonld}}
 <link rel="stylesheet" href="/assets/style.css?v={{asset_version}}">
 <script src="/assets/measure.js?v={{asset_version}}" defer></script>
 </head>
@@ -39,7 +54,7 @@
 <footer class="site-footer">
 <div class="wrap">
 <p class="measure-notice">This site measures its visitors to tune {{name}}. <a href="/data/">What we collect</a> · <a href="/privacy/#opt-out">Don't measure me</a></p>
-<p class="small">{{name}} {{version}} · early, collecting data, thresholds not final · <a href="/privacy/">Privacy</a> · <a href="/data/">Data</a> · <a href="/roadmap/">Roadmap</a></p>
+<p class="small">{{name}} {{version}} · <a href="{{repo}}" rel="noopener">Open source</a> ({{license}}) · early, collecting data, thresholds not final · <a href="/privacy/">Privacy</a> · <a href="/data/">Data</a> · <a href="/roadmap/">Roadmap</a> · <a href="/sitemap/">Sitemap</a></p>
 </div>
 </footer>
 </body>

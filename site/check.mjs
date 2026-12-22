@@ -96,9 +96,41 @@ function resolve(from, href) {
   return { url: p, hash: hash === null ? null : decodeURIComponent(hash) };
 }
 
+// ---- SEO: titles, descriptions, canonical, structured data, heading order, sitemap ----------------------
+const seen = { title: new Map(), desc: new Map() };
+function seoChecks(url, page) {
+  const { html, file } = page;
+  const noindex = /<meta name="robots" content="[^"]*noindex/.test(html);
+  const title = decode((html.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || '').trim();
+  const desc = decode((html.match(/<meta name="description" content="([^"]*)"/) || [])[1] || '').trim();
+  const og = html.match(/<meta property="og:image" content="([^"]*)"/);
+  if (!og) err(file, 'no og:image');
+  else if (og[1].startsWith(origin) && !fileSet.has(og[1].slice(origin.length).replace(/^\//, ''))) err(file, `og:image ${og[1]} is not a file in dist/`);
+  if (!/<meta name="twitter:card"/.test(html)) err(file, 'no twitter:card');
+  for (const m of html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)) {
+    try {
+      JSON.parse(m[1]);
+    } catch (e) {
+      err(file, `JSON-LD does not parse: ${e.message}`);
+    }
+  }
+  const levels = [...html.matchAll(/<h([1-6])[\s>]/g)].map((m) => Number(m[1]));
+  for (let i = 1; i < levels.length; i++) if (levels[i] > levels[i - 1] + 1) err(file, `heading level jumps from h${levels[i - 1]} to h${levels[i]}`);
+  if (noindex || url === '/404.html') return;
+  if (!/<link rel="canonical" href="https:\/\/[^"]+"/.test(html)) err(file, 'no canonical link');
+  if (title.length > 60) err(file, `title is ${title.length} characters (60 at most for a search result): ${title}`);
+  if (desc.length < 70 || desc.length > 160) err(file, `meta description is ${desc.length} characters (70 to 160): ${desc}`);
+  for (const [kind, text] of [['title', title], ['desc', desc]]) {
+    const other = seen[kind].get(text);
+    if (other) err(file, `same ${kind === 'title' ? 'title' : 'description'} as ${other}`);
+    else seen[kind].set(text, file);
+  }
+}
+
 const LINK_RE = /<(a|link|script|img|source|iframe|form)\b[^>]*?\s(href|src|action)="([^"]*)"/gi;
 for (const [url, page] of pages) {
   const { html, file } = page;
+  seoChecks(url, page);
   const title = html.match(/<title>([\s\S]*?)<\/title>/);
   const desc = html.match(/<meta name="description" content="([^"]*)"/);
   if (!title || !decode(title[1]).trim()) err(file, 'no <title>');
@@ -107,7 +139,7 @@ for (const [url, page] of pages) {
   if ((html.match(/<h1[\s>]/g) || []).length > 1) err(file, 'more than one <h1>');
 
   // CSP-forbidden or third-party content
-  if (/<script\b(?![^>]*\ssrc=)[^>]*>/i.test(html)) err(file, 'inline <script> (the CSP forbids it)');
+  if (/<script\b(?![^>]*\ssrc=)(?![^>]*\stype="application\/ld\+json")[^>]*>/i.test(html)) err(file, 'inline <script> (the CSP forbids it)');
   if (/<style\b/i.test(html)) err(file, 'inline <style> (the CSP forbids it)');
   if (/\sstyle\s*=/i.test(html)) err(file, 'inline style="" attribute (the CSP forbids it)');
   if (/\son[a-z]+\s*=/i.test(html.replace(/<pre[\s\S]*?<\/pre>/gi, '').replace(/<code[\s\S]*?<\/code>/gi, ''))) {

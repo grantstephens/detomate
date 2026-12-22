@@ -1,0 +1,50 @@
+# Detomate
+
+**Bot detection that charges by how automated a visit looks.** Open source ([AGPL-3.0](LICENSE)), self-hosted, tuned on real visits.
+
+Detomate decides how much work a client must do before a request is accepted. A flat proof of work charges everyone the same, so a scraper with plenty of resources pays once and walks through. Detomate makes the cost follow suspicion: a clean-looking browser pays almost nothing, and a client that looks automated pays more, or is refused. Every score comes with its reasons; the site owner decides what each band does.
+
+- **Site, docs and live test page:** <https://detomate.hub13.xyz> (try the blocking at [/block-test/](https://detomate.hub13.xyz/block-test/))
+- **How it works:** <https://detomate.hub13.xyz/how-it-works/>
+- **Quickstart:** <https://detomate.hub13.xyz/docs/quickstart/>
+
+## Status
+
+Early. The Rust core, the small and heavy proof-of-work puzzles, the standalone service, the browser client and twelve signal modules are built and tested. Thresholds and weights are not final: every module starts in record mode (measures, carries no weight) and is counted on real traffic before it gets any. The [roadmap](https://detomate.hub13.xyz/roadmap/) and [field notes](https://detomate.hub13.xyz/field-notes/) say what is measured, what is not and what did not work.
+
+No signal is foolproof, and a determined attacker can get round any of them. Detomate aims to make each request cost more and the cheapest route past it as expensive as possible. It does not prove a client is human.
+
+## What is in this repository
+
+| Path | What |
+|---|---|
+| `crates/` | The Rust workspace: protocol types, scoring core, tokens, proof of work, the signal modules and the standalone service |
+| `client/` | The browser client (WebAssembly solver, loader, widget) and its tests |
+| `site/` | The documentation and marketing site, as a static generator with a hardened nginx config |
+| `deploy/` | Example Docker Compose file and service configuration |
+| `docs/contracts/` | The normative specifications the code is written against |
+| `docs/plan.md`, `docs/methodology.md` | Running notes: what was measured, and how to judge the results |
+| `demo/` | Test harnesses: bot matrix, live-record analysis, delay proxies |
+| `conformance/` | Fixtures that pin the wire formats and puzzle outputs |
+
+## Run it
+
+```sh
+bash client/build.sh                          # the browser client -> client/dist/ (needs wasm-pack)
+cargo build --release -p detomate-service     # the service -> target/release/detomate-service
+./target/release/detomate-service --print-default-config > detomate.toml
+```
+
+The full set-up (behind nginx or Caddy, the widget on a form, Cloudflare) is in the [quickstart](https://detomate.hub13.xyz/docs/quickstart/) and [deployment guide](https://detomate.hub13.xyz/docs/deployment/). Container images are published to `ghcr.io/grantstephens/detomate` and `ghcr.io/grantstephens/detomate-site`.
+
+## Licence
+
+[GNU Affero General Public License v3.0 only](LICENSE). You can run Detomate unmodified for your own site without publishing anything. If you modify it and let other people use your version over a network, the AGPL asks you to offer them your source. This is a summary, not legal advice; read the licence.
+
+## Privacy
+
+The service stores nothing about visitors by default. The record mode that the project's own site uses to collect calibration data is off unless you turn it on, and the [data page](https://detomate.hub13.xyz/data/) lists every field it keeps.
+
+## Contact
+
+<hello@hub13.xyz>

@@ -518,7 +518,7 @@ async fn hosting_network_gets_an_interstitial_with_the_challenge() {
     }
     assert!(!html.contains("<2>"), "return path must be escaped");
     assert!(
-        html.contains("Protected by <a href=\"https://github.com/grantstephens/detomate\""),
+        html.contains("Protected by <a href=\"https://detomate.hub13.xyz/\""),
         "the credit line is on by default\n{html}"
     );
 }

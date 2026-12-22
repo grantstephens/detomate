@@ -1,6 +1,7 @@
 ---
 title: Field notes
-description: "What the measurements have shown so far, dated and with their caveats: human and bot datapoints, what did not work and why, and a threshold analysis that was corrected."
+seo_title: "Detomate field notes: what the measurements show"
+description: "What the measurements have shown so far, dated and with their caveats: human and bot datapoints, what did not work and why."
 section: project
 order: 1
 ---

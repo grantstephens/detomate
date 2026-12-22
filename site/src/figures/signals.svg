@@ -1,0 +1,38 @@
+<svg viewBox="0 0 640 524" role="img" aria-labelledby="signals-t signals-d">
+<title id="signals-t">Twelve checks across three stages</title>
+<desc id="signals-d">Schematic of the twelve signal modules in three stages. Passive, what the server sees: network and ISP type, and TLS fingerprint against the claimed browser. Probe, what the browser reports: how page files are fetched, hash rate against claimed device, clock and time zone, hidden request timing, hardware (GPU, cores, ARM), page against worker graphics, random WebGL limits, and round-trip latency. Heavy, extra work and extra measurement, only if the visit still looks off: heavy puzzle rate against device, and upload speed against network.</desc>
+<rect x="8" y="10" width="624" height="106" rx="8" class="f-soft s-line" stroke-width="1.5"/>
+<text x="20" y="38" font-size="18" font-weight="700" class="f-text">Passive</text>
+<text x="112" y="38" font-size="16" class="f-muted">what the server sees</text>
+<rect x="20" y="58" width="292" height="44" rx="8" class="f-bg s-muted" stroke-width="1.5"/>
+<text x="166" y="86" font-size="16" text-anchor="middle" class="f-text">Network and ISP type</text>
+<rect x="328" y="58" width="292" height="44" rx="8" class="f-bg s-muted" stroke-width="1.5"/>
+<text x="474" y="77" font-size="16" text-anchor="middle" class="f-text">TLS fingerprint vs</text>
+<text x="474" y="95" font-size="16" text-anchor="middle" class="f-text">claimed browser</text>
+<rect x="8" y="128" width="624" height="268" rx="8" class="f-soft s-line" stroke-width="1.5"/>
+<text x="20" y="156" font-size="18" font-weight="700" class="f-text">Probe</text>
+<text x="84" y="156" font-size="16" class="f-muted">what the browser reports</text>
+<rect x="20" y="176" width="292" height="44" rx="8" class="f-bg s-accent" stroke-width="1.5"/>
+<text x="166" y="204" font-size="16" text-anchor="middle" class="f-text">How page files are fetched</text>
+<rect x="328" y="176" width="292" height="44" rx="8" class="f-bg s-accent" stroke-width="1.5"/>
+<text x="474" y="204" font-size="16" text-anchor="middle" class="f-text">Hash rate vs claimed device</text>
+<rect x="20" y="230" width="292" height="44" rx="8" class="f-bg s-accent" stroke-width="1.5"/>
+<text x="166" y="258" font-size="16" text-anchor="middle" class="f-text">Clock and time zone</text>
+<rect x="328" y="230" width="292" height="44" rx="8" class="f-bg s-accent" stroke-width="1.5"/>
+<text x="474" y="258" font-size="16" text-anchor="middle" class="f-text">Hidden request timing</text>
+<rect x="20" y="284" width="292" height="44" rx="8" class="f-bg s-accent" stroke-width="1.5"/>
+<text x="166" y="312" font-size="16" text-anchor="middle" class="f-text">Hardware: GPU, cores, ARM</text>
+<rect x="328" y="284" width="292" height="44" rx="8" class="f-bg s-accent" stroke-width="1.5"/>
+<text x="474" y="312" font-size="16" text-anchor="middle" class="f-text">Page vs worker graphics</text>
+<rect x="20" y="338" width="292" height="44" rx="8" class="f-bg s-accent" stroke-width="1.5"/>
+<text x="166" y="366" font-size="16" text-anchor="middle" class="f-text">Random WebGL limits</text>
+<rect x="328" y="338" width="292" height="44" rx="8" class="f-bg s-accent" stroke-width="1.5"/>
+<text x="474" y="366" font-size="16" text-anchor="middle" class="f-text">Round-trip latency</text>
+<rect x="8" y="408" width="624" height="106" rx="8" class="f-soft s-line" stroke-width="1.5"/>
+<text x="20" y="436" font-size="18" font-weight="700" class="f-text">Heavy</text>
+<text x="96" y="436" font-size="16" class="f-muted">extra work, extra measurement</text>
+<rect x="20" y="456" width="292" height="44" rx="8" class="f-bg s-line" stroke-width="1.5"/>
+<text x="166" y="484" font-size="16" text-anchor="middle" class="f-text">Heavy puzzle rate vs device</text>
+<rect x="328" y="456" width="292" height="44" rx="8" class="f-bg s-line" stroke-width="1.5"/>
+<text x="474" y="484" font-size="16" text-anchor="middle" class="f-text">Upload speed vs network</text>
+</svg>

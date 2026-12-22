@@ -1,0 +1,64 @@
+<svg viewBox="0 0 640 310" role="img" aria-labelledby="hero-t hero-d" xmlns="http://www.w3.org/2000/svg">
+  <title id="hero-t">Detomate sits between visitors and your site</title>
+  <desc id="hero-d">Schematic, no measured data. On the left three visitors: a person, a phone and a script. They all send requests towards a Detomate gate, which sits in front of your site on the right. A price scale between the visitors and the gate runs from cheap at the top to costly at the bottom. The person and the phone pass through the gate with almost no cost, a fraction of a second, and reach your site. The script is stopped at the gate: it pays more, or is refused.</desc>
+  <defs>
+    <marker id="hero-ok" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M1 1 L9 5 L1 9 Z" class="f-ok s-none"/>
+    </marker>
+    <marker id="hero-mut" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M1 1 L9 5 L1 9 Z" class="f-muted s-none"/>
+    </marker>
+  </defs>
+
+  <!-- price scale between visitors and gate -->
+  <text x="165" y="20" text-anchor="middle" font-size="14" class="f-muted">cheap</text>
+  <line x1="165" y1="30" x2="165" y2="268" stroke-width="1.5" class="s-muted" marker-end="url(#hero-mut)"/>
+  <text x="165" y="296" text-anchor="middle" font-size="14" class="f-muted">costly</text>
+
+  <!-- visitor: person -->
+  <circle cx="48" cy="57" r="10" class="f-text s-none"/>
+  <path d="M29 88 C29 68 67 68 67 88 Z" class="f-text s-none"/>
+  <text x="48" y="108" text-anchor="middle" font-size="16" class="f-text">Person</text>
+  <!-- visitor: phone -->
+  <rect x="36" y="138" width="24" height="40" rx="5" stroke-width="2" class="f-soft s-text"/>
+  <line x1="44" y1="172" x2="52" y2="172" stroke-width="2" stroke-linecap="round" class="s-text"/>
+  <text x="48" y="200" text-anchor="middle" font-size="16" class="f-text">Phone</text>
+  <!-- visitor: script -->
+  <rect x="23" y="220" width="50" height="36" rx="8" stroke-width="2" class="f-soft s-text"/>
+  <text x="48" y="244" text-anchor="middle" font-size="18" font-weight="700" class="f-text">&lt;/&gt;</text>
+  <text x="48" y="280" text-anchor="middle" font-size="16" class="f-text">Script</text>
+
+  <!-- visitor arrows into the gate -->
+  <line x1="86" y1="68" x2="226" y2="68" stroke-width="3" class="s-ok" marker-end="url(#hero-ok)"/>
+  <line x1="86" y1="158" x2="226" y2="158" stroke-width="3" class="s-ok" marker-end="url(#hero-ok)"/>
+  <line x1="86" y1="238" x2="236" y2="238" stroke-width="3" class="s-bad"/>
+  <line x1="244" y1="222" x2="244" y2="254" stroke-width="5" stroke-linecap="round" class="s-bad"/>
+
+  <!-- gate -->
+  <path d="M230 40 H340 V190 Q340 245 285 274 Q230 245 230 190 Z" stroke-width="2" class="f-accent s-accent"/>
+  <circle cx="285" cy="106" r="9" class="on-accent s-none"/>
+  <text x="285" y="144" text-anchor="middle" font-size="18" font-weight="700" class="on-accent">Detomate</text>
+
+  <!-- let in -->
+  <line x1="344" y1="115" x2="488" y2="115" stroke-width="3" class="s-ok" marker-end="url(#hero-ok)"/>
+  <text x="416" y="82" text-anchor="middle" font-size="16" class="f-text">a fraction</text>
+  <text x="416" y="102" text-anchor="middle" font-size="16" class="f-text">of a second</text>
+
+  <!-- stopped or pays -->
+  <line x1="332" y1="238" x2="440" y2="238" stroke-width="3" stroke-dasharray="7 6" class="s-bad"/>
+  <line x1="448" y1="222" x2="448" y2="254" stroke-width="5" stroke-linecap="round" class="s-bad"/>
+  <text x="390" y="270" text-anchor="middle" font-size="16" class="f-text">pays more,</text>
+  <text x="390" y="290" text-anchor="middle" font-size="16" class="f-text">or is refused</text>
+
+  <!-- your site: stacked server -->
+  <rect x="496" y="48" width="124" height="40" rx="8" stroke-width="2" class="f-soft s-line"/>
+  <rect x="496" y="96" width="124" height="40" rx="8" stroke-width="2" class="f-soft s-line"/>
+  <rect x="496" y="144" width="124" height="40" rx="8" stroke-width="2" class="f-soft s-line"/>
+  <circle cx="512" cy="68" r="4" class="f-muted s-none"/>
+  <circle cx="512" cy="116" r="4" class="f-muted s-none"/>
+  <circle cx="512" cy="164" r="4" class="f-muted s-none"/>
+  <line x1="528" y1="68" x2="604" y2="68" stroke-width="2" stroke-linecap="round" class="s-line"/>
+  <line x1="528" y1="116" x2="604" y2="116" stroke-width="2" stroke-linecap="round" class="s-line"/>
+  <line x1="528" y1="164" x2="604" y2="164" stroke-width="2" stroke-linecap="round" class="s-line"/>
+  <text x="558" y="214" text-anchor="middle" font-size="18" font-weight="700" class="f-text">Your site</text>
+</svg>

@@ -1,6 +1,7 @@
 ---
 title: Help tune Detomate
-description: This site runs Detomate in record mode on its own visitors. See what happens when you visit, label your device so the data has ground truth, or opt out.
+seo_title: "Help tune Detomate: calibration and opt-out"
+description: "This site runs Detomate in record mode on its own visitors. See what happens when you visit, label your device, or opt out."
 section: project
 order: 4
 ---

@@ -1,6 +1,7 @@
 ---
 title: How it works
-description: The three-stage funnel, the bot, proxy and automation scores, presets and thresholds, gates, the price curve, the pass note, what each module measures, and the record-first workflow.
+seo_title: "How Detomate works: scores, puzzles, thresholds"
+description: "The three-stage funnel, bot, proxy and automation scores, thresholds, the price curve, gates, the pass note and what each check measures."
 section: product
 order: 2
 ---
@@ -18,6 +19,8 @@ There are three stages. Each is cheap to the client compared with the next, and 
 **Stage 2, probe and small puzzle.** In one round trip the browser script runs its checks and a small SHA-256 puzzle. Up to six round-trip pings come first (within a 1.2 second budget), then a short hardware probe (about 30 ms in headless Chromium, 60 ms hard stop) while a short-lived same-origin worker reports its own graphics renderer and browser values for comparison with the page's (0.4 second hard stop), then the hidden request and the clock checks. The puzzle is also a measurement: its solve rate is compared with the device the user agent claims.
 
 **Stage 3, heavy.** For clients still above the pass line. A memory-hard puzzle of a different kind from stage 2, so a farm that solved the small puzzle cheaply gets no head start. Its difficulty is set from the measured hash rate. An upload test runs at the same time, sent in small chunks and time-boxed (1.5 seconds by default), and timed by the server's own clock.
+
+<!--fig:flow|The three stages. A client leaves as soon as its score is low enough and never moves backwards.-->
 
 Visitors without JavaScript still get a stage-1 score. A no-script client's score is capped so it can never look as clean as a fully measured browser. Which gate it meets is the owner's choice.
 
@@ -69,6 +72,8 @@ Stage 3 difficulty is sized to a target time (3 seconds by default). It is set f
 
 We measured this once with a temporary service and real Chromium: about 1.5 seconds on average for a home address, about 3.0 seconds for a hosting one, three loads each. A small sample. It also costs a human on a VPN the same as a bot on a hosting address, because the score cannot tell them apart. The price is a reason to charge more, not a verdict.
 
+<!--fig:price|The default balanced preset: no puzzle below 0.40, a stage-2 puzzle that gets steadily harder up to 0.80, and a gate above that.-->
+
 ## The pass note
 
 When a client passes, the service issues a signed note with an expiry. It says only "this client passed before": a score band, issue time, expiry, a hash of coarse hardware features and a hash of the client's network. It carries no identifier of the visitor. It is accepted only from the same kind of browser on the same network it was issued to, and only for a limited number of requests (300 by default); after that the visitor is challenged again. Your backend can also verify it with one call.
@@ -92,6 +97,10 @@ Each signal is a module with the same shape. A module is off, record-only (runs,
 - **Render consistency:** the graphics renderer, platform name and a few browser values as the page reports them, against the same values as a short-lived same-origin worker reports them. A browser agrees with itself; tools that rewrite what the page sees usually do not reach the worker.
 - **Graphics signature:** the server picks, for each visit, 8 of 25 graphics limits (three from a set where real graphics cards differ from software renderers, five at random) and 2 of 64 small test drawings at random, and the browser reports them from the page and from a worker. Limits that match a software renderer (a graphics card made of CPU code) while the browser claims a real GPU are bot evidence. The random choice is the point: a tool that fakes one device cannot know which questions it will be asked, so it has to fake all of them. The drawing hashes are only recorded for now, to learn what real devices produce. Record-only on this site.
 - **Hardware probes:** the user agent's claim against runtime floating-point behaviour, the graphics renderer and memory access timing. These judge mismatches with the claim, never a fixed speed.
+
+<!--fig:signals|Every check, by the stage it runs in. All twelve are on or record-only according to the owner's configuration.-->
+
+<!--fig:random|The graphics check asks different questions every visit: 8 of 25 limits and 2 of 64 drawings, chosen by the server.-->
 
 Behavioural signals such as mouse movement are out of scope.
 

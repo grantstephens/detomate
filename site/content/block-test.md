@@ -1,6 +1,7 @@
 ---
 title: Block test
-description: The one page on this site where Detomate enforces. A second Detomate instance checks every visit to it and can refuse you. Try it, and see what it decided.
+seo_title: "Try Detomate's bot blocking on a live test page"
+description: "The one page on this site where Detomate enforces. A second Detomate instance checks every visit to it and can refuse you. Try it."
 section: project
 order: 5
 ---

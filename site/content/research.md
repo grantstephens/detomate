@@ -1,6 +1,7 @@
 ---
 title: Research and prior art
-description: The projects and papers Detomate learned from, what each covers, and what Detomate does differently.
+seo_title: "Bot detection research and prior art · Detomate"
+description: "The projects and papers Detomate learned from, what each covers, and what Detomate does differently."
 section: project
 order: 2
 ---

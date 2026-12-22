@@ -1,13 +1,14 @@
 ---
 title: Documentation
-description: A map of the Detomate documentation, with the status of what is built and what is still planned.
+seo_title: "Detomate documentation: setup, config, modules"
+description: "A map of the Detomate documentation, with the status of what is built and what is still planned."
 section: docs
 order: 10
 ---
 
 # Documentation
 
-Detomate is early software. It is built and tested, but the module weights and the thresholds are first guesses that have not been tuned on enough real traffic, and the licence is [to be announced](/roadmap/). These pages describe what the code does today. Where something is planned rather than built, the page says so.
+Detomate is early software. It is built and tested, but the module weights and the thresholds are first guesses that have not been tuned on enough real traffic, and it is open source under the {{license}} ([licence and release status](/roadmap/)). These pages describe what the code does today. Where something is planned rather than built, the page says so.
 
 ## Where to start
 
@@ -32,11 +33,11 @@ This site runs Detomate in record mode on its own visitors, to collect the data 
 
 | Part | Status |
 |---|---|
-| Service (`detomate-service`), eleven built-in modules, three stages, pass cookie, widget | Built and tested |
+| Service (`detomate-service`), twelve built-in modules, three stages, pass cookie, widget | Built and tested |
 | Record mode, used to collect calibration data | Built; running on this site |
 | Weights, caps and thresholds | First guesses, not final |
 | Hardware, latency and upload measurements | Built; mostly record-only so far |
 | Gates other than `allow` and `redirect` (SMS, email, CAPTCHA) | Not built; custom gates need an embedding program |
 | Return trip from an external gate | Not built |
 | Reverse-DNS lookups | Not built (`ptr` is always empty) |
-| Published releases and a licence | Not yet |
+| Published releases and a licence | Container images are published; open source under {{license}} |

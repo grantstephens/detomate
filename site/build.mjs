@@ -4,6 +4,8 @@
 //   node build.mjs                          # build the real site
 //   node build.mjs --include-placeholders   # also build content/_*/ pages (local testing only)
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +19,7 @@ const distDir = path.join(root, 'dist');
 const includePlaceholders = process.argv.includes('--include-placeholders');
 
 const site = JSON.parse(await readFile(path.join(root, 'site.json'), 'utf8'));
-for (const key of ['name', 'tagline', 'url', 'contact', 'version']) {
+for (const key of ['name', 'tagline', 'url', 'contact', 'version', 'repo', 'license', 'license_url']) {
   if (typeof site[key] !== 'string' || !site[key]) fail(`site.json: "${key}" must be a non-empty string`);
 }
 site.url = site.url.replace(/\/+$/, '');
@@ -33,9 +35,9 @@ function fail(message) {
 const escapeHtml = (s) =>
   String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-// {{name}} etc. from site.json. Only these five names are replaced, so other double
+// {{name}} etc. from site.json. Only these names are replaced, so other double
 // braces (Docker metadata, templating examples) pass through. `\{{name}}` yields a literal.
-const SITE_VARS = ['name', 'tagline', 'url', 'contact', 'version'];
+const SITE_VARS = ['name', 'tagline', 'url', 'contact', 'version', 'repo', 'license', 'license_url'];
 const siteVarRe = new RegExp(`(\\\\)?\\{\\{(${SITE_VARS.join('|')})\\}\\}`, 'g');
 const fillSiteVars = (text, escape) =>
   text.replace(siteVarRe, (_, escaped, name) =>
@@ -88,6 +90,32 @@ const stripTags = (html) =>
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'");
 
+// ---- figures ----------------------------------------------------------------
+// `<!--fig:name|Caption-->` in a page is replaced by `src/figures/name.svg`, inlined so that it follows the
+// page's light and dark colours through the classes in style.css. The SVG must satisfy the CSP
+// (style-src 'self': no <style>, no style attributes) and be accessible (title and desc).
+const figuresDir = path.join(root, 'src', 'figures');
+const figureCache = new Map();
+function figureHtml(relFile, name, caption) {
+  if (!figureCache.has(name)) {
+    let svg;
+    try {
+      svg = readFileSync(path.join(figuresDir, `${name}.svg`), 'utf8').trim();
+    } catch (_e) {
+      fail(`${relFile}: figure "${name}" not found in src/figures/`);
+    }
+    if (!/^<svg[\s>]/.test(svg) || !svg.includes('viewBox=')) fail(`figure ${name}: must be one <svg> with a viewBox`);
+    if (/<style[\s>]|\sstyle\s*=|<script|<foreignObject|\son[a-z]+\s*=|href\s*=\s*["'](?!#)/i.test(svg)) {
+      fail(`figure ${name}: no <style>, style attributes, scripts, foreignObject, event handlers or external links (the CSP forbids them)`);
+    }
+    if (!/<title[\s>]/.test(svg) || !/<desc[\s>]/.test(svg)) fail(`figure ${name}: needs a <title> and a <desc>`);
+    if (/\s(?:width|height)\s*=\s*"\d/.test(svg.match(/^<svg[^>]*>/)[0])) fail(`figure ${name}: no width/height on <svg> (CSS sizes it from the viewBox)`);
+    figureCache.set(name, svg);
+  }
+  const cap = caption ? `<figcaption>${escapeHtml(caption.trim())}</figcaption>` : '';
+  return `<figure class="fig fig-${name}">${figureCache.get(name)}${cap}</figure>\n`;
+}
+
 // Render one Markdown body. Headings get ids (`## Title {#custom-id}` sets one),
 // h2/h3 feed the table of contents, tables are wrapped so they scroll on small screens.
 function renderMarkdown(relFile, body) {
@@ -121,9 +149,38 @@ function renderMarkdown(relFile, body) {
     },
   });
   let html = marked.parse(fillSiteVars(body, false), { async: false });
+  html = html.replace(/<!--fig:([a-z0-9-]+)(?:\|([^>]*?))?-->/g, (_m, name, caption) => figureHtml(relFile, name, caption));
   html = html.replace(/<table>/g, '<div class="table-wrap"><table>').replace(/<\/table>/g, '</table></div>');
   if (h1Count > 1) fail(`${relFile}: more than one top-level heading`);
   return { html, toc, hasH1: h1Count === 1 };
+}
+
+// ---- last modified dates ----------------------------------------------------
+// From git when it is there (a file with uncommitted changes counts as today), else from the committed
+// content-dates.json that an earlier build with git wrote. The Docker build has no .git, so it relies on the
+// file; a sitemap with a wrong lastmod is worse than none, so a page with no date gets none.
+const datesFile = path.join(root, 'content-dates.json');
+let storedDates = {};
+try {
+  storedDates = JSON.parse(readFileSync(datesFile, 'utf8'));
+} catch (_e) {
+  // none yet
+}
+const gitDates = {};
+function lastmodFor(relFile) {
+  const rel = path.posix.join('site', 'content', relFile);
+  const run = (args) => execFileSync('git', args, { cwd: path.join(root, '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  try {
+    const dirty = run(['status', '--porcelain', '--', rel]);
+    const day = dirty ? new Date().toISOString().slice(0, 10) : run(['log', '-1', '--format=%cs', '--', rel]);
+    if (day) {
+      gitDates[relFile] = day;
+      return day;
+    }
+  } catch (_e) {
+    // no git here
+  }
+  return storedDates[relFile] || null;
 }
 
 // ---- load pages -----------------------------------------------------------
@@ -145,6 +202,8 @@ for (const relFile of await walk(contentDir)) {
   if (typeof data.order !== 'number') fail(`${where}: "order" must be a number`);
   if (data.hidden !== undefined && typeof data.hidden !== 'boolean') fail(`${where}: "hidden" must be true or false`);
   if (data.slide !== undefined && typeof data.slide !== 'boolean') fail(`${where}: "slide" must be true or false`);
+  if (data.nav !== undefined && typeof data.nav !== 'boolean') fail(`${where}: "nav" must be true or false`);
+  if (data.seo_title !== undefined && (typeof data.seo_title !== 'string' || !data.seo_title.trim())) fail(`${where}: "seo_title" must be a non-empty string`);
   const placeholder = relFile.split('/').some((part) => part.startsWith('_'));
   const url = urlFor(relFile, data.slug);
   if (seenUrls.has(url)) fail(`${where}: URL ${url} is already used by ${seenUrls.get(url)}`);
@@ -160,6 +219,12 @@ for (const relFile of await walk(contentDir)) {
     order: data.order,
     // A hidden page is reachable by its link only: not in the menu, not in the sitemap, noindex.
     hidden: data.hidden === true,
+    // `nav: false` keeps an indexable page out of the header menu (the sitemap page).
+    nav: data.nav !== false,
+    // The <title> when the page title alone is not a good search result.
+    seoTitle: data.seo_title ? fillSiteVars(data.seo_title.trim(), false) : null,
+    file: relFile,
+    lastmod: lastmodFor(relFile),
     // A slide page drops the menu, the sidebar and the page contents and shows large centred text.
     slide: data.slide === true,
     ...rendered,
@@ -167,6 +232,19 @@ for (const relFile of await walk(contentDir)) {
 }
 
 const real = pages.filter((p) => !p.placeholder);
+// `<!--sitemap-->` in a page becomes the list of every indexable page, by section (the visible sitemap).
+for (const page of real) {
+  if (!page.html.includes('<!--sitemap-->')) continue;
+  const parts = [];
+  for (const sec of ['product', 'docs', 'project', 'legal']) {
+    const list = real
+      .filter((p) => p.section === sec && !p.hidden)
+      .sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
+    if (!list.length) continue;
+    parts.push(`<h2>${SECTION_LABELS[sec]}</h2>\n<ul>\n${list.map((p) => `<li><a href="${p.url}">${escapeHtml(p.title)}</a>: ${escapeHtml(p.description)}</li>`).join('\n')}\n</ul>`);
+  }
+  page.html = page.html.replace('<!--sitemap-->', parts.join('\n'));
+}
 const byOrder = (a, b) => a.order - b.order || a.title.localeCompare(b.title);
 const inSection = (section) => real.filter((p) => p.section === section && !p.hidden).sort(byOrder);
 
@@ -175,11 +253,12 @@ function navHtml(current) {
   const items = [];
   const link = (p, label = p.title, active = p.url === current.url) =>
     `<li><a href="${p.url}"${active ? ' aria-current="page"' : ''}>${escapeHtml(label)}</a></li>`;
-  for (const p of inSection('product')) if (p.url !== '/') items.push(link(p));
+  for (const p of inSection('product')) if (p.url !== '/' && p.nav) items.push(link(p));
   // The docs section is one header entry (its first page); the pages list in the docs sidebar.
   const docs = inSection('docs');
   if (docs.length) items.push(link(docs[0], 'Docs', current.section === 'docs'));
-  for (const p of inSection('project')) items.push(link(p));
+  for (const p of inSection('project')) if (p.nav) items.push(link(p));
+  items.push(`<li><a href="${escapeHtml(site.repo)}" rel="noopener">GitHub</a></li>`);
   return `<ul>\n${items.join('\n')}\n</ul>`;
 }
 
@@ -214,7 +293,7 @@ for (const file of ['style.css', 'measure.js']) assetHash.update(await readFile(
 const assetVersion = assetHash.digest('hex').slice(0, 10);
 
 const template = await readFile(path.join(root, 'src', 'template.html'), 'utf8');
-const TEMPLATE_VARS = new Set([...SITE_VARS, 'page_title', 'description', 'canonical', 'asset_version', 'body_class', 'logo', 'nav', 'sidebar', 'toc', 'content']);
+const TEMPLATE_VARS = new Set([...SITE_VARS, 'robots', 'jsonld', 'og_title', 'page_title', 'description', 'canonical', 'asset_version', 'body_class', 'logo', 'nav', 'sidebar', 'toc', 'content']);
 function renderPage(vars) {
   return template.replace(/\{\{([a-z_]+)\}\}/g, (match, name) => {
     if (!TEMPLATE_VARS.has(name)) fail(`src/template.html: unknown variable ${match}`);
@@ -222,11 +301,61 @@ function renderPage(vars) {
   });
 }
 
+// Structured data: the project on the home page, breadcrumbs and a TechArticle elsewhere. A data block, not
+// script: the CSP does not apply to it and nothing runs.
+function jsonLd(page, title) {
+  if (page.hidden) return '';
+  const ld = (graph) =>
+    `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }).replace(/</g, '\\u003c')}</script>`;
+  const site_ = { '@type': 'WebSite', '@id': `${site.url}/#website`, url: `${site.url}/`, name: site.name, description: site.tagline, inLanguage: 'en' };
+  if (page.url === '/') {
+    return ld([
+      site_,
+      {
+        '@type': ['SoftwareApplication', 'SoftwareSourceCode'],
+        '@id': `${site.url}/#software`,
+        name: site.name,
+        description: page.description,
+        url: `${site.url}/`,
+        applicationCategory: 'SecurityApplication',
+        operatingSystem: 'Linux',
+        softwareVersion: site.version,
+        license: site.license_url,
+        codeRepository: site.repo,
+        programmingLanguage: 'Rust',
+        isAccessibleForFree: true,
+        offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+      },
+    ]);
+  }
+  const crumbs = [{ name: site.name, url: `${site.url}/` }];
+  if (page.section === 'docs' && page.url !== '/docs/') crumbs.push({ name: 'Documentation', url: `${site.url}/docs/` });
+  crumbs.push({ name: page.title, url: `${site.url}${page.url}` });
+  return ld([
+    {
+      '@type': 'BreadcrumbList',
+      itemListElement: crumbs.map((c, i) => ({ '@type': 'ListItem', position: i + 1, name: c.name, item: c.url })),
+    },
+    {
+      '@type': 'TechArticle',
+      headline: page.title,
+      description: page.description,
+      url: `${site.url}${page.url}`,
+      inLanguage: 'en',
+      ...(page.lastmod ? { dateModified: page.lastmod } : {}),
+      isPartOf: { '@id': `${site.url}/#website` },
+    },
+  ]);
+}
+
 function pageHtml(page) {
   const heading = page.hasH1 ? '' : `<h1>${escapeHtml(page.title)}</h1>\n`;
-  const pageTitle = page.url === '/' ? `${site.name}: ${site.tagline}` : `${page.title} · ${site.name}`;
+  const pageTitle = page.seoTitle || (page.url === '/' ? `${site.name}: ${site.tagline}` : `${page.title} · ${site.name}`);
   const html = renderPage({
     page_title: escapeHtml(pageTitle),
+    og_title: escapeHtml(pageTitle),
+    robots: page.hidden || page.noindex ? 'noindex' : 'index, follow, max-image-preview:large, max-snippet:-1',
+    jsonld: jsonLd(page, pageTitle),
     description: escapeHtml(page.description),
     canonical: `${site.url}${page.url}`,
     asset_version: assetVersion,
@@ -238,7 +367,7 @@ function pageHtml(page) {
     content: heading + page.html,
     ...Object.fromEntries(SITE_VARS.map((k) => [k, escapeHtml(site[k])])),
   });
-  return page.hidden ? html.replace(/(<meta name="description"[^>]*>)/, '$1\n<meta name="robots" content="noindex">') : html;
+  return html;
 }
 
 // ---- write dist -------------------------------------------------------------
@@ -263,21 +392,39 @@ const notFound = {
   hasH1: false,
   html: `<p>There is nothing at this address. Try the <a href="/">home page</a>, <a href="/docs/">the docs</a> or <a href="/how-it-works/">how it works</a>.</p>\n`,
 };
-await writeFile(path.join(distDir, '404.html'), pageHtml(notFound).replace(/<link rel="canonical"[^>]*>\n/, '').replace(/(<meta name="description"[^>]*>)/, '$1\n<meta name="robots" content="noindex">'));
+await writeFile(path.join(distDir, '404.html'), pageHtml({ ...notFound, noindex: true }).replace(/<link rel="canonical"[^>]*>\n/, ''));
 
 // Not for crawlers: the calibration run (it labels visitors) and the guarded test page (it blocks).
 // A disallowed URL is not listed in the sitemap either.
 const DISALLOWED = ['/calibrate/', '/block-test/'];
-const sitemap = real
+const indexable = real
   .filter((p) => !p.hidden && !DISALLOWED.some((d) => p.url.startsWith(d)))
   .slice()
-  .sort((a, b) => a.url.localeCompare(b.url))
-  .map((p) => `  <url><loc>${site.url}${p.url}</loc></url>`)
+  .sort((a, b) => a.url.localeCompare(b.url));
+const sitemap = indexable
+  .map((p) => `  <url><loc>${site.url}${p.url}</loc>${p.lastmod ? `<lastmod>${p.lastmod}</lastmod>` : ''}</url>`)
   .join('\n');
 await writeFile(
   path.join(distDir, 'sitemap.xml'),
   `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${sitemap}\n</urlset>\n`,
 );
+// llms.txt (llmstxt.org): a plain-text map for language-model tools, one line per indexable page.
+{
+  const groups = ['product', 'docs', 'project', 'legal'];
+  const lines = [`# ${site.name}`, '', `> ${site.tagline} Open source (${site.license}): ${site.repo}`, ''];
+  for (const g of groups) {
+    const list = indexable.filter((p) => p.section === g);
+    if (!list.length) continue;
+    lines.push(`## ${SECTION_LABELS[g]}`, '');
+    for (const p of list.sort(byOrder)) lines.push(`- [${p.title}](${site.url}${p.url}): ${p.description}`);
+    lines.push('');
+  }
+  await writeFile(path.join(distDir, 'llms.txt'), `${lines.join('\n').trim()}\n`);
+}
+if (Object.keys(gitDates).length) {
+  const out = JSON.stringify(Object.fromEntries(Object.entries({ ...storedDates, ...gitDates }).sort()), null, 2) + '\n';
+  if (!existsSync(datesFile) || readFileSync(datesFile, 'utf8') !== out) await writeFile(datesFile, out);
+}
 await writeFile(path.join(distDir, 'robots.txt'), `User-agent: *\n${DISALLOWED.map((d) => `Disallow: ${d}\n`).join('')}Allow: /\n\nSitemap: ${site.url}/sitemap.xml\n`);
 
 const note = pages.length - real.length ? ` (+${pages.length - real.length} placeholder)` : '';

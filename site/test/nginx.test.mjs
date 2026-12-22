@@ -64,6 +64,8 @@ async function upstreamAfter(action, wait = 700) {
     await site({ path: '/assets/style.css' });
     await site({ path: '/robots.txt' });
     await site({ path: '/sitemap.xml' });
+    await site({ path: '/llms.txt' });
+    await site({ path: '/assets/og.png' });
     await site({ path: '/favicon.ico' });
     await site({ path: '/opt-out/on' });
   });
@@ -350,6 +352,16 @@ const denied = [
   check('robots.txt: allows the site, disallows exactly /calibrate/ and /block-test/, points at the sitemap', /^Allow: \/$/m.test(robots) && /^Disallow: \/calibrate\/$/m.test(robots) && /^Disallow: \/block-test\/$/m.test(robots) && [...robots.matchAll(/^Disallow:/gm)].length === 2 && /Sitemap: https:\/\/detomate\.hub13\.xyz\/sitemap\.xml/.test(robots), robots);
   const smap = (await site({ path: '/sitemap.xml' })).body.toString();
   check('sitemap.xml does not list the disallowed pages', !/\/calibrate\/|\/block-test\//.test(smap), smap);
+  check('sitemap.xml lists the visible sitemap page and carries lastmod dates', /<loc>https:\/\/detomate\.hub13\.xyz\/sitemap\/<\/loc>/.test(smap) && /<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/.test(smap), smap.slice(0, 400));
+  const llms = await site({ path: '/llms.txt' });
+  check('llms.txt: plain text, names the project and its licence, lists the pages', llms.status === 200 && /^text\/plain/.test(llms.headers['content-type']) && /^# Detomate/.test(llms.body.toString()) && /AGPL-3\.0/.test(llms.body.toString()) && /\/how-it-works\//.test(llms.body.toString()), `${llms.status} ${llms.headers['content-type']}`);
+  const og = await site({ path: '/assets/og.png' });
+  check('og.png: served as a PNG', og.status === 200 && /^image\/png/.test(og.headers['content-type']) && og.body.subarray(0, 4).toString('hex') === '89504e47', `${og.status} ${og.headers['content-type']}`);
+  const home = (await site({ path: '/' })).body.toString();
+  const ld = [...home.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1]));
+  const soft = ld.flatMap((d) => d['@graph'] || []).find((n) => [].concat(n['@type']).includes('SoftwareApplication'));
+  check('home: JSON-LD names the software, its licence and its repository', !!soft && /agpl-3\.0/.test(soft.license) && /github\.com\/grantstephens\/detomate/.test(soft.codeRepository), JSON.stringify(soft));
+  check('home: one robots meta (index, not noindex), canonical, og:image and twitter card', (home.match(/<meta name="robots"/g) || []).length === 1 && !/noindex/.test(home) && /<link rel="canonical" href="https:\/\/detomate\.hub13\.xyz\/">/.test(home) && /og:image" content="https:\/\/detomate\.hub13\.xyz\/assets\/og\.png"/.test(home) && /twitter:card" content="summary_large_image"/.test(home));
   const phys = await site({ path: '/physics/' });
   const physJs = await site({ path: '/assets/physics.js' });
   const physWorker = await site({ path: '/assets/physics-worker.js' });

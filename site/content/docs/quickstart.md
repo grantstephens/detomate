@@ -1,6 +1,7 @@
 ---
 title: Quickstart
-description: Run the Detomate service, put it behind nginx or Caddy, add the widget to a form, and check that it works.
+seo_title: "Quickstart: run the Detomate bot detection service"
+description: "Run the Detomate service, put it behind nginx or Caddy, add the widget to a form, and check that it works."
 section: docs
 order: 20
 ---

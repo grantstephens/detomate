@@ -1,6 +1,7 @@
 ---
 title: Roadmap
-description: What is built, what is in progress and what is planned for Detomate, with the licence and release status stated plainly.
+seo_title: "Detomate roadmap, status and licence"
+description: "What is built, in progress and planned for Detomate, with the open-source licence and release status stated plainly."
 section: project
 order: 3
 ---
@@ -12,8 +13,8 @@ Detomate is early. This page separates what exists from what is planned. Planned
 ## Status of release and licence
 
 - **Version:** {{version}}, published as container images at `ghcr.io/grantstephens/detomate` and `ghcr.io/grantstephens/detomate-site`.
-- **Licence:** to be announced. The design intends AGPL for the core with a written exception for plugins and wrappers that use its interface, but the wording needs a lawyer and nothing is decided.
-- **Repository:** [github.com/grantstephens/detomate](https://github.com/grantstephens/detomate), public.
+- **Licence:** open source under the [{{license}}]({{license_url}}) (`LICENSE` in the repository). A written exception for plugins and wrappers that use its interface was considered and is not written; until it is, the plain AGPL applies to everything in the repository.
+- **Repository:** [github.com/grantstephens/detomate]({{repo}}), public. Issues and pull requests are welcome.
 - **Contact:** [{{contact}}](mailto:{{contact}}).
 
 ## Built
