@@ -23,7 +23,7 @@
  *    there the label is `calibrate-<device>` (followed the link; NOT claimed to be a person), and it is
  *    upgraded to `human-<device>` when a real (trusted) tap, click, key press or wheel event is seen
  *    while calibration runs. The button press on /calibrate/ is itself that gesture and labels
- *    `human-<device>` at once. A visitor who HAS opted out (cookie, GPC or DNT) is never started by
+ *    `human-<device>` at once. A visitor who HAS opted out (cookie or GPC) is never started by
  *    the page: it shows a notice and a "Start anyway" button, and only a press starts the countdown.
  *    Labels come from POST /__detomate/api/label; if that call fails the run goes on unlabelled.
  * 5. Visitor statistics: the owner's own Umami server (a7s.hub13.xyz, same domain, no third party)
@@ -31,8 +31,8 @@
  *    measurement: the opt-out cookie, Global Privacy Control and Do Not Track. Pressing "Don't
  *    measure me" also sets Umami's own off switch (`umami.disabled`) so it stops at once.
  * 6. An invitation to calibrate (<aside data-calibrate-invite hidden> on the home page, how-it-works and the
- *    field notes): shown by this script only to a visitor who has not opted out (cookie, GPC, DNT; the
- *    calibration override does not count), has no label cookie yet and has not run calibration in this
+ *    field notes): shown by this script only to a visitor who has not opted out (cookie or GPC; Do Not Track
+ *    does not count here, see calibrationBlock(); neither does the calibration override), has no label cookie yet and has not run calibration in this
  *    tab. "Not now" (<button data-invite-dismiss>) hides it for 14 days; the only thing kept is that
  *    date, in localStorage (`detomate-invite-until`). It links to /calibrate/ and starts nothing itself.
  */
@@ -110,6 +110,16 @@
     if (nav.globalPrivacyControl === true) return 'gpc';
     if (nav.doNotTrack === '1' || win.doNotTrack === '1' || nav.msDoNotTrack === '1') return 'dnt';
     return '';
+  }
+
+  // What stops CALIBRATION: the opt-out cookie or Global Privacy Control. Do Not Track alone does not. It has
+  // no agreed meaning, a great many browsers send it by default, and a visitor who opens the calibration link
+  // or presses its button is asking for exactly this measurement. The run says so on screen and sets the
+  // `detomate_calibrating` cookie, which pauses DNT for the run only (the server honours it too). Everything
+  // outside a calibration run, and the Umami statistics, still treat DNT as an opt-out.
+  function calibrationBlock() {
+    var signal = optOutSignal();
+    return signal === 'dnt' ? '' : signal;
   }
 
   // The Detomate measurement's view of the opt-out: the visitor's signals, except during a calibration
@@ -298,10 +308,12 @@
 
   // `verified`: a human gesture was seen, so the label is human-<device>, else calibrate-<device>.
   // `override`: the visitor's opt-out is paused for this run (see optOutReason).
-  function beginCalibration(verified, override) {
+  function beginCalibration(verified) {
     var human = deviceClass();
     if (!calibrationWrite({ n: 0, t: Date.now(), g: verified })) return false;
-    if (override) writeCookie(OVERRIDE_COOKIE, '1', OVERRIDE_MAX_AGE);
+    // Any signal still present here was either confirmed by the visitor ("Start anyway") or is Do Not Track
+    // alone, which calibration ignores: pause it for this run only.
+    if (optOutSignal() !== '') writeCookie(OVERRIDE_COOKIE, '1', OVERRIDE_MAX_AGE);
     rememberLabel('');
     // Wait for the answer so the cookie is in place for the first slide; a failed call is not an error.
     function go() {
@@ -312,8 +324,8 @@
   }
 
   function startCalibration(button) {
-    if (optOutReason()) {
-      say(button, 'Your browser asks not to be measured (or you opted out), so calibration would measure nothing. Remove the opt-out below if you want to help.');
+    if (calibrationBlock()) {
+      say(button, 'You opted out here or your browser sends Global Privacy Control, so calibration would measure nothing. Remove the opt-out below if you want to help.');
       return;
     }
     // Pressing the button is the human gesture.
@@ -469,7 +481,7 @@
   }
 
   // /calibrate/start/: no press needed, unless the visitor opted out. Without an opt-out signal: a visible
-  // countdown, then calibration starts by itself. With one (cookie, GPC or DNT): nothing starts by itself,
+  // countdown, then calibration starts by itself. With one (cookie or GPC; DNT alone does not count, the countdown says it is ignored): nothing starts by itself,
   // because inactivity is not agreement; the page says so and offers a "Start anyway" button, and only a
   // press of it starts the countdown (the same 3 seconds, with Stop). The opt-out itself is never changed.
   function autoCalibration() {
@@ -482,7 +494,8 @@
     function say2(text) {
       box.textContent = text;
     }
-    var overriding = optOutSignal() !== '';
+    var overriding = calibrationBlock() !== ''; // cookie or GPC: needs the visitor's "Start anyway"
+    var ignoringDnt = !overriding && optOutSignal() === 'dnt'; // DNT alone: ignored for this run, and said so
     try {
       if (win.sessionStorage.getItem(CALIBRATION_DONE_KEY)) {
         say2('You already ran calibration in this tab. Thank you. Open the link in a new tab to do it again.');
@@ -513,12 +526,14 @@
       box.appendChild(stop);
       function tick() {
         if (left <= 0) {
-          if (!beginCalibration(gesture, overriding)) say2('Your browser blocks the storage calibration needs, so it was not started.');
+          if (!beginCalibration(gesture)) say2('Your browser blocks the storage calibration needs, so it was not started.');
           return;
         }
         text.textContent = overriding
           ? 'Your opt-out is paused for this one run, because you pressed Start anyway. It starts in ' + left + (left === 1 ? ' second' : ' seconds') + '; press Stop to keep your opt-out as it is. '
-          : 'Calibration starts by itself in ' + left + (left === 1 ? ' second. ' : ' seconds. ');
+          : ignoringDnt
+            ? 'Your browser sends Do Not Track, which calibration ignores for this one run. It starts in ' + left + (left === 1 ? ' second' : ' seconds') + '; press Stop to cancel. '
+            : 'Calibration starts by itself in ' + left + (left === 1 ? ' second. ' : ' seconds. ');
         left--;
         timer = win.setTimeout(tick, 1000);
       }
@@ -617,7 +632,7 @@
 
   // ---- the invitation to calibrate --------------------------------------------------------
   function inviteWanted() {
-    if (optOutSignal() !== '') return false; // the visitor's own opt-out, never the calibration override
+    if (calibrationBlock() !== '') return false; // the visitor's own opt-out (not DNT), never the calibration override
     if (readCookie(LABEL_COOKIE)) return false; // already labelled (24 hours)
     try {
       if (win.sessionStorage.getItem(CALIBRATION_DONE_KEY)) return false;
@@ -661,7 +676,7 @@
     var text = {
       cookie: 'You have opted out in this browser.',
       gpc: 'Your browser sends a Global Privacy Control signal, so it is not measured.',
-      dnt: 'Your browser sends a Do Not Track signal, so it is not measured.',
+      dnt: 'Your browser sends a Do Not Track signal, so it is not measured. (Calibration ignores this signal, for its own run only.)',
     }[reason];
     for (i = 0; i < optButtons.length; i++) {
       el = statusFor(optButtons[i]);

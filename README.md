@@ -49,7 +49,7 @@ The service stores nothing about visitors by default. The record mode that the p
 
 ## Help tune it
 
-The thresholds and weights are set from measurements, and real people on real devices are what is scarce. If you have a minute, open <https://detomate.hub13.xyz/calibrate/> and press the button: a 40-second slide show runs by itself and labels your visits as a person on your device. It is skipped if you opted out or your browser sends Global Privacy Control or Do Not Track, and your IP address is never stored.
+The thresholds and weights are set from measurements, and real people on real devices are what is scarce. If you have a minute, open <https://detomate.hub13.xyz/calibrate/> and press the button: a 40-second slide show runs by itself and labels your visits as a person on your device. It is skipped if you opted out or your browser sends Global Privacy Control (it ignores Do Not Track), and your IP address is never stored.
 
 ## Contact
 
