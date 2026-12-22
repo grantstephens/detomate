@@ -562,7 +562,9 @@ async fn cont(
 
 async fn asset(State(f): State<Arc<Flow>>, Path(file): Path<String>) -> Response {
     let content_type = match file.as_str() {
-        "loader.js" | "widget.js" | "worker.js" | "client.js" => "text/javascript; charset=utf-8",
+        "loader.js" | "widget.js" | "worker.js" | "glpool.js" | "client.js" => {
+            "text/javascript; charset=utf-8"
+        }
         "client_bg.wasm" => "application/wasm",
         _ => return not_found(),
     };

@@ -35,7 +35,7 @@ fn builtin_set_is_valid_unique_and_within_the_single_signal_bound() {
     let engine =
         Engine::new(config(Mode::On), detomate_modules::all()).expect("registry accepts all");
     let caps: Vec<f32> = engine.decls().map(|d| d.cap).collect();
-    assert_eq!(caps.len(), 11);
+    assert_eq!(caps.len(), 12);
     assert!(caps.iter().all(|c| *c <= 0.6), "{caps:?}");
 }
 
@@ -74,7 +74,7 @@ fn the_measurement_modules_move_nothing_for_classes_they_do_not_speak_for() {
     let with = Engine::new(config(Mode::On), detomate_modules::all()).unwrap();
     let mut base = detomate_modules::all();
     base.retain(|m| m.decl().n != "latency_probe" && m.decl().n != "upload_vs_network");
-    assert_eq!(base.len(), 9);
+    assert_eq!(base.len(), 10);
     // `config` names every module; the subset engine needs its own list.
     let mut cfg = config(Mode::On);
     cfg.modules.remove("latency_probe");

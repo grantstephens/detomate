@@ -27,7 +27,7 @@ use crate::asn::{AsnDb, IpToAsnTsv, LayeredDb, NullAsnDb};
 use crate::asn_types::AsnTypes;
 use crate::config::{CheckSrc, Config, ConfigError, NoScript};
 use crate::geo::GeoDb;
-use crate::observe::{HeavyAttach, LoadStore, Pending, UploadRefused, random_id};
+use crate::observe::{HeavyAttach, LoadStore, Pending, Profile, UploadRefused, random_id};
 use crate::payload;
 use crate::prefixes::PrefixSet;
 use crate::record::{Dec, ExpiredLine, LabelRec, Line, Price, Recorder, Src};
@@ -240,6 +240,9 @@ pub struct ProbeInfo {
     /// Latency ping endpoint.
     pub ping: String,
     pub api: String,
+    /// What this visit is asked to measure (`gl_signature`); absent when the load has no profile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub p: Option<Profile>,
 }
 
 /// The upload test offered with a heavy challenge.
@@ -741,6 +744,7 @@ impl Flow {
                 );
         }
 
+        payload::apply_profile(&mut payload, obs.profile.as_ref());
         // A client that has to pay more needs what the heavy answer will be scored on.
         let kept = self.config.heavy.enabled.then(|| payload.clone());
         let cli = to_cli(payload);
@@ -1274,6 +1278,14 @@ impl Flow {
                 return Err(token_err(e));
             }
         };
+        // A second challenge of a load asks the same as the first.
+        let profile = if fresh {
+            let profile = Profile::random();
+            self.loads.set_profile(&load, profile.clone(), now_ms);
+            Some(profile)
+        } else {
+            self.loads.get(&load, now_ms).and_then(|o| o.profile)
+        };
         if let (true, Some(src), true) = (fresh, track, self.recorder.is_some()) {
             self.loads.set_pending(
                 &load,
@@ -1303,6 +1315,7 @@ impl Flow {
             api: format!("{p}/api/answer"),
             load,
             chal,
+            p: profile,
         })
     }
 

@@ -50,6 +50,8 @@ mode = "record"
 mode = "record"
 [engine.modules.render_consistency]
 mode = "record"
+[engine.modules.gl_signature]
+mode = "record"
 
 # With every module at zero weight nobody scores low, so everybody reaches the gate. This
 # gate lets them in, so the site stays usable while the data is collected.

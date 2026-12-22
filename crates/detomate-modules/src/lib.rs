@@ -5,6 +5,7 @@ pub mod util;
 
 pub mod asn_geo_rdns;
 pub mod clock_tz_consistency;
+pub mod gl_signature;
 pub mod hardware_probes;
 pub mod hash_rate_vs_device;
 pub mod heavy_rate_vs_device;
@@ -39,5 +40,6 @@ pub fn all_with(origin_rtt_ms: u32) -> Vec<Box<dyn Module>> {
         Box::new(upload_vs_network::UploadVsNetwork::new()),
         Box::new(hardware_probes::HardwareProbes::new()),
         Box::new(render_consistency::RenderConsistency::new()),
+        Box::new(gl_signature::GlSignature::new()),
     ]
 }

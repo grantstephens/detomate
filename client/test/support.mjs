@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const dist = `${root}client/dist/`;
-const outputs = ['loader.js', 'widget.js', 'worker.js', 'client.js', 'client_bg.wasm'];
+const outputs = ['loader.js', 'widget.js', 'worker.js', 'glpool.js', 'client.js', 'client_bg.wasm'];
 
 function newest(dir, ext) {
   let t = 0;
@@ -32,7 +32,8 @@ const glue = await import(pathToFileURL(`${dist}client.js`).href);
 glue.initSync({ module: readFileSync(`${dist}client_bg.wasm`) });
 
 export const loader = await import(pathToFileURL(`${dist}loader.js`).href);
-export const { solveJob, workerRender, readRealm } = await import(pathToFileURL(`${dist}worker.js`).href);
+export const { solveJob, workerRender, workerGl, readRealm } = await import(pathToFileURL(`${dist}worker.js`).href);
+export const glpool = await import(pathToFileURL(`${dist}glpool.js`).href);
 
 export const b64uDecode = (s) => Buffer.from(s, 'base64url');
 export const b64uEncode = (b) => Buffer.from(b).toString('base64url');
@@ -293,7 +294,7 @@ export function fakeLocation() {
 }
 
 /**
- * Worker double running the real `worker.js` solver and render probe. `scope` stands for the Worker's
+ * Worker double running the real `worker.js` solver, render probe and gl probe. `scope` stands for the Worker's
  * global (`OffscreenCanvas`, `navigator`); the default has no `OffscreenCanvas`, so the render probe answers `null`.
  */
 export class RealWorker {
@@ -305,8 +306,13 @@ export class RealWorker {
   answerRender() {
     queueMicrotask(() => this.onmessage?.({ data: { render: workerRender(this.scope) } }));
   }
+  /** The reply to a `{ gl: true, g, s }` message. */
+  answerGl(job) {
+    queueMicrotask(() => this.onmessage?.({ data: { gl: workerGl(this.scope, job.g, job.s) } }));
+  }
   postMessage(job) {
     if (job.render) return this.answerRender();
+    if (job.gl) return this.answerGl(job);
     solveJob(job).then(
       (nonces) => this.onmessage?.({ data: { nonces } }),
       () => this.onmessage?.({ data: { error: 'x' } }),

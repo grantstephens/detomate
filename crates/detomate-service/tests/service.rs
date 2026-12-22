@@ -1139,6 +1139,168 @@ async fn record_mode_shows_what_the_server_injected() {
     );
 }
 
+// ---- per-visit randomness (docs/contracts/randomness.md) ----
+
+/// The profile `p` of a probe object, checked against section 2: 8 and 2 distinct, ascending,
+/// in-range values.
+fn profile_of(probe: &Value) -> (Vec<u64>, Vec<u64>) {
+    let list = |k: &str, n: usize, pool: u64| {
+        let v: Vec<u64> = probe["p"][k]
+            .as_array()
+            .unwrap_or_else(|| panic!("no p.{k} in {probe}"))
+            .iter()
+            .map(|x| x.as_u64().unwrap())
+            .collect();
+        assert_eq!(v.len(), n, "{k}");
+        assert!(v.windows(2).all(|w| w[0] < w[1]), "{k} ascending, distinct");
+        assert!(v.iter().all(|&x| x < pool), "{k} in range");
+        v
+    };
+    let keys: Vec<_> = probe["p"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["g", "s"]);
+    (list("g", 8, 25), list("s", 2, 64))
+}
+
+#[tokio::test]
+async fn every_probe_carries_a_valid_profile_that_differs_between_loads() {
+    let env = Env::new(PROBE_PASS);
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..12 {
+        // The interstitial's embedded JSON.
+        let probe = env.check("/", &[]).await.challenge();
+        seen.insert(profile_of(&probe));
+    }
+    for _ in 0..12 {
+        // The widget's `Next`.
+        let r = env
+            .send(request(
+                "POST",
+                "/__detomate/api/start",
+                BROWSER,
+                &[("user-agent", CHROME)],
+                br#"{"v":1}"#.to_vec(),
+            ))
+            .await;
+        let probe = r.json();
+        assert_eq!(probe["next"], "probe");
+        seen.insert(profile_of(&probe));
+    }
+    assert!(seen.len() > 1, "24 loads, one profile: {seen:?}");
+}
+
+#[tokio::test]
+async fn the_heavy_challenge_carries_no_profile() {
+    let env = Env::new(HEAVY);
+    let (probe, r) = probe_answered(&env, "widget").await;
+    assert!(probe["p"].is_object());
+    let next = r.json();
+    assert_eq!(next["next"], "heavy");
+    assert!(next.get("p").is_none(), "{next}");
+}
+
+/// The `cli` of the probe line of a record-mode answer to `probe` with `s0`.
+async fn answered_cli(env: &Env, probe: &Value, s0: &Value) -> Value {
+    let r = env
+        .send(request(
+            "POST",
+            ANSWER,
+            BROWSER,
+            &[("x-detomate-label", "test-1"), ("user-agent", CHROME)],
+            serde_json::to_vec(&answer_body(probe, "widget", s0, s1())).unwrap(),
+        ))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    record_lines(env)
+        .into_iter()
+        .find(|l| l["stage"] == "probe")
+        .expect("a probe line")["cli"]
+        .clone()
+}
+
+fn gl_s0(gl: Value) -> Value {
+    let mut s0 = s0();
+    s0["gl_signature"] = gl;
+    s0
+}
+
+#[tokio::test]
+async fn gl_signature_is_cut_to_what_was_asked_and_gets_the_asked_key() {
+    let env = Env::new(&with_record(PROBE_PASS));
+    let probe = env
+        .check("/", &[("x-detomate-label", "test-1")])
+        .await
+        .challenge();
+    let (g, s) = profile_of(&probe);
+    let g_unasked = (0..25u64).find(|i| !g.contains(i)).unwrap();
+    let s_unasked = (0..64u64).find(|i| !s.contains(i)).unwrap();
+    let (g0, g1, s0_, s1_) = (
+        g[0].to_string(),
+        g[1].to_string(),
+        s[0].to_string(),
+        s[1].to_string(),
+    );
+    let long = "x".repeat(33);
+    let page = json!({
+        "g": {g0.clone(): "8192", g1.clone(): long, g_unasked.to_string(): "5", "junk": "1"},
+        "s": {s0_.clone(): "d88c0103", s1_.clone(): "D88C0103", s_unasked.to_string(): "0cc6c156"},
+        "extra": "x",
+    });
+    let worker = json!({
+        "g": {g0.clone(): "x".repeat(32), g1.clone(): 5},
+        "s": {s0_.clone(): "0cc6c1561", s1_.clone(): "0cc6c156"},
+    });
+    let gl = json!({"r": "r".repeat(300), "page": page, "worker": worker, "zzz": 1, "asked": {"g": [1]}});
+    env.advance(100);
+    let cli = answered_cli(&env, &probe, &gl_s0(gl)).await;
+    let got = &cli["gl_signature"];
+    assert_eq!(
+        got,
+        &json!({
+            "r": "r".repeat(200),
+            "page": {"g": {g0.clone(): "8192"}, "s": {s0_.clone(): "d88c0103"}},
+            "worker": {"g": {g0: "x".repeat(32)}, "s": {s1_: "0cc6c156"}},
+            "asked": {"g": g, "s": s},
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_load_without_a_profile_drops_the_gl_signature_payload() {
+    let env = Env::new(&with_record(PROBE_PASS));
+    // A load as an older process would have left it: no profile.
+    let load = env.flow.loads.create(env.now());
+    let ctx: [u8; 32] = Sha256::digest(load.as_bytes()).into();
+    let chal = env
+        .flow
+        .tokens
+        .issue_challenge(detomate_proto::Stage::Probe, 4, 8, Some(&ctx), env.now())
+        .unwrap();
+    let open = env.flow.tokens.open_challenge(&chal, env.now()).unwrap();
+    let probe = json!({
+        "load": load, "chal": chal, "bits": 4, "count": 8,
+        "prefix": B64.encode(open.work.prefix()),
+    });
+    env.advance(100);
+    let gl = json!({"r": "x", "page": {"g": {"0": "8192"}}});
+    let cli = answered_cli(&env, &probe, &gl_s0(gl)).await;
+    assert!(cli["gl_signature"].is_null(), "{cli}");
+    assert_eq!(cli["clock_tz_consistency"]["ts0"], 1);
+}
+
+#[tokio::test]
+async fn static_assets_include_the_shared_webgl_reader() {
+    let env = Env::new(HOSTING);
+    let assets = env.dir.path().join("assets");
+    std::fs::write(assets.join("glpool.js"), "export {};").unwrap();
+    let r = env.get("/__detomate/a/glpool.js", BROWSER, &[]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        r.header("content-type"),
+        Some("text/javascript; charset=utf-8")
+    );
+    assert_eq!(r.text(), "export {};");
+}
+
 // ---- stage 3 ----
 
 const ANSWER: &str = "/__detomate/api/answer";

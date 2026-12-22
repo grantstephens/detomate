@@ -36,7 +36,7 @@ The widget flow is the same, except the page calls `P/api/start` to get its chal
 | `GET P/ping/<load>` | Latency ping. `204`, `Cache-Control: no-store`; `404` for an unknown load. |
 | `GET P/r/<load>/s.css`, `b.js`, `i.gif`, `f.ico` | Per-visit sub-resources, `no-store`. |
 | `GET P/continue?l=<load>&r=<path>` | No-script continuation (a meta-refresh target). |
-| `GET P/a/<file>` | Client files: `loader.js`, `widget.js`, `worker.js`, `client.js`, `client_bg.wasm`. `Cache-Control: public, max-age=300`. Anything else is `404`. |
+| `GET P/a/<file>` | Client files: `loader.js`, `widget.js`, `worker.js`, `glpool.js`, `client.js`, `client_bg.wasm`. `Cache-Control: public, max-age=300`. Anything else is `404`. |
 | `GET P/admin/mix` | Stage-mix counts as JSON. Needs `Authorization: Bearer <admin_token>`; `404` if no token is set, `401` if wrong. Keep it private. |
 | `GET P/healthz` | `200 ok`. |
 

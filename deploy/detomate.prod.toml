@@ -56,6 +56,8 @@ mode = "record"
 mode = "record"
 [engine.modules.render_consistency]
 mode = "record"
+[engine.modules.gl_signature]
+mode = "record"
 
 # With every module at zero weight nobody scores low, so everybody reaches the gate; this gate
 # lets them in. Nothing is ever blocked.

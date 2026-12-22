@@ -90,6 +90,7 @@ Each signal is a module with the same shape. A module is off, record-only (runs,
 - **Heavy rate against the stage-2 rate, and against the claimed device:** how fast the heavy puzzle was solved.
 - **Latency and upload:** round trips and upload speed, timed by the server, against the network class.
 - **Render consistency:** the graphics renderer, platform name and a few browser values as the page reports them, against the same values as a short-lived same-origin worker reports them. A browser agrees with itself; tools that rewrite what the page sees usually do not reach the worker.
+- **Graphics signature:** the server picks, for each visit, 8 of 25 graphics limits and 2 of 64 small test drawings at random, and the browser reports them from the page and from a worker. Limits that match a software renderer (a graphics card made of CPU code) while the browser claims a real GPU are bot evidence. The random choice is the point: a tool that fakes one device cannot know which questions it will be asked, so it has to fake all of them. The drawing hashes are only recorded for now, to learn what real devices produce. Record-only on this site.
 - **Hardware probes:** the user agent's claim against runtime floating-point behaviour, the graphics renderer and memory access timing. These judge mismatches with the claim, never a fixed speed.
 
 Behavioural signals such as mouse movement are out of scope.

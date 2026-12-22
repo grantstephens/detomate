@@ -6,6 +6,7 @@
 // name, default "detomate"). No cookies, no storage, no third-party requests.
 import init, { sha256 } from './client.js';
 import { readRealm } from './worker.js';
+import { POOL_SIZE, readAsked, SCENES, SCENE_SIDE } from './glpool.js';
 
 const SPIN_MS = 20; // fixed duration of the timer-resolution probe
 const DEADLINE_MS = 30000; // overall limit for solving
@@ -20,7 +21,7 @@ const UP_BUDGET_MS = 1500; // when the server names no budget
 const UP_SHARE = 0.5; // a chunk is sized to use at most this share of the time left
 const UP_GRACE_MS = 400; // a chunk is aborted this long after the budget has run out
 const HW_BUDGET_MS = 60; // hard stop for the hardware probes: the remaining ones are skipped
-const RENDER_STOP_MS = 400; // hard stop for the Worker's half of the render_consistency probe
+const RENDER_STOP_MS = 400; // hard stop for a Worker's answer (render_consistency and gl_signature)
 const LEAK_FRAME = /eval at|\[as \w+\]|Proxy|<computed>/; // a first stack frame inside a wrapper
 const HW_CHASE_KIB = [16, 64, 256, 1024];
 const HW_CHASE_WARM = 20000;
@@ -186,11 +187,10 @@ function collectHardware(env, res) {
 }
 
 /**
- * Ask a fresh dedicated Worker for its WebGL and navigator readings. Resolves to the reading, or `null`
- * when the Worker or its OffscreenCanvas WebGL is unavailable, fails, or has not answered after
- * `RENDER_STOP_MS`. Never rejects; the Worker is always terminated.
+ * Send `message` to a fresh dedicated Worker. Resolves to `pick(reply)`, or `null` when the Worker is
+ * unavailable, fails, or has not answered after `RENDER_STOP_MS`. Never rejects; the Worker is always terminated.
  */
-function askRenderWorker(env) {
+function askWorker(env, message, pick) {
   return new Promise((resolve) => {
     let w = null;
     let timer;
@@ -206,13 +206,28 @@ function askRenderWorker(env) {
     timer = env.setTimeout(() => done(null), RENDER_STOP_MS);
     try {
       w = env.createWorker();
-      w.onmessage = ({ data }) => done(data && data.render && typeof data.render === 'object' ? data.render : null);
+      w.onmessage = ({ data }) => done(pick(data));
       w.onerror = w.onmessageerror = () => done(null);
-      w.postMessage({ render: true });
+      w.postMessage(message);
     } catch (_e) {
       done(null);
     }
   });
+}
+
+/** A Worker's WebGL and navigator readings for `render_consistency`, or `null`. */
+const askRenderWorker = (env) =>
+  askWorker(env, { render: true }, (data) => (data && data.render && typeof data.render === 'object' ? data.render : null));
+
+/** A Worker's answer to the asked `gl_signature` readings (`{ g, s }`), or `null`. */
+const askGlWorker = (env, asked) =>
+  askWorker(env, { gl: true, g: asked.g, s: asked.s }, (data) => (data && data.gl && typeof data.gl === 'object' ? data.gl : null));
+
+/** The server's per-visit `p` (docs/contracts/randomness.md): the asked pool indices and scene ids, or `null` when it names none. */
+function askedOf(p) {
+  if (!p || typeof p !== 'object' || !Array.isArray(p.g) || !Array.isArray(p.s)) return null;
+  const ints = (a, n) => [...new Set(a.filter((i) => Number.isInteger(i) && i >= 0 && i < n))];
+  return { g: ints(p.g, POOL_SIZE), s: ints(p.s, SCENES) };
 }
 
 /**
@@ -257,6 +272,39 @@ async function collectRender(env, worker, t0) {
   const leak = webglWrapped(env);
   const theirs = await worker;
   return { page, worker: theirs, leak, ms: Math.round((env.perfNow() - t0) * 10) / 10 };
+}
+
+/**
+ * Module `gl_signature` payload: the asked WebGL readings and scene hashes as the page sees them, and as a
+ * Worker does (`worker` is the pending reply from `askGlWorker`, started earlier). The page half runs before
+ * the Worker is awaited so both overlap. Resolves to `null` on any failure; never rejects.
+ */
+async function collectGlSignature(env, asked, worker) {
+  let page = null;
+  let r;
+  try {
+    if (env.document) {
+      const create = (kind) => {
+        const canvas = env.document.createElement('canvas');
+        canvas.width = canvas.height = SCENE_SIDE;
+        return canvas.getContext(kind) || (kind === 'webgl' ? canvas.getContext('experimental-webgl') : null);
+      };
+      page = readAsked(create, asked.g, asked.s);
+      r = readRealm(create('webgl'), null).renderer;
+    }
+  } catch (_e) {
+    // The page half is left out.
+  }
+  try {
+    const theirs = await worker;
+    const out = {};
+    if (r !== undefined) out.r = r;
+    if (page) out.page = page;
+    if (theirs) out.worker = theirs;
+    return out;
+  } catch (_e) {
+    return null;
+  }
 }
 
 async function postJson(env, url, body, credentials) {
@@ -444,8 +492,13 @@ async function attempt(cfg, env) {
   // The Worker starts first so its round trip overlaps the hardware probes.
   const renderT0 = env.perfNow();
   const worker = askRenderWorker(env);
+  const asked = askedOf(ch.p);
+  const glWorker = asked ? askGlWorker(env, asked) : null;
   sig.hardware_probes = collectHardware(env, sig.clock_tz_consistency.res);
+  const glSignature = asked ? collectGlSignature(env, asked, glWorker) : null;
   sig.render_consistency = await collectRender(env, worker, renderT0);
+  const gl = glSignature && (await glSignature);
+  if (gl) sig.gl_signature = gl;
   const s0 = new TextEncoder().encode(JSON.stringify(sig));
   await wasm;
   const signalsHash = sha256(s0);

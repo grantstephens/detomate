@@ -47,6 +47,46 @@ pub struct HeavyAttach {
     pub wrong: u8,
 }
 
+/// What one visit is asked to measure: which of the WebGL pool readings (`g`, of 25) and which
+/// of the seeded scenes (`s`, of 64) to report. Chosen per load when its probe is issued; not part
+/// of the signed challenge. Contract: `docs/contracts/randomness.md` section 2.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+pub struct Profile {
+    /// 8 distinct pool indices in `0..=24`, ascending.
+    pub g: Vec<u8>,
+    /// 2 distinct scene ids in `0..=63`, ascending.
+    pub s: Vec<u8>,
+}
+
+impl Profile {
+    const G_POOL: u8 = 25;
+    const G_ASKED: usize = 8;
+    const S_POOL: u8 = 64;
+    const S_ASKED: usize = 2;
+
+    /// A fresh profile from the operating system RNG.
+    pub fn random() -> Self {
+        Self {
+            g: pick(Self::G_POOL, Self::G_ASKED),
+            s: pick(Self::S_POOL, Self::S_ASKED),
+        }
+    }
+}
+
+/// `n` distinct values of `0..pool`, ascending (a partial Fisher-Yates shuffle).
+fn pick(pool: u8, n: usize) -> Vec<u8> {
+    let mut all: Vec<u8> = (0..pool).collect();
+    for i in 0..n {
+        let mut raw = [0u8; 4];
+        getrandom::fill(&mut raw).expect("operating system RNG unavailable");
+        let j = i + u32::from_le_bytes(raw) as usize % (all.len() - i);
+        all.swap(i, j);
+    }
+    let mut out = all[..n].to_vec();
+    out.sort_unstable();
+    out
+}
+
 /// A challenge that was issued for a load and not answered yet, kept so that a load that expires
 /// or is evicted can be written to the record as an `expired` line. Only set in record mode.
 #[derive(Clone, Debug, PartialEq)]
@@ -109,6 +149,9 @@ pub struct LoadObs {
     pub heavy: Option<Arc<HeavyAttach>>,
     /// The unanswered challenge of this load, in record mode.
     pub pending: Option<Pending>,
+    /// What the probe challenge of this load asked to be measured; none when it was never issued
+    /// one.
+    pub profile: Option<Profile>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,6 +417,17 @@ impl LoadStore {
             return false;
         };
         obs.pending = Some(pending);
+        true
+    }
+
+    /// Remember what the probe of `load` asks to be measured. `false` if the load is unknown or
+    /// expired.
+    pub fn set_profile(&self, load: &str, profile: Profile, now_ms: u64) -> bool {
+        let mut inner = self.lock();
+        let Some(obs) = inner.live_mut(load, now_ms) else {
+            return false;
+        };
+        obs.profile = Some(profile);
         true
     }
 

@@ -147,5 +147,15 @@ Compares what the page and a dedicated same-origin Worker report about the WebGL
 - Known false-positive risk (module doc comment; not suppressed by guessing): privacy modes that spoof `navigator` values in only some realms (Firefox `resistFingerprinting`, Brave farbling). That is why rule 5 is weak and rules 1-3 compare the WebGL strings and the platform string, which those modes leave consistent. Known limit: a tool that also patches the Worker realm, or a patched browser build, passes. Every rule is UNVERIFIED on real hardware (the evidence is from a software-only machine); the prod instance records it (`record`), the guard scores it (`on`).
 - Service: the payload keeps `page`, `worker`, `leak`, `ms`; inside `page` and `worker` only the six fields above (`crates/detomate-service/src/payload.rs`). `render_consistency.ms` (its own wall time) is let through the reserved-key check like `hardware_probes.ms`.
 
+## 13. `gl_signature` (probe; needs script; feeds `[Bot]`, weight 0.4, cap 0.6, silence `ignore`; NOT a human-credit module; inputs: `cli["gl_signature"]` = `{r, page, worker, asked}`). Contract: `docs/contracts/randomness.md`, sections 5 and 6.
+Per-visit randomness: the server asks each visit for 8 of 25 WebGL parameters and 2 of 64 shader scenes (`asked`, injected by the service); the client answers on the page and in a Worker. Default mode `record`.
+- `cli` absent, not a map, or no asked `g` reading answered by the page -> `NoAnswer`.
+- One item, feed `Bot`, the strongest applicable rule:
+  1. An asked index read by both realms with different values (0.5) "WebGL readings differ between the page and a worker".
+  2. At least 5 answered eligible readings (the SwiftShader table, contract 4b, in code and checked against the document by a test) ALL equal to the table: `r` names a software renderer -> human `str 0.0` "software renderer, as it says"; `r` empty or absent (0.5) "its WebGL limits are a software renderer's and it gave no renderer"; otherwise (0.6) "claims a hardware GPU but its WebGL limits are a software renderer's".
+  3. Otherwise human `str 0.0` "WebGL readings measured" (a datapoint, no credit).
+- `val`: `{r, n, m, mm, asked_g, asked_s, g, s, ws}` (page parameters, page scene hashes, worker scene hashes: the record keeps them to build references later).
+- UNVERIFIED on real GPUs; hence the 5-reading minimum and `record`.
+
 ## Tests every module must have (real failure modes only)
 A module-level table test per rule above (each finding fires at its stated strength; boundary values on both sides), `Neutral`/`CouldNotAsk`/`NoAnswer` cases, human-direction case, all output passes `validate_output` against its own `decl()` (and `validate_decl`), and a no-panic test over hostile input (NaN, inf, i64::MIN/MAX, empty and 64 KiB strings, wrong-typed `cli` fields, `cli` not a map).

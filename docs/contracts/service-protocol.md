@@ -51,7 +51,7 @@ Widget form: same API, but the page calls `POST P/api/start` (instead of receivi
 | `GET  P/hi/<load>` | Image-variant hidden URL. `200 image/gif`, 1x1 transparent. |
 | `GET  P/r/<load>/s.css` `b.js` `i.gif` `f.ico` | Per-load sub-resources for resource-fetch coherence. All `Cache-Control: no-store`. |
 | `GET  P/continue?l=<load>&r=<path>` | No-script continuation (meta refresh target). |
-| `GET  P/a/<file>` | Static client assets from `assets_dir`, whitelist: `loader.js widget.js worker.js client.js client_bg.wasm`; correct `Content-Type`; `Cache-Control: public, max-age=300`. Anything else 404. |
+| `GET  P/a/<file>` | Static client assets from `assets_dir`, whitelist: `loader.js widget.js worker.js glpool.js client.js client_bg.wasm`; correct `Content-Type`; `Cache-Control: public, max-age=300`. Anything else 404. |
 | `GET  P/admin/mix` | Stage-mix readout JSON; requires `Authorization: Bearer <admin_token>`; 404 if `admin_token` unset. |
 | `GET  P/healthz` | `200 ok`. Always `200`; once the day's record limit has stopped further lines the body is `ok` plus a second line `record_capped: true`. |
 
@@ -77,7 +77,8 @@ Request `{"v":1}`. Same evaluation as `P/check` steps 3 (no cookie/path logic). 
 ```json
 {"v":1,"next":"pass","pass":"<note>","exp":1767225600,"trust":"full"}
 {"v":1,"next":"probe","load":"<22 chars>","chal":"<token>","prefix":"<base64url 16 bytes>","bits":14,"count":8,"ttl_s":300,
- "h":"P/h/<load>","hi":"P/hi/<load>","ping":"P/ping/<load>","api":"P/api/answer"}
+ "h":"P/h/<load>","hi":"P/hi/<load>","ping":"P/ping/<load>","api":"P/api/answer",
+ "p":{"g":[0,3,5,8,11,14,19,22],"s":[7,40]}}
 {"v":1,"next":"heavy","load":"<22 chars>","chal":"<token>","prefix":"<base64url 16 bytes>","bits":3,"count":4,"mem":16,"ttl_s":300,
  "api":"P/api/heavy","up":{"api":"P/api/up/<load>","bytes":524288,"budget_ms":1500}}
 {"v":1,"next":"gate","url":"https://gate.example/?detomate_token=<note>"}
@@ -170,12 +171,14 @@ A module is declared by name, so the keys of its payload are listed in `crates/d
 | `latency_probe` | `rtts` | `srv_rtts` |
 | `hardware_probes` | `nan` `gl` `chase` `cores` `touch` `mem` `ms` | none |
 | `render_consistency` | `page` `worker` `leak` `ms` (inside `page` and `worker` only `renderer` `vendor` `plat` `hc` `lang` `ua`) | none |
+| `gl_signature` | `r` `page` `worker` (inside `page` and `worker` only `g` `s`, and inside those only the asked keys) | `asked` |
 | `hash_rate_vs_device` | none | `hps` `hashes` |
 | `resource_fetch_coherence` | none | `html_age_ms` |
 | `heavy_rate_vs_device` | none | `heavy_hps` |
 | `upload_vs_network` | none | `bytes` `ms` `chunks` `cli_ms` `ms_adj` `rtt_ms` `detail` |
 | `asn_geo_rdns` `tls_ua_coherence` `hidden_url_timing` | none | none |
 At most 4096 bytes (JSON) are retained per module; a bigger client payload for a module is dropped whole.
+`asked` (`{"g":[..],"s":[..]}`) is the load's profile, injected into `gl_signature` when the load has one and the client sent that payload; a load without a profile drops the client's `gl_signature` entirely. The `probe` object's optional `p` is that profile (`g`: 8 of 25 WebGL readings, `s`: 2 of 64 scenes), chosen per load when the probe is issued, never for heavy; see `randomness.md`.
 
 ### Record lines
 Every line the service writes (record mode only) is one JSON object. Fields marked optional are absent on lines from before v0.2.0 and where stated. The client address is never written.
@@ -210,7 +213,7 @@ Keyed internally by `SHA256(load id)` (raw ids are never stored). TTL 300 s from
 ### Layout
 `crates/detomate-client`: `cdylib` + `rlib`, `wasm-bindgen`, depends on `detomate-pow`. Exports: `solve(prefix: &[u8], bits: u8, count: u8, signals_hash: &[u8]) -> Float64Array` (nonces, all `< 2^53`; validates argument lengths and limits, returns an empty array on invalid input, never panics across the boundary) and `sha256(data: &[u8]) -> Uint8Array`.
 `client/src/`: `loader.js` (entry; ES2018 module, no deps), `worker.js` (module worker: loads the WASM, runs `solve`), `widget.js` (script-tag widget), `client/test/*.mjs` (node tests). `client/build.sh` builds the WASM with `wasm-pack build crates/detomate-client --target web --release`, runs `wasm-opt -Oz` if present, and assembles `client/dist/` containing exactly: `loader.js widget.js worker.js client.js client_bg.wasm`. `client/dist` is git-ignored.
-Budget: `loader.js + worker.js + widget.js` <= 20 KB unminified; `client_bg.wasm` <= 80 KB.
+Budget: `loader.js + worker.js + widget.js + glpool.js` <= 39 KB (39936 bytes) unminified, enforced by `client/build.sh`; `client_bg.wasm` <= 80 KB.
 
 ### Loader behaviour (`loader.js`)
 Reads its own `<script>` element: `data-mode` = `interstitial|widget` (default `widget`), `data-return`, `data-api` (widget: base URL of the service, default same origin + `P`), `data-field` (widget hidden input name, default `detomate`).

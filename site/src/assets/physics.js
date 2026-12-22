@@ -4,9 +4,13 @@
 //         removes most of the device speed.
 //   par:  how many cores really run in parallel: k workers each doing the same fixed integer loop; the best
 //         k * t1 / wall(k) over k estimates the physical parallelism. Independent of navigator.hardwareConcurrency.
-// Plain script: defines window.detomatePhysics(opts) (opts.workerUrl, opts.ks, opts.n). The worker is a real file
-// because the site's CSP allows workers from 'self' only (no blob:). On a page with [data-physics] it also wires
-// the Run and Copy buttons. Nothing is sent anywhere.
+//   pool, scenes: the 25 WebGL readings and the 64 small seeded renders the service asks 8 and 2 of per visit
+//         (docs/contracts/randomness.md), so real devices give the reference values.
+// ES module (<script type="module">): defines window.detomatePhysics(opts) (opts.workerUrl, opts.ks, opts.n). The
+// worker is a real file because the site's CSP allows workers from 'self' only (no blob:). On a page with
+// [data-physics] it also wires the Run and Copy buttons. Nothing is sent anywhere.
+import { POOL_SIZE, SCENES, SCENE_SIDE, readPool, renderScene } from '/assets/glpool.js';
+
 window.detomatePhysics = async function detomatePhysics(opts = {}) {
   const workerUrl = opts.workerUrl || '/assets/physics-worker.js';
   const t0 = performance.now();
@@ -47,6 +51,17 @@ window.detomatePhysics = async function detomatePhysics(opts = {}) {
       try { gl.getExtension('WEBGL_lose_context')?.loseContext(); } catch (_e) { /* best effort */ }
     }
   } catch (e) { out.gl = { error: String(e && e.message || e) }; }
+
+  // ---- the pool and the scene bank (the same code the loader runs, on a fresh canvas per context) -----------
+  try {
+    const create = (kind) => {
+      const c = document.createElement('canvas');
+      c.width = c.height = SCENE_SIDE;
+      return c.getContext(kind);
+    };
+    out.pool = readPool(create, Array.from({ length: POOL_SIZE }, (_v, i) => i));
+    out.scenes = Array.from({ length: SCENES }, (_v, i) => renderScene(create, i));
+  } catch (e) { out.pool = { error: String(e && e.message || e) }; }
 
   // ---- parallel scaling ------------------------------------------------------------------------------------
   try {

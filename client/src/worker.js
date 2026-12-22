@@ -2,8 +2,10 @@
 // Message in:  { prefix: Uint8Array(16), bits, count, signalsHash: Uint8Array(32) } (stage 2)
 //           or { prefix: Uint8Array(16), bits, count, mem } (heavy: `mem` is mem_log2)
 //           or { render: true } (the `render_consistency` probe: WebGL and navigator strings as this realm sees them)
-// Message out: { nonces: Float64Array } or { error: string } or { render: object | null }
+//           or { gl: true, g: number[], s: number[] } (the `gl_signature` probe: the asked pool readings and scene hashes)
+// Message out: { nonces: Float64Array } or { error: string } or { render: object | null } or { gl: { g, s } | null }
 import init, { solve, solve_heavy } from './client.js';
+import { readAsked, SCENE_SIDE } from './glpool.js';
 
 const STR_MAX = 200;
 const capped = (v) => String(v).slice(0, STR_MAX);
@@ -76,6 +78,25 @@ export function workerRender(scope) {
 }
 
 /**
+ * What a dedicated Worker reports for `gl_signature`: the asked pool readings `g` and scene hashes `s`, made
+ * on `OffscreenCanvas` contexts. `null` when `scope` has no `OffscreenCanvas`, nothing could be read, or
+ * anything throws.
+ * @param {{OffscreenCanvas?: Function}} scope
+ * @param {number[]} g
+ * @param {number[]} s
+ */
+export function workerGl(scope, g, s) {
+  try {
+    if (typeof scope.OffscreenCanvas !== 'function') return null;
+    const create = (kind) => new scope.OffscreenCanvas(SCENE_SIDE, SCENE_SIDE).getContext(kind);
+    const out = readAsked(create, g, s);
+    return Object.keys(out.g).length > 0 || Object.keys(out.s).length > 0 ? out : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+/**
  * Solve one puzzle. Rejects when the WASM refuses the arguments (it returns an
  * empty array for anything invalid) so a bad job is a failure, never a pass.
  * @param {{prefix: Uint8Array, bits: number, count: number, signalsHash?: Uint8Array, mem?: number}} job
@@ -94,6 +115,10 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
   self.onmessage = ({ data }) => {
     if (data && data.render === true) {
       self.postMessage({ render: workerRender(self) });
+      return;
+    }
+    if (data && data.gl === true) {
+      self.postMessage({ gl: workerGl(self, data.g, data.s) });
       return;
     }
     solveJob(data).then(

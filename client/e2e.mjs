@@ -1,5 +1,5 @@
 // End-to-end smoke: the real JS loader + WASM solver against the real service binary.
-// Usage: cargo build -p detomate-service && client/build.sh && node client/e2e.mjs
+// Usage: cargo build -p detomate-service && client/build.sh && node client/e2e.mjs   (DETOMATE_SERVICE_BIN=path overrides target/debug/detomate-service)
 import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,7 +24,7 @@ low = 0.49 # node has ns timers, so it earns the "timer finer than browsers" fin
 high = 0.8
 ${MODULES.map((m) => `[engine.modules.${m}]\nmode = "on"\n`).join('')}
 `);
-const svc = spawn('target/debug/detomate-service', ['--config', `${dir}/c.toml`], { stdio: ['ignore', 'inherit', 'inherit'] });
+const svc = spawn(process.env.DETOMATE_SERVICE_BIN || 'target/debug/detomate-service', ['--config', `${dir}/c.toml`], { stdio: ['ignore', 'inherit', 'inherit'] });
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 try {
   for (let i = 0; ; i++) {

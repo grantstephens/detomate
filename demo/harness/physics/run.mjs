@@ -1,4 +1,4 @@
-// Run the site's physics probe (site/src/assets/physics*.js) under harness stacks, locally.
+// Run the site's physics probe (site/src/assets/physics*.js, glpool.js) under harness stacks, locally.
 //   node physics/run.mjs [--stacks a,b] [--n 3]
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
@@ -10,12 +10,12 @@ const names = opt('stacks', 'playwright-headless-shell,playwright-new-headless,p
 const n = Number(opt('n', 3));
 const assets = new URL('../../../site/src/assets/', import.meta.url);
 const srv = http.createServer((q, r) => {
-  if (q.url.startsWith('/assets/physics')) {
+  if (q.url.startsWith('/assets/')) {
     r.setHeader('content-type', 'text/javascript');
     return r.end(readFileSync(new URL(q.url.slice('/assets/'.length).split('?')[0], assets)));
   }
   r.setHeader('content-type', 'text/html');
-  r.end('<!doctype html><title>p</title><script src="/assets/physics.js"></script>');
+  r.end('<!doctype html><title>p</title><script type="module" src="/assets/physics.js"></script>');
 }).listen(0);
 await new Promise((r) => srv.on('listening', r));
 for (const name of names) {
