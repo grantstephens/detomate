@@ -4,6 +4,8 @@
 
 Detomate decides how much work a client must do before a request is accepted. A flat proof of work charges everyone the same, so a scraper with plenty of resources pays once and walks through. Detomate makes the cost follow suspicion: a clean-looking browser pays almost nothing, and a client that looks automated pays more, or is refused. Every score comes with its reasons; the site owner decides what each band does.
 
+The name is *de-automate* run together: Detomate takes the advantage out of automating requests by making automation cost more.
+
 - **Site, docs and live test page:** <https://detomate.hub13.xyz> (try the blocking at [/block-test/](https://detomate.hub13.xyz/block-test/))
 - **How it works:** <https://detomate.hub13.xyz/how-it-works/>
 - **Quickstart:** <https://detomate.hub13.xyz/docs/quickstart/>

@@ -18,6 +18,8 @@ Detomate decides how much work a client must do before a request is accepted. A 
 
 It is for people who run a website, a form or an API and want to raise the cost of automated traffic without handing visitors to a third party. It reports scores with reasons. The site owner decides what each band does.
 
+**The name.** *Detomate* is *de-automate* run together: it takes the advantage out of automating requests by making automation cost more.
+
 <aside class="oss" aria-labelledby="oss-h">
 
 ## Open source {#oss-h}
