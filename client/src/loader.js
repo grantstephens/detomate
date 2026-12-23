@@ -338,6 +338,24 @@ async function postJson(env, url, body, credentials) {
   }
 }
 
+/**
+ * `[tcp, tls, req]` in ms from this page's own navigation entry (null when the page reused a connection,
+ * the entry is missing, or anything throws). Recorded for study, never judged: a proxied browser's connect
+ * phase includes the proxy's onward connection, a direct one's does not (render-and-transport.md, 4g).
+ */
+function navTiming(env) {
+  try {
+    const e = env.navEntry?.();
+    if (!e || !(e.secureConnectionStart > 0)) return null;
+    const t = [e.secureConnectionStart - e.connectStart, e.connectEnd - e.secureConnectionStart, e.responseStart - e.requestStart];
+    if (!(t[0] >= 0) || !(t[1] > 0) || !(t[2] > 0)) return null;
+    const proto = typeof e.nextHopProtocol === 'string' && /^[A-Za-z0-9/.-]{1,12}$/.test(e.nextHopProtocol) ? e.nextHopProtocol : '';
+    return { nav: t.map((x) => Math.round(x * 10) / 10), proto };
+  } catch (_e) {
+    return null;
+  }
+}
+
 /** Sequential round trips to the ping path; a failed ping ends the loop. Never throws. */
 async function pingRtts(env, url) {
   const rtts = [];
@@ -496,6 +514,11 @@ async function attempt(cfg, env, ui) {
   const rtts = isPath(ch.ping) ? await pingRtts(env, cfg.origin + ch.ping) : [];
   const sig = collectS0(env);
   sig.latency_probe = { rtts };
+  const nav = navTiming(env);
+  if (nav) {
+    sig.latency_probe.nav = nav.nav;
+    if (nav.proto) sig.latency_probe.navp = nav.proto;
+  }
   // The Worker starts first so its round trip overlaps the hardware probes.
   const renderT0 = env.perfNow();
   const worker = askRenderWorker(env);
@@ -803,6 +826,7 @@ function browserEnv(base) {
     location,
     dateNow: () => Date.now(),
     perfNow: () => performance.now(),
+    navEntry: () => performance.getEntriesByType('navigation')[0],
     timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
     setTimeout: (f, ms) => setTimeout(f, ms),
     clearTimeout: (t) => clearTimeout(t),

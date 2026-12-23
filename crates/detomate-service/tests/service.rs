@@ -2523,6 +2523,16 @@ async fn server_keys_and_bad_rtts_are_refused_before_the_challenge_is_burnt() {
         json!({"latency_probe": {"rtts": ["5"]}}),
         json!({"latency_probe": {"rtts": 5}}),
         json!({"latency_probe": {"rtts": [null]}}),
+        json!({"latency_probe": {"nav": [1, 2]}}),
+        json!({"latency_probe": {"nav": [1, 2, 3, 4]}}),
+        json!({"latency_probe": {"nav": [1, -2, 3]}}),
+        json!({"latency_probe": {"nav": [1, 2, 600001]}}),
+        json!({"latency_probe": {"nav": ["1", 2, 3]}}),
+        json!({"latency_probe": {"nav": 5}}),
+        json!({"latency_probe": {"navp": 5}}),
+        json!({"latency_probe": {"navp": ""}}),
+        json!({"latency_probe": {"navp": "h2 and way too long"}}),
+        json!({"latency_probe": {"navp": "h2<script>"}}),
     ];
     bad.push(json!({"clock_tz_consistency": {"ts0": 1, "deep": [{"ms": 3}]}}));
     for s in bad {

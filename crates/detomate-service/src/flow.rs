@@ -687,6 +687,7 @@ impl Flow {
         // Payload problems are reported before the challenge is burnt.
         let mut payload = self.merge_payload(&s0, req.s1.unwrap_or_default())?;
         check_rtts(&payload)?;
+        check_nav(&payload)?;
         let redeemed = self
             .tokens
             .redeem(&req.chal, signals_hash, &req.nonces, now_ms)
@@ -1987,6 +1988,37 @@ fn check_rtts(
             })
     });
     if ok {
+        Ok(())
+    } else {
+        Err(ApiError::BadRequest)
+    }
+}
+
+/// The client's `latency_probe.nav`, when present, must be exactly three numbers in `0..=MAX_CLIENT_MS`,
+/// and `navp` a string of at most 12 characters from `[A-Za-z0-9/.-]` (render-and-transport.md, 4g).
+fn check_nav(
+    payload: &BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+) -> Result<(), ApiError> {
+    let Some(lp) = payload.get("latency_probe") else {
+        return Ok(());
+    };
+    let nav_ok = lp.get("nav").is_none_or(|n| {
+        n.as_array().is_some_and(|a| {
+            a.len() == 3
+                && a.iter().all(|x| {
+                    x.as_f64()
+                        .is_some_and(|f| f.is_finite() && (0.0..=MAX_CLIENT_MS).contains(&f))
+                })
+        })
+    });
+    let navp_ok = lp.get("navp").is_none_or(|p| {
+        p.as_str().is_some_and(|s| {
+            (1..=12).contains(&s.len())
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-'))
+        })
+    });
+    if nav_ok && navp_ok {
         Ok(())
     } else {
         Err(ApiError::BadRequest)

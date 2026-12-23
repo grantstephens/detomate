@@ -25,7 +25,7 @@ const SCHEMA: &[(&str, &[&str], &[&str])] = &[
         &["ts0", "ts1", "p0", "p1", "res", "tz"],
         &["srv_dt_ms"],
     ),
-    ("latency_probe", &["rtts"], &["srv_rtts"]),
+    ("latency_probe", &["rtts", "nav", "navp"], &["srv_rtts"]),
     (
         "hardware_probes",
         &["nan", "gl", "chase", "cores", "touch", "mem", "ms"],

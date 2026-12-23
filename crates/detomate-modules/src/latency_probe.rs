@@ -161,7 +161,8 @@ impl Module for LatencyProbe {
             return ModuleOutput::no_opinion(NoOpinion::NoAnswer);
         };
         let (mut srv, mut cli) = (samples(lp, "srv_rtts"), samples(lp, "rtts"));
-        if srv.is_empty() && cli.is_empty() {
+        let nav = samples(lp, "nav");
+        if srv.is_empty() && cli.is_empty() && nav.len() != 3 {
             return ModuleOutput::no_opinion(NoOpinion::NoAnswer);
         }
         let mut pairs = Vec::with_capacity(8);
@@ -211,6 +212,19 @@ impl Module for LatencyProbe {
         pairs.push((Value::from("client_rtt_ms"), num_or_nil(client_rtt_ms)));
         pairs.push((Value::from("gap_ms"), num_or_nil(gap_ms)));
         pairs.push((Value::from("cli_gap_ms"), num_or_nil(cli_gap_ms)));
+        // The browser's own connection timing: recorded, never judged (render-and-transport.md, 4g).
+        if let [tcp, tls, req] = nav[..] {
+            pairs.push((Value::from("nav_tcp_ms"), Value::from(tcp)));
+            pairs.push((Value::from("nav_tls_ms"), Value::from(tls)));
+            pairs.push((Value::from("nav_req_ms"), Value::from(req)));
+            pairs.push((
+                Value::from("nav_ratio"),
+                num_or_nil((tcp > 0.0).then(|| tls / tcp)),
+            ));
+            if let Some(p) = util::get_str(lp, "navp") {
+                pairs.push((Value::from("nav_proto"), Value::from(p)));
+            }
+        }
         pairs.push((Value::from("origin_rtt_ms"), Value::from(origin_ms)));
         pairs.push((Value::from("origin_src"), Value::from(origin_src)));
         let extra = gap_ms.map_or(0.0, |g| g - origin_ms);
@@ -300,6 +314,29 @@ mod tests {
 
     fn val<'a>(out: &'a ModuleOutput, k: &str) -> &'a Value {
         util::get(&out.ev[0].val, k).unwrap_or_else(|| panic!("no {k}"))
+    }
+
+    #[test]
+    fn nav_timing_is_recorded_and_never_judged() {
+        let nav = |xs: &[f64]| {
+            run(Some(util::map([
+                ("nav", arr(xs)),
+                ("navp", Value::from("h2")),
+            ])))
+        };
+        let out = nav(&[200.0, 120.0, 130.0]);
+        assert_eq!(out.ev.len(), 1);
+        assert_eq!((out.ev[0].dir, out.ev[0].str), (Direction::Human, 0.0));
+        assert_eq!(util::num(val(&out, "nav_tcp_ms")), Some(200.0));
+        assert_eq!(util::num(val(&out, "nav_tls_ms")), Some(120.0));
+        assert_eq!(util::num(val(&out, "nav_req_ms")), Some(130.0));
+        assert_eq!(util::num(val(&out, "nav_ratio")), Some(0.6));
+        assert_eq!(util::get_str(&out.ev[0].val, "nav_proto"), Some("h2"));
+        // A zero connect phase has no ratio; a malformed or partial array is ignored altogether.
+        assert_eq!(val(&nav(&[0.0, 5.0, 5.0]), "nav_ratio"), &Value::Nil);
+        for bad in [&[1.0, 2.0][..], &[1.0, -2.0, 3.0][..]] {
+            assert_eq!(nav(bad).ev.len(), 0, "{bad:?}");
+        }
     }
 
     #[test]

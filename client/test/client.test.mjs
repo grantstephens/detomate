@@ -486,6 +486,24 @@ test('pings: a failed ping ends the loop; the stage still passes', async () => {
   }
 });
 
+test('nav timing: the page\'s own connection split is sent, and left out when the connection was reused', async () => {
+  const entry = { connectStart: 10, secureConnectionStart: 30.04, connectEnd: 62, requestStart: 63, responseStart: 100.26, nextHopProtocol: 'h2' };
+  const t = widget({ start: probe({ ping: pingPath }) });
+  t.env.navEntry = () => entry;
+  assert.equal(await run(widgetCfg(t.script), t.env), 'pass');
+  const lp = s0Of(t).latency_probe;
+  assert.deepEqual(lp.nav, [20, 32, 37.3]);
+  assert.equal(lp.navp, 'h2');
+  for (const reused of [{ ...entry, secureConnectionStart: 0 }, { ...entry, connectEnd: 30.04 }, { ...entry, nextHopProtocol: 'x'.repeat(20) }, null]) {
+    const r = widget({ start: probe({ ping: pingPath }) });
+    r.env.navEntry = () => reused;
+    assert.equal(await run(widgetCfg(r.script), r.env), 'pass');
+    const sent = s0Of(r).latency_probe;
+    assert.equal(sent.nav === undefined, reused === null || reused.secureConnectionStart === 0 || reused.connectEnd === 30.04);
+    assert.equal(sent.navp, undefined);
+  }
+});
+
 test('pings: a missing ping field means no ping and empty rtts', async () => {
   const t = widget();
   assert.equal(await run(widgetCfg(t.script), t.env), 'pass');
