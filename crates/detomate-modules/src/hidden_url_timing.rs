@@ -3,7 +3,8 @@
 //! The script variant has the loader `fetch()` the URL; the no-script variant
 //! points a hidden `<img>`/stylesheet at it. A request that beats the network
 //! round trip, arrives without script headers although a script was served, or
-//! arrives very late does not look like a rendering browser.
+//! arrives without script headers does not look like a rendering browser. One that arrives very
+//! late says nothing: a phone tab in the background (or a throttled one) sends it late.
 //!
 //! Known limit: a headless browser runs the script and fetches the URL with
 //! script headers at a plausible time, so it passes this check.
@@ -22,14 +23,14 @@ const RTT_FLOOR_FRAC: f64 = 0.8;
 /// Absolute floor (ms) when the round trip is unknown.
 const UNKNOWN_RTT_FLOOR_MS: f64 = 2.0;
 // UNVERIFIED: recalibrate from record-mode data (M5)
-/// Hidden request later than this (ms) after the HTML is "very late".
+/// Hidden request later than this (ms) after the HTML is "very late": no opinion either way (a backgrounded
+/// tab). It used to count as bot evidence; one real phone refused the guard because of it, and in 586 probes
+/// (bots included) it never fired on anything else.
 const LATE_MS: f64 = 30_000.0;
 // UNVERIFIED: recalibrate from record-mode data (M5)
 const STR_TOO_FAST: f32 = 0.8;
 // UNVERIFIED: recalibrate from record-mode data (M5)
 const STR_NO_SCRIPT_HDRS: f32 = 0.5;
-// UNVERIFIED: recalibrate from record-mode data (M5)
-const STR_LATE: f32 = 0.3;
 // UNVERIFIED: recalibrate from record-mode data (M5)
 const STR_HUMAN_SCRIPT: f32 = 0.3;
 // UNVERIFIED: recalibrate from record-mode data (M5)
@@ -88,11 +89,12 @@ impl Module for HiddenUrlTiming {
                 STR_NO_SCRIPT_HDRS,
                 "hidden URL fetched without script headers",
             ))
-        } else if dt > LATE_MS {
-            Some((STR_LATE, "hidden request very late"))
         } else {
             None
         };
+        if finding.is_none() && dt > LATE_MS {
+            return ModuleOutput::no_opinion(NoOpinion::Neutral);
+        }
 
         let val = util::map([
             ("dt", Value::from(h.dt_ms)),
@@ -249,7 +251,15 @@ mod tests {
             let hdrs = script;
             let want_human = if script { 0.3 } else { 0.2 };
             human(&input(h(30_000, hdrs), script, None), want_human);
-            bot(&input(h(30_001, hdrs), script, None), 0.3);
+            // Over the limit: no opinion, neither human credit nor bot evidence.
+            assert_eq!(
+                check(&input(h(30_001, hdrs), script, None)),
+                Err(NoOpinion::Neutral)
+            );
+            assert_eq!(
+                check(&input(h(36_374, hdrs), script, Some(19_000))),
+                Err(NoOpinion::Neutral)
+            );
         }
     }
 
@@ -280,8 +290,10 @@ mod tests {
             check(&input(h(300, true), false, Some(40_000))),
             Err(NoOpinion::Neutral)
         );
-        // lateness applies regardless of script caps
-        bot(&input(h(30_001, true), false, None), 0.3);
+        assert_eq!(
+            check(&input(h(30_001, true), false, None)),
+            Err(NoOpinion::Neutral)
+        );
         // too fast still applies
         bot(&input(h(1, true), false, None), 0.8);
     }

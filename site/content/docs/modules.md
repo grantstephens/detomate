@@ -87,7 +87,7 @@ A note on stages: the passive stage sees only the request. The probe stage adds 
 
 **Measures** when and how the client fetched a per-visit address that nothing links to visibly: the script fetches it, and the no-script page has a hidden image pointing to it.
 
-**Concludes:** fetched faster than a network round trip, bot 0.8; fetched as a subresource when script was running (so a scraper pulled it out of the HTML), 0.5; fetched very late (over 30 s), 0.3; a script that fetched it with script headers, human 0.3; a browser that fetched the hidden image, human 0.2. No fetch at all is silence (`mild`).
+**Concludes:** fetched faster than a network round trip, bot 0.8; fetched as a subresource when script was running (so a scraper pulled it out of the HTML), 0.5; a script that fetched it with script headers, human 0.3; a browser that fetched the hidden image, human 0.2. A fetch over 30 s late is ignored (a phone tab in the background fires it late). No fetch at all is silence (`mild`).
 
 ## `hardware_probes` (probe)
 

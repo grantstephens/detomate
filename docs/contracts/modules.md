@@ -87,7 +87,7 @@ Per-load unguessable URL. Script variant: the loader `fetch()`es it. No-script v
 - Round-trip floor: `rtt_ms = tcp_rtt_us / 1000.0` if present. Candidate bot findings (strongest wins):
   - `dt_ms < 0.8 * rtt_ms` (rtt known and > 0) or `dt_ms < 2` (rtt unknown or 0; lowered from 5 after loopback fetches measured 4-5 ms) -> `str=0.8` "hidden request faster than a round trip".
   - `caps.script` and `!script_hdrs` -> `str=0.5` "hidden URL fetched without script headers" (an HTML scraper pulling the URL out of the page).
-  - `dt_ms > 30_000` -> `str=0.3` "hidden request very late".
+  - (removed v0.5.16) `dt_ms > 30_000` used to be `str=0.3` "hidden request very late" bot evidence. It is now **no opinion** (`Neutral`) unless one of the findings above applies: a backgrounded or throttled phone tab fires the request late, and one real phone was refused by the guard for it (36 s). In 586 probe lines, bots included, it fired exactly once, on that phone.
 - No finding: `caps.script && script_hdrs` -> human `str=0.3` "script fired hidden request"; `!caps.script && !script_hdrs` -> human `str=0.2` "rendering browser fetched hidden image"; else `Neutral`.
 - `val`: `{ "dt": dt_ms, "scr": script_hdrs }`.
 
