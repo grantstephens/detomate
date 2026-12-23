@@ -23,8 +23,9 @@
  *    there the label is `calibrate-<device>` (followed the link; NOT claimed to be a person), and it is
  *    upgraded to `human-<device>` when a real (trusted) tap, click, key press or wheel event is seen
  *    while calibration runs. The button press on /calibrate/ is itself that gesture and labels
- *    `human-<device>` at once. A visitor who HAS opted out (cookie or GPC) is never started by
- *    the page: it shows a notice and a "Start anyway" button, and only a press starts the countdown.
+ *    `human-<device>` at once, with GPC or DNT paused for that run (only the opt-out cookie stops the button).
+ *    A visitor who HAS opted out (cookie or GPC) is never started by the link itself: it shows a notice
+ *    and a "Start anyway" button, and only a press starts the countdown.
  *    Labels come from POST /__detomate/api/label; if that call fails the run goes on unlabelled.
  * 5. Visitor statistics: the owner's own Umami server (a7s.hub13.xyz, same domain, no third party)
  *    is loaded here, not as a static tag, so that it obeys exactly the same opt-out rules as the
@@ -324,8 +325,12 @@
   }
 
   function startCalibration(button) {
-    if (calibrationBlock()) {
-      say(button, 'You opted out here or your browser sends Global Privacy Control, so calibration would measure nothing. Remove the opt-out below if you want to help.');
+    // Only the opt-out cookie, the visitor's own choice on this site, stops the button. Global Privacy Control and
+    // Do Not Track are browser-wide signals (some privacy browsers, Tor Browser among them, may send them by
+    // default), and pressing a button labelled "Start calibration" is the clear request they would otherwise
+    // need: beginCalibration pauses them for this one run, and the banner says so.
+    if (optOutSignal() === 'cookie') {
+      say(button, 'You opted out on this site, so calibration would measure nothing. Remove the opt-out below if you want to help.');
       return;
     }
     // Pressing the button is the human gesture.
