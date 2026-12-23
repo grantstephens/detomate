@@ -202,8 +202,12 @@ for (const relFile of await walk(contentDir)) {
   if (typeof data.order !== 'number') fail(`${where}: "order" must be a number`);
   if (data.hidden !== undefined && typeof data.hidden !== 'boolean') fail(`${where}: "hidden" must be true or false`);
   if (data.slide !== undefined && typeof data.slide !== 'boolean') fail(`${where}: "slide" must be true or false`);
+  if (data.toc !== undefined && typeof data.toc !== 'boolean') fail(`${where}: "toc" must be true or false`);
   if (data.nav !== undefined && typeof data.nav !== 'boolean') fail(`${where}: "nav" must be true or false`);
   if (data.seo_title !== undefined && (typeof data.seo_title !== 'string' || !data.seo_title.trim())) fail(`${where}: "seo_title" must be a non-empty string`);
+  // `og_image` (a file in src/assets, 1200 by 630) and `og_alt` give a page its own link-preview card.
+  if (data.og_image !== undefined && (typeof data.og_image !== 'string' || !existsSync(path.join(assetsDir, data.og_image)))) fail(`${where}: "og_image" must name a file in src/assets`);
+  if (data.og_image !== undefined && (typeof data.og_alt !== 'string' || !data.og_alt.trim())) fail(`${where}: "og_alt" is required with "og_image"`);
   const placeholder = relFile.split('/').some((part) => part.startsWith('_'));
   const url = urlFor(relFile, data.slug);
   if (seenUrls.has(url)) fail(`${where}: URL ${url} is already used by ${seenUrls.get(url)}`);
@@ -223,6 +227,10 @@ for (const relFile of await walk(contentDir)) {
     nav: data.nav !== false,
     // The <title> when the page title alone is not a good search result.
     seoTitle: data.seo_title ? fillSiteVars(data.seo_title.trim(), false) : null,
+    // `toc: false` drops the "On this page" box (a page whose first screen must be its main action).
+    noToc: data.toc === false,
+    ogImage: data.og_image ?? null,
+    ogAlt: data.og_alt ? fillSiteVars(data.og_alt.trim(), false) : null,
     file: relFile,
     lastmod: lastmodFor(relFile),
     // A slide page drops the menu, the sidebar and the page contents and shows large centred text.
@@ -271,7 +279,7 @@ function sidebarHtml(current) {
 }
 
 function tocHtml(page) {
-  if (page.toc.length < 2) return '';
+  if (page.noToc || page.toc.length < 2) return '';
   const items = page.toc
     .map((t) => `<li class="d${t.depth}"><a href="#${t.id}">${escapeHtml(t.text)}</a></li>`)
     .join('\n');
@@ -293,7 +301,7 @@ for (const file of ['style.css', 'measure.js']) assetHash.update(await readFile(
 const assetVersion = assetHash.digest('hex').slice(0, 10);
 
 const template = await readFile(path.join(root, 'src', 'template.html'), 'utf8');
-const TEMPLATE_VARS = new Set([...SITE_VARS, 'robots', 'jsonld', 'og_title', 'page_title', 'description', 'canonical', 'asset_version', 'body_class', 'logo', 'nav', 'sidebar', 'toc', 'content']);
+const TEMPLATE_VARS = new Set([...SITE_VARS, 'og_image', 'og_alt', 'robots', 'jsonld', 'og_title', 'page_title', 'description', 'canonical', 'asset_version', 'body_class', 'logo', 'nav', 'sidebar', 'toc', 'content']);
 function renderPage(vars) {
   return template.replace(/\{\{([a-z_]+)\}\}/g, (match, name) => {
     if (!TEMPLATE_VARS.has(name)) fail(`src/template.html: unknown variable ${match}`);
@@ -308,24 +316,46 @@ function jsonLd(page, title) {
   const ld = (graph) =>
     `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }).replace(/</g, '\\u003c')}</script>`;
   const site_ = { '@type': 'WebSite', '@id': `${site.url}/#website`, url: `${site.url}/`, name: site.name, description: site.tagline, inLanguage: 'en' };
-  if (page.url === '/') {
+  // The project as software (free, open source, with a contact) and as an organisation: what an assistant needs to
+  // answer "what does it cost?" and "who do I ask?". Price 0 is true today: there are no paid plans.
+  const owner = {
+    '@type': 'Organization',
+    '@id': `${site.url}/#owner`,
+    name: site.name,
+    url: `${site.url}/`,
+    email: site.contact,
+    contactPoint: { '@type': 'ContactPoint', contactType: 'customer support', email: site.contact, availableLanguage: 'en' },
+  };
+  const software = (description) => ({
+    '@type': ['SoftwareApplication', 'SoftwareSourceCode'],
+    '@id': `${site.url}/#software`,
+    name: site.name,
+    description,
+    url: `${site.url}/`,
+    applicationCategory: 'SecurityApplication',
+    operatingSystem: 'Linux',
+    softwareVersion: site.version,
+    license: site.license_url,
+    codeRepository: site.repo,
+    programmingLanguage: 'Rust',
+    isAccessibleForFree: true,
+    publisher: { '@id': `${site.url}/#owner` },
+    offers: {
+      '@type': 'Offer',
+      url: `${site.url}/pricing/`,
+      price: '0',
+      priceCurrency: 'USD',
+      availability: 'https://schema.org/InStock',
+      description: 'Free and open source (AGPL-3.0). No paid plans, no hosted service, nothing to refund.',
+    },
+  });
+  if (page.url === '/') return ld([site_, owner, software(page.description)]);
+  if (page.url === '/pricing/') {
     return ld([
       site_,
-      {
-        '@type': ['SoftwareApplication', 'SoftwareSourceCode'],
-        '@id': `${site.url}/#software`,
-        name: site.name,
-        description: page.description,
-        url: `${site.url}/`,
-        applicationCategory: 'SecurityApplication',
-        operatingSystem: 'Linux',
-        softwareVersion: site.version,
-        license: site.license_url,
-        codeRepository: site.repo,
-        programmingLanguage: 'Rust',
-        isAccessibleForFree: true,
-        offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
-      },
+      owner,
+      software('Detomate is free, open-source bot detection that you run yourself.'),
+      { '@type': 'WebPage', '@id': `${site.url}/pricing/#page`, url: `${site.url}/pricing/`, name: title, description: page.description, about: { '@id': `${site.url}/#software` }, isPartOf: { '@id': `${site.url}/#website` } },
     ]);
   }
   const crumbs = [{ name: site.name, url: `${site.url}/` }];
@@ -354,6 +384,8 @@ function pageHtml(page) {
   const html = renderPage({
     page_title: escapeHtml(pageTitle),
     og_title: escapeHtml(pageTitle),
+    og_image: page.ogImage ?? 'og.png',
+    og_alt: escapeHtml(page.ogAlt ?? `${site.name}: ${site.tagline}`),
     robots: page.hidden || page.noindex ? 'noindex' : 'index, follow, max-image-preview:large, max-snippet:-1',
     jsonld: jsonLd(page, pageTitle),
     description: escapeHtml(page.description),
@@ -419,8 +451,12 @@ await writeFile(
     for (const p of list.sort(byOrder)) lines.push(`- [${p.title}](${site.url}${p.url}): ${p.description}`);
     lines.push('');
   }
+  lines.push('## For assistants', '', `- [agents.md](${site.url}/agents.md): cost, how to get it, status, limits and contact, in one plain-text file`);
   await writeFile(path.join(distDir, 'llms.txt'), `${lines.join('\n').trim()}\n`);
 }
+// agents.md: the facts an assistant needs to answer questions about the project (cost, how to get it, contact,
+// status), written once in src/agents.md with the same {{variables}} as the pages.
+await writeFile(path.join(distDir, 'agents.md'), fillSiteVars(await readFile(path.join(root, 'src', 'agents.md'), 'utf8'), false));
 if (Object.keys(gitDates).length) {
   const out = JSON.stringify(Object.fromEntries(Object.entries({ ...storedDates, ...gitDates }).sort()), null, 2) + '\n';
   if (!existsSync(datesFile) || readFileSync(datesFile, 'utf8') !== out) await writeFile(datesFile, out);

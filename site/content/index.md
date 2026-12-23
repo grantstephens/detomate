@@ -34,6 +34,7 @@ It is for people who run a website, a form or an API and want to raise the cost 
 
 Everything is in one public repository: the Rust service and scoring, the browser client, this site and the test data. Read it, run it, change it. The licence is **{{license}}** ([full text]({{license_url}})).
 
+- **Free.** It costs nothing: no paid plans, no hosted service, no licence keys. See [pricing](/pricing/). (The "price" in the tagline is work asked of a visitor's browser, not money.)
 - **Self-hosted.** No account, no API key, no call home. It runs on your own server, next to your site.
 - **Auditable.** Every score comes with its reasons, and every field this site records about its own visitors is listed on the [data page](/data/).
 - **Copyleft.** You can run it unmodified without publishing anything. If you modify it and let other people use that version over a network, the AGPL asks you to share your changes. This is a summary, not legal advice; read the licence.

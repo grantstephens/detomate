@@ -1,23 +1,28 @@
 ---
 title: Help tune Detomate
-seo_title: "Help tune Detomate: calibration and opt-out"
-description: "This site runs Detomate in record mode on its own visitors. See what happens when you visit, label your device, or opt out."
+seo_title: "Help tune Detomate in 40 seconds"
+description: "Real people on real phones and laptops are what Detomate is short of. Press one button, watch a short slide show, and your visit is labelled. No IP stored."
+og_image: og-calibrate.png
+og_alt: "Help tune Detomate in 40 seconds: one button, one short slide show, real phones and laptops wanted."
 section: project
 order: 4
+toc: false
 ---
 
 # Help tune Detomate
 
 {{name}} sets its thresholds and weights from measurements. Most of the data so far comes from bots we ran ourselves and a handful of human sessions. What we most need is real visits from real people on a range of devices and networks.
 
-## Calibrate in one press
-
-One press, and it does the rest. Calibration asks the service for a label that says you are a person (the device type is detected and shown on the button; the label is your own statement, see below), then plays six short slides by itself, about 40 seconds in all, explaining what is being measured while it is measured, and ends back here with a thank-you. On the first slide it waits for the background measurement to finish, because leaving early would cut it short. A bar at the bottom of every slide shows progress and has a "Stop calibration" button.
+**One press, about 40 seconds.** A short slide show runs by itself and labels this visit as a person on your device. Your IP address is never stored, and nothing starts if you opted out.
 
 <p>
 <button type="button" class="calibrate-start" data-calibrate="start">Start calibration</button>
 <span data-status role="status"></span>
 </p>
+
+## Calibrate in one press
+
+One press, and it does the rest. Calibration asks the service for a label that says you are a person (the device type is detected and shown on the button; the label is your own statement, see below), then plays six short slides by itself, about 40 seconds in all, explaining what is being measured while it is measured, and ends back here with a thank-you. On the first slide it waits for the background measurement to finish, because leaving early would cut it short. A bar at the bottom of every slide shows progress and has a "Stop calibration" button.
 
 Opening this page on its own does not label you, on purpose: a `human-…` label means "a person pressed or touched something", so a crawler that follows the link is not recorded as one. (Crawlers are also asked to stay away from this page and the calibration pages in `robots.txt`.) The label lasts 24 hours and you can clear it below.
 

@@ -1,6 +1,9 @@
 ---
 title: Calibrating
-description: A one-minute automatic slide show that helps calibrate Detomate while explaining what is being measured. It starts by itself after three seconds unless your browser has opted out, and you can stop it at any time.
+seo_title: "Help tune Detomate in 40 seconds"
+description: "A 40-second slide show that starts by itself after a three-second countdown and helps tune Detomate. Stop any time; it is skipped if you opted out."
+og_image: og-calibrate.png
+og_alt: "Help tune Detomate in 40 seconds: one button, one short slide show, real phones and laptops wanted."
 section: project
 order: 6
 slug: calibrate/start

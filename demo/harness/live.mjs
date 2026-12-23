@@ -32,6 +32,13 @@
 // Old guard lines were written twice per request (the challenge render re-evaluated the load); lines without
 // `src` with the same stage, UA and ASN within 2 ms of an earlier kept line are dropped as duplicates.
 //
+// A calibration run opens 8 pages, so visits overcount PEOPLE (one person = about 8 visits). Every bucket
+// therefore also prints `people`: an estimate of distinct people = distinct (browser string, ASN) pairs, with a new
+// person counted when the same pair returns after 30 minutes of silence. It is a guess: two people on one
+// network with the same Chrome user agent merge (undercount), one person who changes network splits
+// (overcount). The human and calibrate buckets also print the refusal bound per PERSON (a person counts as
+// refused if any of their lines was refused), which is the number the methodology wants: loads are not independent.
+//
 // Human buckets also print n (visits with a recorded decision `dec`), the refused count, and the one-sided 95%
 // Clopper-Pearson upper bound on the refusal rate, computed exactly. 0 refusals of n=25 only shows the rate is
 // below 11.3%; of n=300, below 1%. Lines that predate `dec` are reported as "no decision recorded".
@@ -112,6 +119,35 @@ export function visits(lines, opts) {
       if (!v) { v = { bucket: b, lines: [] }; out.push(v); byKey.set(k, v); }
       if (ORDER.indexOf(b) < ORDER.indexOf(v.bucket)) v.bucket = b;
       v.lines.push(l);
+    }
+  }
+  return out;
+}
+
+export const SESSION_GAP_MS = 30 * 60 * 1000;
+
+/**
+ * Estimate distinct people from visits: one person per (browser string, ASN), starting a new one when the same pair
+ * comes back after `gapMs` of silence. Returns `{ visits, lines }` per person (lines flattened, so `refusal` works on it).
+ */
+export function people(vs, gapMs = SESSION_GAP_MS) {
+  const byClient = new Map();
+  for (const v of vs) {
+    const first = v.lines[0];
+    const k = `${first.sig?.ua ?? ''}\u0000${first.sig?.asn ?? ''}`;
+    if (!byClient.has(k)) byClient.set(k, []);
+    byClient.get(k).push({ v, start: Math.min(...v.lines.map((l) => l.ts)), end: Math.max(...v.lines.map((l) => l.ts)) });
+  }
+  const out = [];
+  for (const group of byClient.values()) {
+    group.sort((a, b) => a.start - b.start);
+    let cur = null;
+    let last = 0;
+    for (const { v, start, end } of group) {
+      if (!cur || start - last > gapMs) { cur = { visits: 0, lines: [] }; out.push(cur); }
+      cur.visits++;
+      cur.lines.push(...v.lines);
+      last = Math.max(last, end);
     }
   }
   return out;
@@ -201,7 +237,8 @@ const USAGE = `usage: node live.mjs <dir-or-file>... [--since <iso>] [--infra-as
   --drop-ua <re>  drop lines whose UA matches, to remove your own test traffic. WARNING: Chrome's reduced UA
                   string is shared by millions of people; a pattern matching your browser matches strangers too.
   --list          print every line per bucket
-Counts are visits (grouped by run id). human = claimed human: labels are self-declared.`;
+Counts are visits (grouped by run id), which are page loads; "people" is an estimate (distinct browser string + ASN,
+a new person after 30 quiet minutes). human = claimed human: labels are self-declared.`;
 
 function main(argv) {
   const paths = [];
@@ -241,7 +278,11 @@ function main(argv) {
     console.log(`\n${name}${name === 'infra' ? ' (excluded)' : ''}: ${e.visits} visits, ${e.lines} lines  [passive ${e.stages.passive}, probe ${e.stages.probe}, heavy ${e.stages.heavy}]`);
     console.log(`  networks: ${top(e.nets)}`);
     console.log(`  clients:  ${top(e.uas)}`);
+    const ppl = people(e.vs);
+    console.log(`  people:   about ${ppl.length} (distinct browser and network, a new one after ${SESSION_GAP_MS / 60000} quiet minutes; ${e.visits} visits are page loads)`);
     if (name === 'human' || name === 'calibrate') {
+      const rp = refusal(ppl);
+      if (rp.n > 0) console.log(`  per person: n=${rp.n}, refused ${rp.refused} (${pct(rp.refused / rp.n)}), one-sided 95% Clopper-Pearson upper bound ${pct(rp.upper)}${rp.unknown ? `; ${rp.unknown} people without a recorded decision not counted` : ''}`);
       const r = refusal(e.vs);
       if (r.n === 0) console.log(`  refusal:  no decision recorded on any of ${e.visits} visits (old data); cannot bound the false-refusal rate`);
       else console.log(`  refusal:  n=${r.n}, refused ${r.refused} (${pct(r.refused / r.n)}), one-sided 95% Clopper-Pearson upper bound ${pct(r.upper)}${r.unknown ? `; ${r.unknown} visits without a recorded decision not counted` : ''}`);
@@ -340,6 +381,19 @@ function selftest() {
     { lines: [{ dec: 'allow' }] }, { lines: [{ dec: 'challenge' }, { dec: 'refuse' }] }, { lines: [{}] },
   ]);
   assert.deepEqual([r.n, r.refused, r.unknown], [2, 1, 1], 'old lines without dec are not counted as allowed');
+  // people: same (UA, ASN) within the gap is one person, a longer silence or another UA/ASN is another
+  const pv = (ts, ua, asn, extra = {}) => ({ lines: [{ ts, stage: 'passive', sig: { ua, asn }, ...extra }] });
+  const min = 60 * 1000;
+  const pe = people([
+    pv(0, 'A', 1), pv(1 * min, 'A', 1), pv(2 * min, 'A', 1), // one person: three page loads
+    pv(2 * min, 'B', 1), // another browser on the same network
+    pv(3 * min, 'A', 2), // the same browser on another network
+    pv(100 * min, 'A', 1), // back after more than 30 minutes
+  ]);
+  assert.equal(pe.length, 4);
+  assert.deepEqual(pe.map((p) => p.visits).sort(), [1, 1, 1, 3]);
+  const rpp = refusal(people([pv(0, 'A', 1, { dec: 'pass' }), pv(1 * min, 'A', 1, { dec: 'refuse' }), pv(2 * min, 'B', 1, { dec: 'pass' })]));
+  assert.deepEqual([rpp.n, rpp.refused], [2, 1], 'a person with any refused line counts once, as refused');
   console.log('selftest ok');
 }
 
