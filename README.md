@@ -1,6 +1,6 @@
 # Detomate
 
-**Bot detection that charges by how automated a visit looks.** Open source ([AGPL-3.0](LICENSE)), self-hosted, tuned on real visits.
+**Bot detection that charges by how automated a visit looks.** Open source ([AGPL-3.0](LICENSE) with a [plugin exception](LICENSE-EXCEPTION.md)), self-hosted, tuned on real visits.
 
 Detomate decides how much work a client must do before a request is accepted. A flat proof of work charges everyone the same, so a scraper with plenty of resources pays once and walks through. Detomate makes the cost follow suspicion: a clean-looking browser pays almost nothing, and a client that looks automated pays more, or is refused. Every score comes with its reasons; the site owner decides what each band does.
 
@@ -41,7 +41,7 @@ The full set-up (behind nginx or Caddy, the widget on a form, Cloudflare) is in 
 
 ## Licence
 
-[GNU Affero General Public License v3.0 only](LICENSE). You can run Detomate unmodified for your own site without publishing anything. If you modify it and let other people use your version over a network, the AGPL asks you to offer them your source. This is a summary, not legal advice; read the licence.
+[GNU Affero General Public License v3.0 only](LICENSE), with the additional permission in [LICENSE-EXCEPTION.md](LICENSE-EXCEPTION.md). You can run Detomate unmodified for your own site without publishing anything. If you modify it and let other people use your version over a network, the AGPL asks you to offer them your source. Plugins, wrappers and separate modules that talk to Detomate only through its published interface can be under any licence, closed ones included; the exception's text has not been reviewed by a lawyer. This is a summary, not legal advice; read the licence and the exception.
 
 ## Privacy
 

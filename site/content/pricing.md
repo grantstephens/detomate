@@ -1,7 +1,7 @@
 ---
 title: Pricing
 seo_title: "Detomate pricing: free and open source"
-description: "Detomate costs nothing. It is free, open-source software (AGPL-3.0) that you run yourself: no paid plans, no account, nothing to refund."
+description: "Detomate costs nothing. Free open-source software (AGPL-3.0 with a plugin exception) that you run yourself: no paid plans, no account, no refunds."
 section: project
 order: 2
 ---
@@ -21,8 +21,9 @@ The word "price" in the tagline means something else: it is the work {{name}} as
 | Payment | Nothing to pay and nothing to invoice. |
 | Refunds | Not applicable: nothing is charged. |
 | How do I get it? (delivery) | The source is at [{{repo}}]({{repo}}). A container image of the service is published at `ghcr.io/grantstephens/detomate`. See [get started](/docs/quickstart/). |
-| What does the licence ask? | You can run it unmodified without publishing anything. If you modify it and let other people use that version over a network, the {{license}} asks you to share your changes. This is a summary, not legal advice: read the [full text]({{license_url}}). |
-| Commercial licence | None is offered today. If the {{license}} does not suit you, ask by email. Nothing is promised. |
+| What does the licence ask? | You can run it unmodified without publishing anything. If you modify it and let other people use that version over a network, the AGPL asks you to share your changes. |
+| Can I build a closed plugin or wrapper? | Yes. Plugins, wrappers and separate modules that talk to Detomate only through its published interface can be under any licence, closed ones included: see [the exception]({{exception_url}}). Its text has not been reviewed by a lawyer. This is a summary, not legal advice: read the [AGPL text]({{license_url}}) and the exception. |
+| Commercial licence | None is offered today. If the licence does not suit you, ask by email. Nothing is promised. |
 | Support | Best effort, by email or on [GitHub]({{repo}}/issues). There is no service level agreement. |
 | Contact | [{{contact}}](mailto:{{contact}}) |
 

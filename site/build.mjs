@@ -19,7 +19,7 @@ const distDir = path.join(root, 'dist');
 const includePlaceholders = process.argv.includes('--include-placeholders');
 
 const site = JSON.parse(await readFile(path.join(root, 'site.json'), 'utf8'));
-for (const key of ['name', 'tagline', 'url', 'contact', 'version', 'repo', 'license', 'license_url']) {
+for (const key of ['name', 'tagline', 'url', 'contact', 'version', 'repo', 'license', 'license_url', 'exception_url']) {
   if (typeof site[key] !== 'string' || !site[key]) fail(`site.json: "${key}" must be a non-empty string`);
 }
 site.url = site.url.replace(/\/+$/, '');
@@ -37,7 +37,7 @@ const escapeHtml = (s) =>
 
 // {{name}} etc. from site.json. Only these names are replaced, so other double
 // braces (Docker metadata, templating examples) pass through. `\{{name}}` yields a literal.
-const SITE_VARS = ['name', 'tagline', 'url', 'contact', 'version', 'repo', 'license', 'license_url'];
+const SITE_VARS = ['name', 'tagline', 'url', 'contact', 'version', 'repo', 'license', 'license_url', 'exception_url'];
 const siteVarRe = new RegExp(`(\\\\)?\\{\\{(${SITE_VARS.join('|')})\\}\\}`, 'g');
 const fillSiteVars = (text, escape) =>
   text.replace(siteVarRe, (_, escaped, name) =>
@@ -335,7 +335,7 @@ function jsonLd(page, title) {
     applicationCategory: 'SecurityApplication',
     operatingSystem: 'Linux',
     softwareVersion: site.version,
-    license: site.license_url,
+    license: [site.license_url, site.exception_url],
     codeRepository: site.repo,
     programmingLanguage: 'Rust',
     isAccessibleForFree: true,
@@ -346,7 +346,7 @@ function jsonLd(page, title) {
       price: '0',
       priceCurrency: 'USD',
       availability: 'https://schema.org/InStock',
-      description: 'Free and open source (AGPL-3.0). No paid plans, no hosted service, nothing to refund.',
+      description: 'Free and open source (AGPL-3.0 with a plugin exception). No paid plans, no hosted service, nothing to refund.',
     },
   });
   if (page.url === '/') return ld([site_, owner, software(page.description)]);

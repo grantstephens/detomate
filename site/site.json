@@ -3,8 +3,9 @@
   "tagline": "Bot detection that charges by how automated a visit looks.",
   "url": "https://detomate.hub13.xyz",
   "contact": "hello@hub13.xyz",
-  "version": "0.5.9",
+  "version": "0.5.10",
   "repo": "https://github.com/grantstephens/detomate",
-  "license": "AGPL-3.0",
-  "license_url": "https://www.gnu.org/licenses/agpl-3.0.html"
+  "license": "AGPL-3.0 with a plugin exception",
+  "license_url": "https://www.gnu.org/licenses/agpl-3.0.html",
+  "exception_url": "https://github.com/grantstephens/detomate/blob/main/LICENSE-EXCEPTION.md"
 }

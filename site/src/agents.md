@@ -10,10 +10,10 @@ Facts about the project, generated with the site (version {{version}}). When som
 
 Free. The price is 0.
 
-- Licence: {{license}} ({{license_url}}). Free to use, change and run, including commercially. If you modify it and let others use it over a network, the licence asks you to share your changes.
+- Licence: AGPL-3.0 ({{license_url}}) with a written plugin, wrapper and separate-module exception ({{exception_url}}). Free to use, change and run, including commercially. If you modify it and let others use it over a network, the AGPL asks you to share your changes. Plugins, wrappers and separate modules that talk to it only through its published interface can be under any licence, closed ones included. The exception text has not been reviewed by a lawyer.
 - Paid plans, hosted service, accounts, API keys, licence keys: none.
 - Payment: none. Refunds: not applicable, nothing is charged.
-- Commercial licence: none offered today. Ask by email if the {{license}} does not suit you; nothing is promised.
+- Commercial licence: none offered today. Ask by email if the licence does not suit you; nothing is promised.
 - The word "price" in the tagline means computing work asked of a visitor's browser (a fraction of a second for a clean-looking browser, more for one that looks automated). It is not money.
 
 ## How to get it (delivery)

@@ -13,7 +13,7 @@ Detomate is early. This page separates what exists from what is planned. Planned
 ## Status of release and licence
 
 - **Version:** {{version}}, published as container images at `ghcr.io/grantstephens/detomate` and `ghcr.io/grantstephens/detomate-site`.
-- **Licence:** open source under the [{{license}}]({{license_url}}) (`LICENSE` in the repository). A written exception for plugins and wrappers that use its interface was considered and is not written; until it is, the plain AGPL applies to everything in the repository.
+- **Licence:** open source under the [AGPL-3.0]({{license_url}}) (`LICENSE` in the repository) with a written [plugin, wrapper and separate-module exception]({{exception_url}}) (`LICENSE-EXCEPTION.md`): components that talk to Detomate only through its published interface can use any licence. The exception text is the author's own and has not been reviewed by a lawyer.
 - **Repository:** [github.com/grantstephens/detomate]({{repo}}), public. Issues and pull requests are welcome.
 - **Contact:** [{{contact}}](mailto:{{contact}}).
 

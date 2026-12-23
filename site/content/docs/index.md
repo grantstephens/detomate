@@ -40,4 +40,4 @@ This site runs Detomate in record mode on its own visitors, to collect the data 
 | Gates other than `allow` and `redirect` (SMS, email, CAPTCHA) | Not built; custom gates need an embedding program |
 | Return trip from an external gate | Not built |
 | Reverse-DNS lookups | Not built (`ptr` is always empty) |
-| Published releases and a licence | Container images are published; open source under {{license}} |
+| Published releases and a licence | Container images are published; open source under {{license}} ([the exception]({{exception_url}})) |
