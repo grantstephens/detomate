@@ -326,35 +326,49 @@ function jsonLd(page, title) {
     email: site.contact,
     contactPoint: { '@type': 'ContactPoint', contactType: 'customer support', email: site.contact, availableLanguage: 'en' },
   };
-  const software = (description) => ({
-    '@type': ['SoftwareApplication', 'SoftwareSourceCode'],
-    '@id': `${site.url}/#software`,
-    name: site.name,
-    description,
-    url: `${site.url}/`,
-    applicationCategory: 'SecurityApplication',
-    operatingSystem: 'Linux',
-    softwareVersion: site.version,
-    license: [site.license_url, site.exception_url],
-    codeRepository: site.repo,
-    programmingLanguage: 'Rust',
-    isAccessibleForFree: true,
-    publisher: { '@id': `${site.url}/#owner` },
-    offers: {
-      '@type': 'Offer',
-      url: `${site.url}/pricing/`,
-      price: '0',
-      priceCurrency: 'USD',
-      availability: 'https://schema.org/InStock',
-      description: 'Free and open source (AGPL-3.0 with a plugin exception). No paid plans, no hosted service, nothing to refund.',
+  // Two nodes, not one with two types: some validators read `@type` as a single string. The source-code
+  // node points at the application.
+  const software = (description) => [
+    {
+      '@type': 'SoftwareApplication',
+      '@id': `${site.url}/#software`,
+      name: site.name,
+      description,
+      url: `${site.url}/`,
+      applicationCategory: 'SecurityApplication',
+      operatingSystem: 'Linux',
+      softwareVersion: site.version,
+      license: [site.license_url, site.exception_url],
+      isAccessibleForFree: true,
+      publisher: { '@id': `${site.url}/#owner` },
+      offers: {
+        '@type': 'Offer',
+        url: `${site.url}/pricing/`,
+        price: '0',
+        priceCurrency: 'USD',
+        paymentAccepted: 'None (free)',
+        availability: 'https://schema.org/InStock',
+        description: 'Price: $0 (free). Open source (AGPL-3.0 with a plugin exception). No paid plans, no hosted service, nothing to refund.',
+      },
     },
-  });
-  if (page.url === '/') return ld([site_, owner, software(page.description)]);
+    {
+      '@type': 'SoftwareSourceCode',
+      '@id': `${site.url}/#source`,
+      name: `${site.name} source code`,
+      url: site.repo,
+      codeRepository: site.repo,
+      programmingLanguage: 'Rust',
+      license: [site.license_url, site.exception_url],
+      targetProduct: { '@id': `${site.url}/#software` },
+      publisher: { '@id': `${site.url}/#owner` },
+    },
+  ];
+  if (page.url === '/') return ld([site_, owner, ...software(page.description)]);
   if (page.url === '/pricing/') {
     return ld([
       site_,
       owner,
-      software('Detomate is free, open-source bot detection that you run yourself.'),
+      ...software('Detomate is free, open-source bot detection that you run yourself.'),
       { '@type': 'WebPage', '@id': `${site.url}/pricing/#page`, url: `${site.url}/pricing/`, name: title, description: page.description, about: { '@id': `${site.url}/#software` }, isPartOf: { '@id': `${site.url}/#website` } },
     ]);
   }

@@ -8,7 +8,7 @@ Facts about the project, generated with the site (version {{version}}). When som
 
 ## What does it cost?
 
-Free. The price is 0.
+Free. Price: $0 (free).
 
 - Licence: AGPL-3.0 ({{license_url}}) with a written plugin, wrapper and separate-module exception ({{exception_url}}). Free to use, change and run, including commercially. If you modify it and let others use it over a network, the AGPL asks you to share your changes. Plugins, wrappers and separate modules that talk to it only through its published interface can be under any licence, closed ones included. The exception text has not been reviewed by a lawyer.
 - Paid plans, hosted service, accounts, API keys, licence keys: none.
@@ -16,6 +16,8 @@ Free. The price is 0.
 - The word "price" in the tagline means computing work asked of a visitor's browser (a fraction of a second for a clean-looking browser, more for one that looks automated). It is not money.
 
 ## How to get it (delivery)
+
+Delivery: source on GitHub plus a ghcr.io container image, with a quickstart guide. Nothing to buy, so nothing to activate.
 
 - Source: {{repo}}
 - Service container image: `ghcr.io/grantstephens/detomate`

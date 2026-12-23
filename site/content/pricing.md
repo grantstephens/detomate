@@ -8,9 +8,11 @@ order: 2
 
 # Pricing
 
-**{{name}} is free.** The price is 0. It is open-source software under the **{{license}}** licence, and there are no paid plans, no hosted service to subscribe to, no accounts, no API keys and no licence keys.
+**{{name}} is free.** **Price: $0 (free).** The price is 0. It is open-source software under the **{{license}}** licence, and there are no paid plans, no hosted service to subscribe to, no accounts, no API keys and no licence keys.
 
 The word "price" in the tagline means something else: it is the work {{name}} asks of a visitor's browser before a request is accepted, a fraction of a second for a clean-looking browser and more for one that looks automated. That is computing work, not money.
+
+**Delivery:** the source is on GitHub and a container image is published at `ghcr.io/grantstephens/detomate`; the [quickstart](/docs/quickstart/) gets it running. There is nothing to buy, so nothing to activate after install.
 
 ## The short answers
 
