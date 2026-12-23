@@ -5,7 +5,7 @@
 //
 // `proxy` is an optional `http://user:pass@host:port` (or socks5://) egress. `tag` sets the label
 // cookie and the X-Detomate-Label header the demo proxy forwards; the production site ignores both.
-import { chromium as pw } from 'playwright-core';
+import { chromium as pw, devices } from 'playwright-core';
 import { chromium as rebrowser } from 'rebrowser-playwright-core';
 import { chromium as patchright } from 'patchright-core';
 import { chromium as pwExtra } from 'playwright-extra';
@@ -14,6 +14,7 @@ import puppeteerExtra from 'puppeteer-extra';
 import Stealth from 'puppeteer-extra-plugin-stealth';
 
 const WIN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36';
+const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1';
 const ARGS = ['--no-sandbox'];
 
 puppeteerExtra.use(Stealth());
@@ -67,6 +68,12 @@ export const STACKS = {
   // see whether the UA string was all that was holding them back.
   'rebrowser-spoofed-ua': playwright(rebrowser, (c) => c.chrome, { userAgent: WIN_UA, viewport: { width: 1920, height: 1080 } }),
   'patchright-spoofed-ua': playwright(patchright, (c) => c.chrome, { userAgent: WIN_UA, viewport: { width: 1920, height: 1080 } }),
+  // A bot that claims a phone and nothing more: desktop Chromium with an iPhone UA and a phone-sized
+  // viewport. No touch points, no mobile media features, desktop GPU and core count.
+  'playwright-phone-ua': playwright(pw, (c) => c.chrome, { userAgent: IPHONE_UA, viewport: { width: 390, height: 844 } }),
+  // The usual bot-service way to be a phone: Playwright's own Pixel 7 descriptor (UA, viewport, scale
+  // factor, mobile and touch flags). Touch points are then set; the graphics stack is still the host's.
+  'playwright-phone-emulated': playwright(pw, (c) => c.chrome, devices['Pixel 7']),
   // The page-only stealth plugin again, plus the Worker-realm patch the matrix found it lacked.
   'stealth-plus-worker-patch': playwright(pwExtra, (c) => c.chrome, {}, { workers: true }),
   // A clean fork with no GPU spoofing of its own: the same fake identity in both realms, written by hand.
