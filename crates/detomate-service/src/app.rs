@@ -27,6 +27,7 @@ use crate::flow::{
 };
 use crate::observe::HiddenVariant;
 use crate::signals;
+use crate::turnstile::{Fields, MAX_BODY as MAX_TURNSTILE_BODY, OutcomeReply, VerifyReply};
 
 const MAX_ANSWER_BYTES: usize = 16 * 1024;
 const MAX_HEAVY_BYTES: usize = 4 * 1024;
@@ -70,9 +71,19 @@ pub struct Built {
 
 /// Build the service from a config, a clock and the gates. Reads the secret, key and ASN files.
 pub fn build(config: Config, clock: Clock, gates: GateSet) -> Result<Built, BuildError> {
-    let (flow, report) = Flow::new(config, clock, gates)?;
+    build_with_env(config, clock, gates, &|name| std::env::var(name).ok())
+}
+
+/// [`build`], reading the environment variables the config names through `env`.
+pub fn build_with_env(
+    config: Config,
+    clock: Clock,
+    gates: GateSet,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Built, BuildError> {
+    let (flow, report) = Flow::new(config, clock, gates, env)?;
     let flow = Arc::new(flow);
-    let inner = Router::new()
+    let mut inner = Router::new()
         .route("/check", any(check))
         .route("/api/start", post(start))
         .route("/api/answer", post(answer))
@@ -88,9 +99,15 @@ pub fn build(config: Config, clock: Clock, gates: GateSet) -> Result<Built, Buil
         .route("/continue", get(cont))
         .route("/a/{file}", get(asset))
         .route("/admin/mix", get(admin_mix))
-        .route("/healthz", get(healthz))
-        .with_state(flow.clone());
-    let router = Router::new().nest(flow.prefix(), inner);
+        .route("/healthz", get(healthz));
+    if flow.turnstile.is_some() {
+        inner = inner
+            .route("/turnstile/v0/api.js", get(api_js))
+            .route("/turnstile/v0/frame", get(frame))
+            .route("/turnstile/v0/siteverify", post(siteverify))
+            .route("/turnstile/v0/outcome", post(outcome));
+    }
+    let router = Router::new().nest(flow.prefix(), inner.with_state(flow.clone()));
     Ok(Built {
         router,
         report,
@@ -280,10 +297,19 @@ async fn start(
     body: Body,
 ) -> Response {
     let now = f.now_ms();
+    #[derive(Deserialize)]
+    struct Body {
+        #[serde(default)]
+        turnstile: Option<serde_json::Value>,
+    }
     let run = async {
         let raw = read_body(&headers, body, MAX_SMALL_BYTES).await?;
-        parse_body::<serde::de::IgnoredAny>(&raw)?;
-        f.start(peer, &headers, now)
+        let req: Body = parse_body(&raw)?;
+        let site = match (&f.turnstile, req.turnstile) {
+            (Some(t), Some(object)) => Some(t.visit(object).ok_or(ApiError::BadSite)?),
+            _ => None,
+        };
+        f.start(peer, &headers, site, now)
     };
     match run.await {
         Ok(next) => json_reply(StatusCode::OK, &next),
@@ -586,15 +612,21 @@ async fn cont(
     }
 }
 
+const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
+
 async fn asset(State(f): State<Arc<Flow>>, Path(file): Path<String>) -> Response {
     let content_type = match file.as_str() {
-        "loader.js" | "widget.js" | "worker.js" | "glpool.js" | "client.js" => {
-            "text/javascript; charset=utf-8"
-        }
+        "loader.js" | "widget.js" | "worker.js" | "glpool.js" | "client.js" => JAVASCRIPT,
+        "frame.js" if f.turnstile.is_some() => JAVASCRIPT,
         "client_bg.wasm" => "application/wasm",
         _ => return not_found(),
     };
-    match tokio::fs::read(f.config.service.assets_dir.join(&file)).await {
+    client_file(&f, &file, content_type).await
+}
+
+/// A file of `service.assets_dir`, cacheable for five minutes.
+async fn client_file(f: &Flow, file: &str, content_type: &'static str) -> Response {
+    match tokio::fs::read(f.config.service.assets_dir.join(file)).await {
         Ok(bytes) => {
             let mut r = reply(StatusCode::OK, content_type, bytes);
             r.headers_mut().insert(
@@ -608,6 +640,91 @@ async fn asset(State(f): State<Arc<Flow>>, Path(file): Path<String>) -> Response
             r
         }
         Err(_) => not_found(),
+    }
+}
+
+async fn api_js(State(f): State<Arc<Flow>>) -> Response {
+    client_file(&f, "api.js", JAVASCRIPT).await
+}
+
+#[derive(Deserialize)]
+struct FrameQuery {
+    #[serde(default)]
+    sitekey: String,
+    #[serde(default)]
+    host: String,
+}
+
+/// The challenge document a Turnstile-style widget puts in its iframe; only the pages of the
+/// site may frame it. `frame.js` reads the rest of the query string itself.
+async fn frame(
+    State(f): State<Arc<Flow>>,
+    query: Result<Query<FrameQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let site = query.ok().and_then(|Query(q)| {
+        f.turnstile
+            .as_ref()?
+            .site(&q.sitekey)
+            .filter(|s| s.allows(&q.host))
+    });
+    let Some(site) = site else {
+        return reply(
+            StatusCode::BAD_REQUEST,
+            "text/plain; charset=utf-8",
+            "bad request",
+        );
+    };
+    let p = f.prefix();
+    let mut r = reply(
+        StatusCode::OK,
+        HTML,
+        format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Browser check</title></head>\n\
+             <body><main><p role=\"status\" aria-live=\"polite\">Checking your browser…</p></main>\n\
+             <script type=\"module\" src=\"{p}/a/frame.js\"></script></body></html>\n"
+        ),
+    );
+    r.headers_mut()
+        .insert(header::CONTENT_SECURITY_POLICY, site.frame_csp.clone());
+    r.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    r
+}
+
+/// The content type and fields of a `siteverify` or `outcome` body; `Err` when it is too large.
+async fn turnstile_fields(headers: &HeaderMap, body: Body) -> Result<Option<Fields>, ApiError> {
+    let raw = read_body(headers, body, MAX_TURNSTILE_BODY).await?;
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok());
+    Ok(Fields::parse(content_type, &raw))
+}
+
+async fn siteverify(State(f): State<Arc<Flow>>, headers: HeaderMap, body: Body) -> Response {
+    let Some(t) = &f.turnstile else {
+        return not_found();
+    };
+    match turnstile_fields(&headers, body).await {
+        Ok(req) => json_reply(StatusCode::OK, &t.siteverify(&f, req, f.now_ms())),
+        Err(_) => json_reply(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &VerifyReply::failed("bad-request"),
+        ),
+    }
+}
+
+async fn outcome(State(f): State<Arc<Flow>>, headers: HeaderMap, body: Body) -> Response {
+    let Some(t) = &f.turnstile else {
+        return not_found();
+    };
+    match turnstile_fields(&headers, body).await {
+        Ok(req) => json_reply(StatusCode::OK, &t.outcome(&f, req, f.now_ms())),
+        Err(_) => json_reply(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &OutcomeReply::failed("bad-request"),
+        ),
     }
 }
 

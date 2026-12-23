@@ -101,6 +101,10 @@ Each key is a module name. These are the values the check records:
 
 The `val` of a reason repeats numbers from `sig` and `cli`, in a short form. It also holds a few values derived from them: the continent part of your time zone (`Europe`, not the city), the device class taken from your user agent (`desktop`, `phone`, `tablet`), the ratio of the two puzzle rates, which reading differed between the page and the worker (a word such as `renderer` or `plat`, not the readings themselves), the minimum, median and spread of the round-trip times, and the upload speed in Mbit/s.
 
+## Lines from other sites {#other-sites}
+
+The watch-mode instance used by [other websites](/privacy/) writes the same lines, plus `site` (the site's public key) on a widget flow. `reasons` entries carry `hard` when the finding could justify a refusal. Two more kinds of line join to a flow by `run`: `stage: "verify"` (the site's server asked about a token: `would` is what enforcement would have answered) and `stage: "outcome"` (the site later said the run was `real` or `spam`).
+
 ## Example
 
 This is a real line, written during the project's own testing on the development demo (not by a visitor to this site), then redacted by hand. The only change is the network number, replaced by `64500`, a number reserved for documentation (the real one named an internet provider). The user agent, the country, the time zone and the timings are as recorded. It is a `heavy` line, so it is the longest kind.

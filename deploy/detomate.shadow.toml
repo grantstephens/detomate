@@ -1,0 +1,168 @@
+# The shadow instance: watches other sites and NEVER blocks them (docs/contracts/shadow.md, section 4).
+# Engine settings are the guard's (detomate.guard.toml), so a line's `dec` and `would` say what enforcement
+# would have done. Nothing it says is acted on: the perthshire.events proxy discards the mirror's answer, and
+# every site below is `shadow = true`, so siteverify always succeeds.
+[service]
+listen = "0.0.0.0:8787"
+prefix = "/__shadow"
+assets_dir = "/app/client/dist"
+secret_file = "/data/secret"   # created on first start inside the volume
+cookie_secure = true
+
+[net]
+trusted_proxies = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+asn_tsv = "/app/net/ip2asn-combined.tsv"
+geo_dir = "/app/net/geo"
+asn_types = "/app/net/peeringdb-net.json"
+hosting_dir = "/app/net/hosting"
+vpn_dir = "/app/net/vpn"
+# The visitor's round trip to Cloudflare (see detomate.prod.toml and deploy/cloudflare-transform-rule.md).
+client_rtt_header = "X-Edge-Tcp-Rtt"
+client_quic_rtt_header = "X-Edge-Quic-Rtt"
+# The Cloudflare data centre (the letters after the last "-" of CF-Ray, for example LHR) is recorded as
+# `sig.colo`, never the ray id: the Cloudflare-to-origin round trip depends on it, so the transport gap has
+# to be judged per data centre.
+colo_header = "CF-Ray"
+# origin_rtt_ms = 0
+
+# What the guard decided, one line per evaluated visit (same fields as the main record, no address).
+# `check_src` marks the lines of /check as forward-auth ("guard"); the main service says "mirror".
+# Per data centre Cloudflare-to-origin round trips in ms: a MODEL (18 ms + 1.2 ms per 100 km from the origin
+# to the data centre), NOT measured; made with `node demo/harness/colo-baseline.mjs --model --origin LAT,LON`.
+# Replace an entry with the measured value from the record (same tool, `--min 8`) when a data centre has real
+# visits. A data centre not listed uses origin_rtt_ms (default 0) and a much higher bot line (400 ms extra).
+[net.origin_rtt_by_colo]
+MAN = 18
+DUB = 21
+LHR = 21
+AMS = 24
+BRU = 24
+CDG = 25
+DUS = 26
+FRA = 28
+CPH = 30
+ZRH = 30
+OSL = 31
+MUC = 32
+MXP = 32
+PRG = 32
+ARN = 35
+BCN = 35
+MAD = 35
+VIE = 35
+WAW = 37
+BUD = 38
+LIS = 38
+HEL = 40
+OTP = 45
+SOF = 45
+ATH = 50
+IST = 50
+CAI = 63
+TLV = 63
+YUL = 78
+BOS = 79
+LOS = 81
+JFK = 82
+EWR = 83
+YYZ = 84
+DXB = 86
+IAD = 87
+CMH = 90
+ORD = 92
+ATL = 97
+DEL = 100
+MIA = 101
+NBO = 103
+DEN = 105
+BOM = 106
+DFW = 107
+SEA = 107
+SFO = 119
+SJC = 119
+LAX = 120
+ICN = 123
+JNB = 130
+KIX = 131
+GRU = 132
+NRT = 132
+HKG = 133
+BKK = 134
+CPT = 137
+SIN = 149
+EZE = 152
+SCL = 158
+MEL = 221
+SYD = 222
+AKL = 236
+
+[record]
+dir = "/data/record"
+check_src = "mirror"
+
+# Visitors of a watched site did not ask for a test: no upload test, and a heavy puzzle that costs a
+# borderline phone about half a second and little memory.
+[heavy]
+upload_bytes = 0
+target_ms = 500
+mem_log2 = 14
+count = 2
+
+[turnstile]
+# perthshire.events: whole-site mode, no siteverify.
+[[turnstile.sites]]
+sitekey = "perthshire"
+hostnames = ["perthshire.events"]
+shadow = true
+
+# The cycle forum's mailing list sign-up, next to the real Turnstile.
+[[turnstile.sites]]
+sitekey = "pkcf"
+secret_env = "DT_SECRET_PKCF"
+hostnames = ["pkcycleforum.org.uk", "www.pkcycleforum.org.uk"]
+shadow = true
+
+# Same engine as the guard; see that file for why each module is on or recording.
+[engine]
+threshold = { explicit = { low = 0.4, high = 0.52 } }
+min_stage_to_skip_to_gate = "passive"
+passive_refuse_min_modules = 1
+
+# On: the modules whose evidence held up on real traffic so far.
+[engine.modules.asn_geo_rdns]
+mode = "on"
+[engine.modules.tls_ua_coherence]
+mode = "on"
+[engine.modules.resource_fetch_coherence]
+mode = "on"
+[engine.modules.hash_rate_vs_device]
+mode = "on"
+[engine.modules.clock_tz_consistency]
+mode = "on"
+[engine.modules.hidden_url_timing]
+mode = "on"
+[engine.modules.heavy_rate_vs_device]
+mode = "on"
+[engine.modules.hardware_probes]
+mode = "on"
+# render_consistency: page against a dedicated worker. Measured on a software-only machine against
+# two stealth plugins; not yet seen on a real GPU, so the record of the prod instance is the check.
+[engine.modules.render_consistency]
+mode = "on"
+# gl_signature: 8 random WebGL readings per visit (3 of them from the anchor set, see
+# docs/contracts/randomness.md) against a software renderer's table. "on" since real-GPU data (a phone's
+# Mali-G715, a desktop's Radeon 780M, via the /physics/ page) showed neither can match every asked limit.
+# Weight 0.4, cap 0.6: it cannot refuse alone.
+[engine.modules.gl_signature]
+mode = "on"
+
+# On, since 22 Dec: the transport gap. It is proxy evidence from 40 ms above the visitor's data centre's leg
+# to the origin, and BOT evidence (0.5, a 0.2 nat contribution) only from 150 ms above a data centre whose
+# leg is in [net.origin_rtt_by_colo] (400 ms above for one that is not): far more than a hop through a home
+# line. A real far-away visitor measured 118 ms against a modelled 130, so the room is large; the bands are
+# still unverified on real visitors.
+[engine.modules.latency_probe]
+mode = "on"
+# Record only: the upload test's bands are not verified yet.
+[engine.modules.upload_vs_network]
+mode = "record"

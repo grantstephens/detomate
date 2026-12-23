@@ -12,6 +12,8 @@ use std::sync::{Mutex, PoisonError};
 use detomate_proto::{Scores, Signals, Stage, Value};
 use serde::Serialize;
 
+use crate::turnstile::Would;
+
 /// Where an evaluation came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -73,6 +75,9 @@ pub struct Line<'a> {
     pub run: &'a str,
     pub src: Src,
     pub rel: &'a str,
+    /// The sitekey, on the lines of a Turnstile-style flow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<&'a str>,
     pub dec: Dec,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price: Option<Price>,
@@ -105,11 +110,40 @@ pub struct ExpiredLine<'a> {
     pub run: &'a str,
     pub src: Src,
     pub rel: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<&'a str>,
     pub price: Price,
     /// The stage whose puzzle was never answered.
     pub reached: Stage,
     /// `ttl`, `evicted` or `wrong`.
     pub why: &'static str,
+}
+
+/// A `siteverify` with a right secret.
+#[derive(Serialize)]
+pub struct VerifyLine<'a> {
+    pub ts: u64,
+    /// Always `"verify"`.
+    pub stage: &'static str,
+    pub site: &'a str,
+    pub rel: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<&'a str>,
+    pub would: Would,
+    pub shadow: bool,
+    pub success: bool,
+}
+
+/// A site's word on what a run turned out to be.
+#[derive(Serialize)]
+pub struct OutcomeLine<'a> {
+    pub ts: u64,
+    /// Always `"outcome"`.
+    pub stage: &'static str,
+    pub site: &'a str,
+    pub rel: &'a str,
+    pub run: &'a str,
+    pub outcome: &'a str,
 }
 
 #[derive(Default)]
@@ -151,6 +185,7 @@ impl Recorder {
             run: line.run,
             src: line.src,
             rel: line.rel,
+            site: line.site,
             dec: line.dec,
             price: line.price,
             sig: &sig,
@@ -180,6 +215,16 @@ impl Recorder {
 
     /// Append an `expired` line.
     pub fn write_expired(&self, line: &ExpiredLine<'_>) {
+        self.push(line.ts, line);
+    }
+
+    /// Append a `verify` line.
+    pub fn write_verify(&self, line: &VerifyLine<'_>) {
+        self.push(line.ts, line);
+    }
+
+    /// Append an `outcome` line.
+    pub fn write_outcome(&self, line: &OutcomeLine<'_>) {
         self.push(line.ts, line);
     }
 
@@ -241,6 +286,20 @@ impl Recorder {
 
 /// `YYYYMMDD` (UTC) of a unix-millisecond time.
 fn day(ms: u64) -> String {
+    let (y, m, d) = date(ms);
+    format!("{y:04}{m:02}{d:02}")
+}
+
+/// `YYYY-MM-DDTHH:MM:SS.mmmZ` of a unix-millisecond time.
+pub(crate) fn rfc3339(ms: u64) -> String {
+    let (y, m, d) = date(ms);
+    let t = ms % 86_400_000;
+    let (h, min, s, milli) = (t / 3_600_000, t / 60_000 % 60, t / 1000 % 60, t % 1000);
+    format!("{y:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}.{milli:03}Z")
+}
+
+/// `(year, month, day)` (UTC) of a unix-millisecond time.
+fn date(ms: u64) -> (i64, i64, i64) {
     let z = (ms / 86_400_000) as i64 + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -250,7 +309,7 @@ fn day(ms: u64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}{m:02}{d:02}")
+    (y, m, d)
 }
 
 #[cfg(test)]
@@ -275,6 +334,8 @@ mod tests {
         assert_eq!(day(951_782_400_000), "20000229");
         assert_eq!(day(1_767_225_599_999), "20251231");
         assert_eq!(day(1_767_225_600_000), "20260101");
+        assert_eq!(rfc3339(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(rfc3339(1_767_225_599_999), "2025-12-31T23:59:59.999Z");
     }
 
     #[test]
@@ -301,6 +362,7 @@ mod tests {
             run: "run1",
             src: Src::Widget,
             rel: "0.2.0/deadbeef",
+            site: None,
             dec: Dec::Pass,
             price: Some(Price {
                 bits: 8,
@@ -349,6 +411,7 @@ mod tests {
             run: "r",
             src: Src::Guard,
             rel: "x/y",
+            site: None,
             price: Price {
                 bits: 3,
                 mem_kib: 2048,
@@ -380,6 +443,7 @@ mod tests {
             run: "r",
             src: Src::Guard,
             rel: "x",
+            site: None,
             dec: Dec::Allow,
             price: None,
             sig: &sig,

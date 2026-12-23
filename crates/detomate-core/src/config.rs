@@ -110,6 +110,10 @@ pub struct Config {
     /// human-direction items stay in the reasons with `eff = 0`: a bot driving a real browser
     /// passes the same checks a person does, so passing them proves nothing.
     pub human_credit_modules: Vec<String>,
+    /// Soft evidence may raise the price; only hard evidence may refuse. When set, a client that
+    /// can run script is gated or blocked only if some bot-feed reason with `eff > 0` is `hard`;
+    /// otherwise it goes on up the funnel and passes with low trust after the heavy stage.
+    pub refuse_needs_hard: bool,
     /// Optional block line above `high`. Blocks only with strong evidence on its own.
     pub block: Option<f32>,
     /// Earliest stage from which a client may skip straight to a cheap gate.
@@ -129,6 +133,7 @@ impl Default for Config {
             probe_pass_bot_nats: DEFAULT_PROBE_PASS_BOT_NATS,
             passive_refuse_min_modules: DEFAULT_PASSIVE_REFUSE_MIN_MODULES,
             human_credit_modules: DEFAULT_HUMAN_CREDIT_MODULES.map(String::from).into(),
+            refuse_needs_hard: true,
             block: None,
             min_stage_to_skip_to_gate: Stage::Probe,
             caps: Caps::default(),

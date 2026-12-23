@@ -93,6 +93,7 @@ pub fn score<'a>(
                 str: e.str,
                 eff: eff as f32,
                 why,
+                hard: e.hard,
                 val: (m.mode == Mode::Record).then(|| e.val.clone()),
             });
         }
@@ -109,6 +110,7 @@ pub fn score<'a>(
                 str: f as f32,
                 eff: eff as f32,
                 why: "no answer".into(),
+                hard: false,
                 val: None,
             });
         }

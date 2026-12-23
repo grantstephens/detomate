@@ -10,7 +10,8 @@ Run once per page load, after the latency pings and before `s0` is built, on the
   "gl": {"renderer": "ANGLE (...)", "vendor": "Google Inc. (...)"},   // or null when no WebGL context; key absent = not attempted
   "chase": {"16": 1.6, "64": 2.7, "256": 3.05, "1024": 8.85},          // ns per dependent load by working-set KiB
   "cores": 6, "touch": 0, "mem": 8,                                    // hardwareConcurrency, maxTouchPoints, deviceMemory (omit when absent)
-  "ms": 31.5                                                           // wall time the probes took
+  "ms": 31.5,                                                          // wall time the probes took
+  "wd": true                                                           // only when navigator.webdriver === true; else absent
 }}
 ```
 - **nan:** write `zero / zero` into a `Float64Array(1)` (where `zero = Number(String(0))` so the engine cannot constant-fold) and read the sign/exponent byte through a `Uint8Array` view (index 7, little-endian). x86 hardware gives `0xff`; ARM gives `0x7f`. (Measured: headless Chromium on x86 reads 255 for `0/0` and 127 for the literal `NaN`, which is why the computed form is used.)
@@ -27,6 +28,7 @@ Inputs: `cli` = the payload above (the module's own payload, not nested), `sig.u
 - `cli` absent or no usable field (`nan`, `gl`, `chase` all unusable) -> `NoAnswer`.
 - Facts: `chromium` = the UA is Chromium-family (`ua::parse(..).chromium`: Chrome, Edge, Opera, Samsung Internet; not Firefox, not Safari, not the WebKit-based iOS builds `CriOS`/`EdgiOS`); `x86 = chromium && nan == 255`, `arm = chromium && nan == 127` (Firefox and Safari canonicalize the NaN bit pattern, so the byte says nothing about their CPU; it is still recorded in `val`); `renderer` = `gl.renderer`; `software = renderer matches swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic`; `desktop_gpu = renderer matches nvidia|geforce|quadro|radeon|amd |rtx|gtx|iris|uhd|intel(r)|intel\(r\)|arc ` ; `mobile_gpu = renderer matches adreno|mali|powervr|apple gpu|apple a|apple m`; `mobile_ua = device in {Phone, Tablet}`; `desktop_ua = device == Desktop`.
 - Rules, one evidence item (the strongest applicable bot rule; else the human rule; else a zero-strength datapoint), all feed `Bot`:
+  0. `wd == true` -> bot `str 1.0` "automation flag", hard (`docs/contracts/scoring.md`, "Hard evidence"); enough on its own, even with no usable hardware field. `val` also carries `wd` (bool).
   1. `mobile_ua && desktop_gpu && !mobile_gpu` -> bot `str 0.7` "mobile agent with a desktop GPU".
   2. `mobile_ua && x86 (nan present)` -> bot `str 0.5` "mobile agent on x86 floating point". (Android-x86 emulators and desktops spoofing a mobile UA; an ARM phone reads 127.)
   3. `software` -> bot `str 0.5` "software-rendered GPU".

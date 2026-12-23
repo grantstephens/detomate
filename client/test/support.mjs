@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const dist = `${root}client/dist/`;
-const outputs = ['loader.js', 'widget.js', 'worker.js', 'glpool.js', 'client.js', 'client_bg.wasm'];
+const outputs = ['loader.js', 'widget.js', 'worker.js', 'glpool.js', 'api.js', 'frame.js', 'client.js', 'client_bg.wasm'];
 
 function newest(dir, ext) {
   let t = 0;
@@ -32,6 +32,8 @@ const glue = await import(pathToFileURL(`${dist}client.js`).href);
 glue.initSync({ module: readFileSync(`${dist}client_bg.wasm`) });
 
 export const loader = await import(pathToFileURL(`${dist}loader.js`).href);
+export const { boot: bootFrame } = await import(pathToFileURL(`${dist}frame.js`).href);
+export const apiSource = readFileSync(`${dist}api.js`, 'utf8');
 export const { solveJob, workerRender, workerGl, readRealm } = await import(pathToFileURL(`${dist}worker.js`).href);
 export const glpool = await import(pathToFileURL(`${dist}glpool.js`).href);
 
@@ -41,10 +43,14 @@ export const b64uEncode = (b) => Buffer.from(b).toString('base64url');
 // ---- minimal DOM -----------------------------------------------------------------------
 
 function matcher(selector) {
-  const m = /^([a-z0-9]*)((?:\[[a-z-]+="[^"]*"\])*)$/.exec(selector);
+  const m = /^([a-z0-9]*)((?:\.[a-z-]+)?)((?:\[[a-z-]+="[^"]*"\])*)$/.exec(selector);
   if (!m) throw new Error(`fake DOM: unsupported selector ${selector}`);
-  const attrs = [...m[2].matchAll(/\[([a-z-]+)="([^"]*)"\]/g)].map((a) => [a[1], a[2]]);
-  return (el) => (!m[1] || el.tag === m[1]) && attrs.every(([k, v]) => el.getAttribute(k) === v);
+  const cls = m[2].slice(1);
+  const attrs = [...m[3].matchAll(/\[([a-z-]+)="([^"]*)"\]/g)].map((a) => [a[1], a[2]]);
+  return (el) =>
+    (!m[1] || el.tag === m[1]) &&
+    (!cls || (el.getAttribute('class') || '').split(' ').includes(cls)) &&
+    attrs.every(([k, v]) => el.getAttribute(k) === v);
 }
 
 export class El {
@@ -57,6 +63,7 @@ export class El {
     this.listeners = new Map();
     this.events = [];
     this.focused = false;
+    this.style = {};
   }
   setAttribute(k, v) {
     this.attrs.set(k, String(v));

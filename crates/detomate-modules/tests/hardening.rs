@@ -97,7 +97,7 @@ fn is_gate(d: Decision) -> bool {
 }
 
 #[test]
-fn a_lighthouse_load_stays_refused_after_the_probe_and_is_only_challenged_before() {
+fn a_lighthouse_load_is_priced_at_every_stage_and_never_refused_on_soft_evidence() {
     let cfg = guard();
     for name in ["lighthouse_phone_probe", "lighthouse_desktop_probe"] {
         let r = record(name);
@@ -106,7 +106,18 @@ fn a_lighthouse_load_stays_refused_after_the_probe_and_is_only_challenged_before
         // The recorded v0.1.14 scores were 0.548 to 0.576: below the passive 0.616, the browser
         // checks it passed took the datacenter evidence back.
         assert!(s.auto >= cfg.high(), "{name}: {}", s.auto);
-        assert!(is_gate(d), "{name}: {d:?}");
+        // Datacenter address and software renderer are both soft: more work, never a gate.
+        assert!(s.reasons.iter().all(|r| !r.hard), "{name}: {s:?}");
+        assert_eq!(d, Decision::Heavy, "{name}");
+        let (heavy, d) = run(&cfg, Stage::Heavy, &r.sig, &r.cli);
+        assert!(heavy.auto >= cfg.high(), "{name}: {}", heavy.auto);
+        assert_eq!(d, Decision::Pass { trust: Trust::Low }, "{name}");
+        // The scoring still accuses it: with the rule off it is refused as before.
+        let old = Config {
+            refuse_needs_hard: false,
+            ..guard()
+        };
+        assert!(is_gate(run(&old, r.stage, &r.sig, &r.cli).1), "{name}");
         // Everything it passed earned nothing.
         for r in s.reasons.iter().filter(|r| r.dir == Direction::Human) {
             if r.m != "hardware_probes" {
@@ -147,7 +158,7 @@ fn gl_payload(r: &str, limits: &[(u32, &str)]) -> Value {
 /// both realms, SwiftShader's limits underneath. In record mode the module is a datapoint; switched on, the
 /// limits alone put it past the post-probe line, and real-looking limits still pass.
 #[test]
-fn gl_signature_refuses_a_spoofed_renderer_over_software_limits_only_when_on() {
+fn gl_signature_prices_a_spoofed_renderer_over_software_limits_only_when_on() {
     let r = record("home_phone_probe");
     let software = [
         (0, "8192"),
@@ -200,7 +211,8 @@ fn gl_signature_refuses_a_spoofed_renderer_over_software_limits_only_when_on() {
         },
     );
     let (s, d) = run(&on, r.stage, &r.sig, &with(&software));
-    assert_ne!(d, Decision::Pass { trust: Trust::Full }, "{s:?}");
+    // Software graphics is soft evidence: the heavy puzzle, not a refusal.
+    assert_eq!(d, Decision::Heavy, "{s:?}");
     assert!(bot_evidence(&s) > on.probe_pass_bot_nats.into(), "{s:?}");
     assert!(reason(&s).eff > 0.0, "{:?}", reason(&s));
 
@@ -282,7 +294,7 @@ fn real_gpus_are_never_taken_for_software_under_any_stratified_draw() {
 }
 
 /// `latency_probe` on, with a per data centre origin leg: a far-away real visitor passes, a proxied visit
-/// far above its data centre's leg is bot evidence and is refused, a nearby proxy stays proxy evidence only
+/// far above its data centre's leg is bot evidence and pays the heavy puzzle, a nearby proxy stays proxy evidence only
 /// (a VPN user is never refused for it), and the same far-away visitor passes with no table at all.
 #[test]
 fn the_gap_far_above_a_data_centres_leg_is_bot_evidence_on_the_guard_and_nothing_else_is() {
@@ -323,11 +335,12 @@ fn the_gap_far_above_a_data_centres_leg_is_bot_evidence_on_the_guard_and_nothing
         assert!(passes(d), "{s:?}");
         assert_eq!(bot_evidence(&s), 0.0, "{s:?}");
     }
-    // A residential exit through the same data centre (a 418 ms gap, 308 above the leg): refused.
+    // A residential exit through the same data centre (a 418 ms gap, 308 above the leg): priced, not refused
+    // (latency is soft evidence).
     let (s, d) = visit(&origin, "JNB", 80, &[498.0, 505.0]);
-    assert!(!passes(d), "{s:?}");
+    assert_eq!(d, Decision::Heavy, "{s:?}");
     assert!(bot_evidence(&s) > cfg.probe_pass_bot_nats.into(), "{s:?}");
-    // With a smaller gap (360 ms: 250 above the leg) the table still refuses it, and with NO table it does not:
+    // With a smaller gap (360 ms: 250 above the leg) the table still accuses it, and with NO table it does not:
     // 360 is under the unknown-leg line (400), so it only prices.
     let (s, d) = visit(&origin, "JNB", 80, &[440.0, 445.0]);
     assert!(!passes(d), "{s:?}");
@@ -348,6 +361,106 @@ fn the_gap_far_above_a_data_centres_leg_is_bot_evidence_on_the_guard_and_nothing
     assert!(passes(d), "{s:?}");
     let (s, d) = visit(&origin, "SYD", 20, &[450.0, 455.0]);
     assert!(!passes(d), "{s:?}");
+}
+
+/// Which built-in findings may refuse (`docs/contracts/scoring.md`, "Hard evidence"): each hard
+/// one with a soft neighbour from the same module.
+#[test]
+fn only_self_declared_tools_tampering_and_impossible_rates_are_hard() {
+    let desktop = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36";
+    let hard = |module: &str, ua: &str, ja4: Option<&str>, cli: serde_json::Value| {
+        let sig = Signals {
+            ua: Some(ua.into()),
+            ja4: ja4.map(Into::into),
+            caps: detomate_proto::Caps {
+                script: true,
+                ..Default::default()
+            },
+            ..Signals::default()
+        };
+        let cli = BTreeMap::from([(module.to_owned(), serde_json::from_value(cli).unwrap())]);
+        let stage = if module == "heavy_rate_vs_device" {
+            Stage::Heavy
+        } else {
+            Stage::Probe
+        };
+        let (s, _) = run(&Config::default(), stage, &sig, &cli);
+        let r = s.reasons.iter().find(|r| r.m == module).unwrap();
+        assert_eq!(r.dir, Direction::Bot, "{module}: {r:?}");
+        r.hard
+    };
+    let none = || serde_json::json!(null);
+    assert!(hard("tls_ua_coherence", "curl/8.5.0", None, none()));
+    assert!(hard(
+        "tls_ua_coherence",
+        "Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/126.0.0.0",
+        None,
+        none()
+    ));
+    assert!(!hard(
+        "tls_ua_coherence",
+        desktop,
+        Some("t13i1516h2_8daaf6152771_02713d6af862"),
+        none()
+    ));
+
+    let render = |page: serde_json::Value| {
+        serde_json::json!({
+            "page": page,
+            "worker": {"renderer": "A", "vendor": "B", "plat": "Win32", "hc": 8},
+        })
+    };
+    let m = "render_consistency";
+    for page in [
+        serde_json::json!({"renderer": "Z"}),
+        serde_json::json!({"vendor": "Z"}),
+        serde_json::json!({"plat": "Z"}),
+    ] {
+        assert!(hard(m, desktop, None, render(page)));
+    }
+    assert!(hard(m, desktop, None, serde_json::json!({"leak": true})));
+    assert!(!hard(
+        m,
+        desktop,
+        None,
+        render(serde_json::json!({"hc": 4}))
+    ));
+
+    let gl = |g: &str, s: &str| {
+        serde_json::json!({
+            "asked": {"g": [0], "s": [1]},
+            "page": {"g": {"0": "1"}, "s": {"1": "a"}},
+            "worker": {"g": {"0": g}, "s": {"1": s}},
+        })
+    };
+    assert!(hard("gl_signature", desktop, None, gl("2", "a")));
+    assert!(!hard("gl_signature", desktop, None, gl("1", "b")));
+
+    let m = "heavy_rate_vs_device";
+    assert!(hard(
+        m,
+        desktop,
+        None,
+        serde_json::json!({"heavy_hps": 2e8})
+    ));
+    assert!(!hard(
+        m,
+        desktop,
+        None,
+        serde_json::json!({"heavy_hps": 5e7})
+    ));
+    assert!(!hard(
+        "hash_rate_vs_device",
+        desktop,
+        None,
+        serde_json::json!({"hps": 1e9})
+    ));
+    assert!(!hard(
+        "hardware_probes",
+        desktop,
+        None,
+        serde_json::json!({"gl": {"renderer": "SwiftShader"}})
+    ));
 }
 
 #[test]

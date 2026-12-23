@@ -1,0 +1,51 @@
+{
+  "name": "hard_flag_carried",
+  "note": "an item's hard flag reaches its reason; it changes no score",
+  "modules": [
+    {
+      "decl": {
+        "v": 1,
+        "n": "clock",
+        "ver": "1",
+        "needs": [
+          "client_script"
+        ],
+        "feeds": [
+          "bot"
+        ],
+        "silence": "mild",
+        "stage": "probe",
+        "w": 0.5,
+        "cap": 0.6
+      },
+      "mode": "on",
+      "out": {
+        "v": 1,
+        "ev": [
+          {
+            "val": null,
+            "dir": "bot",
+            "feed": "bot",
+            "str": 1.0,
+            "why": "impossible value",
+            "hard": true
+          }
+        ],
+        "no": null
+      }
+    }
+  ],
+  "expect": {
+    "ver": "2",
+    "bot": 0.622459,
+    "proxy": 0.5,
+    "auto": 0.622459,
+    "reasons": [
+      {
+        "m": "clock",
+        "eff": 0.5,
+        "hard": true
+      }
+    ]
+  }
+}

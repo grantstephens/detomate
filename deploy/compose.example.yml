@@ -4,7 +4,7 @@
 # LABEL_KEY (required): 64 hex characters (`openssl rand -hex 32`), the same for `detomate` and `guard`: it keys the
 # calibration label, so the guard can tell which of its visits were labelled people. Keep it out of the repo.
 #
-# Two containers on a private network:
+# Containers on a private network:
 #   site      nginx + the static pages; the ONLY one with a published port. It mirrors every page
 #             view to `detomate` (fire and forget) and proxies the widget's allow-listed endpoints.
 #   detomate  the Rust service in record mode. Writes visit records to the detomate-data volume.
@@ -82,9 +82,40 @@ services:
       - com.centurylinklabs.watchtower.enable=true
       - com.centurylinklabs.watchtower.scope=hourly
 
+  # Watches other sites, never blocks (deploy/detomate.shadow.toml, prefix /__shadow). Published on the LAN
+  # address so a reverse proxy can mirror page views to it; `site` also proxies its public paths.
+  # SHADOW_SECRET_PKCF (required, >= 32 characters): the siteverify secret of the `pkcf` site.
+  shadow:
+    image: ghcr.io/grantstephens/detomate:latest         # pin the same version tag as `site`
+    restart: unless-stopped
+    command: ["--config", "/app/detomate.shadow.toml"]
+    ports:
+      - "${SITE_BIND:?set SITE_BIND to the docker host's LAN address}:${SHADOW_PORT:-8092}:8787"
+    networks: [internal]
+    environment:
+      - DT_SECRET_PKCF=${SHADOW_SECRET_PKCF:?set SHADOW_SECRET_PKCF (openssl rand -hex 32)}
+    volumes:
+      - shadow-data:/data
+    healthcheck:
+      test: ["CMD", "/app/detomate-service", "healthcheck", "--config", "/app/detomate.shadow.toml"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+      - com.centurylinklabs.watchtower.scope=hourly
+
 volumes:
   detomate-data:
   guard-data:
+  shadow-data:
 
 networks:
   internal: {}   # private to this stack; `site` reaches `detomate` here

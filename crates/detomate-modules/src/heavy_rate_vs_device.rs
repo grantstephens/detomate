@@ -104,7 +104,10 @@ impl Module for HeavyRateVsDevice {
         };
 
         if hps >= IMPOSSIBLE {
-            return bot(1.0, "heavy solve faster than any browser tab can hash");
+            // Hard: timed by the service over a solve of seconds, and a stall only lowers it.
+            let mut out = bot(1.0, "heavy solve faster than any browser tab can hash");
+            out.ev[0].hard = true;
+            return out;
         }
         let Some(ua) = ua else {
             return ModuleOutput::no_opinion(NoOpinion::Neutral);

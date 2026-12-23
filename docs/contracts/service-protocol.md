@@ -5,9 +5,10 @@ Normative for `crates/detomate-service` (server), `crates/detomate-client` + `cl
 `P` = URL prefix, default `/__detomate` (config `service.prefix`). All times unix **milliseconds** unless a name ends `_s`/`exp`. JSON everywhere except the server-internal tokens. Every JSON body carries `"v": 1`; servers reject `v > 1`.
 
 ## Scope of v1 (deliberate cuts, stated so nobody builds them by accident)
-- Stages 1, 2 and 3 (heavy: `docs/contracts/heavy-stage.md`). A `Decision::Heavy` that cannot run the heavy stage (`heavy.enabled = false`, or the probe answer yielded no hash rate) is handled as a gate decision (cheapest gate, else refuse).
+- Stages 1, 2 and 3 (heavy: `docs/contracts/heavy-stage.md`). A `Decision::Heavy` that cannot run the heavy stage (`heavy.enabled = false`, or the probe answer yielded no hash rate) is handled as a gate decision (cheapest gate, else refuse), except that a client the evidence may not refuse (`docs/contracts/shadow.md`, section 1) passes with low trust.
 - Gates: `Allow`, `Redirect(url)`, `Refuse`. The return trip from an external gate (client comes back "having passed") is NOT built; a redirect gate's token is handed over (below) and that is all.
-- Same-origin only: the service sends no CORS headers and handles no `OPTIONS`, so the widget's `data-api` and the loader's assets must be served from the site's own origin (reverse-proxy `P/` to the service). Cross-origin widgets are not supported in v1.
+- Same-origin only: the service sends no CORS headers and handles no `OPTIONS`, so the widget's `data-api` and the loader's assets must be served from the site's own origin (reverse-proxy `P/` to the service). Cross-origin widgets are not supported in v1, except through the Turnstile-compatible iframe API below.
+- Turnstile-compatible API: with `[turnstile]` sites configured, `P/turnstile/v0/{api.js,frame,siteverify,outcome}` and `P/a/frame.js` exist, `P/api/start` takes a `turnstile` object, the terminal `Next` of such a flow carries `response`, its record lines carry `site`, and there are `verify` and `outcome` record lines. Normative: `docs/contracts/shadow.md`, section 2. Without sites none of this exists.
 - No reverse-DNS lookups (`ptr` stays `None`), no UDP, no hardware probes, no TTL.
 - Pass notes act as **admission cookies** for `pass_ttl_secs` (default 3600), bound to the browser class and the network they were issued to and limited to `pass_max_uses` uses (below). They are not a head start: a valid note skips every stage. Do not implement head-start logic.
 
@@ -171,7 +172,7 @@ A module is declared by name, so the keys of its payload are listed in `crates/d
 |---|---|---|
 | `clock_tz_consistency` | `ts0` `ts1` `p0` `p1` `res` `tz` | `srv_dt_ms` |
 | `latency_probe` | `rtts`, `nav`, `navp` | `srv_rtts` |
-| `hardware_probes` | `nan` `gl` `chase` `cores` `touch` `mem` `ms` | none |
+| `hardware_probes` | `nan` `gl` `chase` `cores` `touch` `mem` `ms` `wd` | none |
 | `render_consistency` | `page` `worker` `leak` `ms` (inside `page` and `worker` only `renderer` `vendor` `plat` `hc` `lang` `ua`) | none |
 | `gl_signature` | `r` `page` `worker` (inside `page` and `worker` only `g` `s`, and inside those only the asked keys) | `asked` |
 | `hash_rate_vs_device` | none | `hps` `hashes` |
@@ -218,7 +219,7 @@ Keyed internally by `SHA256(load id)` (raw ids are never stored). TTL 300 s from
 ### Layout
 `crates/detomate-client`: `cdylib` + `rlib`, `wasm-bindgen`, depends on `detomate-pow`. Exports: `solve(prefix: &[u8], bits: u8, count: u8, signals_hash: &[u8]) -> Float64Array` (nonces, all `< 2^53`; validates argument lengths and limits, returns an empty array on invalid input, never panics across the boundary) and `sha256(data: &[u8]) -> Uint8Array`.
 `client/src/`: `loader.js` (entry; ES2018 module, no deps), `worker.js` (module worker: loads the WASM, runs `solve`), `widget.js` (script-tag widget), `client/test/*.mjs` (node tests). `client/build.sh` builds the WASM with `wasm-pack build crates/detomate-client --target web --release`, runs `wasm-opt -Oz` if present, and assembles `client/dist/` containing exactly: `loader.js widget.js worker.js client.js client_bg.wasm`. `client/dist` is git-ignored.
-Budget: `loader.js + worker.js + widget.js + glpool.js` <= 44 KB (45056 bytes) unminified, enforced by `client/build.sh`; `client_bg.wasm` <= 80 KB.
+Budget: `loader.js + worker.js + widget.js + glpool.js` <= 45 KB (46080 bytes) unminified, enforced by `client/build.sh`; `client_bg.wasm` <= 80 KB.
 
 ### Loader behaviour (`loader.js`)
 Reads its own `<script>` element: `data-mode` = `interstitial|widget` (default `widget`), `data-return`, `data-api` (widget: base URL of the service, default same origin + `P`), `data-field` (widget hidden input name, default `detomate`).

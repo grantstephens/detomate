@@ -8,8 +8,11 @@ use detomate_core::{
 };
 use detomate_proto::{Direction, Feed, Mode, PROTO_VERSION, Reason, Scores, Stage};
 
+/// A `hard` reason: these tests are about thresholds, stages and gates, so the evidence is of the
+/// kind that may refuse. The hard/soft rule has its own tests at the end.
 fn reason(m: &str, feed: Feed, eff: f32, why: &str) -> Reason {
     Reason {
+        hard: true,
         m: m.into(),
         feed,
         dir: if eff < 0.0 {
@@ -383,6 +386,63 @@ fn expensive_gates_wait_for_heavy_cheap_ones_for_min_stage() {
         decide(&c, Stage::Probe, 0.95, false, true, &none),
         Decision::Gate(0)
     ));
+}
+
+/// A high score with these bot reasons, `hard` as given.
+fn accused(stage: Stage, hard: &[bool]) -> Scores {
+    let reasons = hard
+        .iter()
+        .enumerate()
+        .map(|(i, &hard)| Reason {
+            hard,
+            ..reason(&format!("m{i}"), Feed::Bot, 1.5, "x")
+        })
+        .collect();
+    scores_with(stage, 0.99, reasons)
+}
+
+#[test]
+fn soft_evidence_alone_never_gates_or_blocks_and_passes_low_after_heavy() {
+    let g = GateSet::new(vec![gate("redirect", GateCost::Free)]);
+    for p in Preset::ALL {
+        let mut c = cfg(p);
+        c.min_stage_to_skip_to_gate = Stage::Passive;
+        c.block = Some(0.95);
+        for (stage, want) in [
+            (Stage::Passive, Decision::Probe),
+            (Stage::Probe, Decision::Heavy),
+            (Stage::Heavy, LOW),
+        ] {
+            let s = accused(stage, &[false, false, false]);
+            assert_eq!(decide_with(&c, &s, true, true, &g), want, "{p:?} {stage:?}");
+        }
+        // A client that cannot run script is unchanged.
+        let s = accused(Stage::Passive, &[false, false]);
+        assert_eq!(decide_with(&c, &s, false, false, &g), Decision::Gate(0));
+        assert_eq!(decide_with(&c, &s, true, false, &g), Decision::Block);
+        // With the rule off the same evidence refuses.
+        c.refuse_needs_hard = false;
+        let s = accused(Stage::Heavy, &[false, false]);
+        assert_eq!(decide_with(&c, &s, false, true, &g), Decision::Gate(0));
+        assert_eq!(decide_with(&c, &s, true, true, &g), Decision::Block);
+    }
+}
+
+#[test]
+fn one_hard_item_that_counts_still_refuses() {
+    let g = GateSet::new(vec![gate("redirect", GateCost::Free)]);
+    let mut c = cfg(Preset::Balanced);
+    let s = accused(Stage::Heavy, &[false, true]);
+    assert_eq!(decide_with(&c, &s, false, true, &g), Decision::Gate(0));
+    c.block = Some(0.95);
+    assert_eq!(decide_with(&c, &s, true, true, &g), Decision::Block);
+    c.block = None;
+    // A record-mode hard item has `eff = 0`; hard proxy or human-direction items do not accuse.
+    for (feed, eff) in [(Feed::Bot, 0.0), (Feed::Proxy, 1.5), (Feed::Bot, -0.5)] {
+        let mut s = accused(Stage::Heavy, &[false]);
+        s.reasons.push(reason("h", feed, eff, "x"));
+        assert_eq!(decide_with(&c, &s, false, true, &g), LOW, "{feed:?} {eff}");
+    }
 }
 
 #[test]

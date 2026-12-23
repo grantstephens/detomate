@@ -53,6 +53,7 @@ pub fn ev(dir: Direction, feed: Feed, strength: f32) -> Evidence {
         feed,
         str: strength,
         why: "because".into(),
+        hard: false,
     }
 }
 

@@ -11,7 +11,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use detomate_core::{Gate, GateAction, GateCost, GateRequest, GateSet};
 use detomate_pow::{HeavyPuzzle, Puzzle};
-use detomate_service::app::build;
+use detomate_service::app::build_with_env;
 use detomate_service::config::Config;
 use detomate_service::flow::{Flow, PeerInfo};
 use hmac::{Hmac, KeyInit, Mac};
@@ -233,6 +233,11 @@ fn router_in(
     if !toml.contains("hidden_grace_ms") {
         c.service.hidden_grace_ms = 0;
     }
+    // The gates and refusals here are driven by soft evidence; the rule that only hard evidence
+    // may refuse has its own test.
+    if !toml.contains("refuse_needs_hard") {
+        c.engine.refuse_needs_hard = false;
+    }
     c.service.secret_file = dir.join("secret");
     c.service.assets_dir = dir.join("assets");
     c.net.asn_tsv = Some(dir.join("ip2asn.tsv"));
@@ -240,9 +245,28 @@ fn router_in(
     if c.record.dir.is_some() {
         c.record.dir = Some(dir.join("record"));
     }
+    if !c.turnstile.sites.is_empty() {
+        std::fs::write(dir.join("assets/api.js"), "// api").unwrap();
+        std::fs::write(dir.join("assets/frame.js"), "// frame").unwrap();
+    }
     let clock = clock.clone();
-    let built = build(c, Arc::new(move || clock.load(Ordering::SeqCst)), gates).unwrap();
+    let built = build_with_env(
+        c,
+        Arc::new(move || clock.load(Ordering::SeqCst)),
+        gates,
+        &site_secrets,
+    )
+    .unwrap();
     (built.router, built.flow)
+}
+
+/// The environment the sites' secrets are read from.
+fn site_secrets(name: &str) -> Option<String> {
+    match name {
+        "DT_OPEN" => Some(OPEN_SECRET.to_owned()),
+        "DT_SHADOW" => Some(SHADOW_SECRET.to_owned()),
+        _ => None,
+    }
 }
 
 fn request(
@@ -399,6 +423,21 @@ impl Gate for RedirectGate {
     fn handle(&self, _: &GateRequest) -> GateAction {
         GateAction::Redirect("https://gate.example/start?x=1".into())
     }
+}
+
+#[tokio::test]
+async fn soft_evidence_alone_never_gates_a_client_without_a_heavy_stage() {
+    let toml = heavy_off(&format!("{HEAVY}\n[engine]\nrefuse_needs_hard = true\n"));
+    let env = Env::new(&toml);
+    // Never fetched the hidden URL: bot evidence, but of the soft kind, and no gate can let in.
+    let (_, r) = probe_answered(&env, "widget").await;
+    assert_eq!(
+        (&r.json()["next"], &r.json()["trust"]),
+        (&json!("pass"), &json!("low")),
+        "{}",
+        r.text()
+    );
+    assert_eq!(mix(&env).await["gated"], 0.0);
 }
 
 // ---- stage 1 ----
@@ -3763,4 +3802,586 @@ async fn physics_dumps_are_rate_limited_per_client_and_404_without_record_mode()
         post_physics(&off, ok.to_vec(), &[]).await.status,
         StatusCode::NOT_FOUND
     );
+}
+
+// ---- Turnstile compatibility (docs/contracts/shadow.md, section 2) ----
+
+const OPEN_SECRET: &str = "open-site-secret-0123456789abcdef";
+const SHADOW_SECRET: &str = "shadow-site-secret-0123456789abcd";
+const TEST_PASS: &str = "1x0000000000000000000000000000000AA";
+const START: &str = "/__detomate/api/start";
+const SITEVERIFY: &str = "/__detomate/turnstile/v0/siteverify";
+const OUTCOME: &str = "/__detomate/turnstile/v0/outcome";
+
+/// An enforcing site, a shadow one and a shadow one without `siteverify`.
+const SITES: &str = r#"
+[[turnstile.sites]]
+sitekey = "open"
+secret_env = "DT_OPEN"
+hostnames = ["a.example", "localhost"]
+[[turnstile.sites]]
+sitekey = "shadow"
+secret_env = "DT_SHADOW"
+hostnames = ["b.example"]
+shadow = true
+[[turnstile.sites]]
+sitekey = "page"
+hostnames = ["c.example", "127.0.0.1"]
+shadow = true
+"#;
+
+fn sites(toml: &str) -> String {
+    format!("{toml}\n{SITES}")
+}
+
+async fn post_start(env: &Env, ip: &str, widget: Value) -> Resp {
+    env.post(START, ip, &json!({"v": 1, "turnstile": widget}))
+        .await
+}
+
+fn open_widget() -> Value {
+    json!({"sitekey": "open", "host": "a.example", "action": "sign-up", "cdata": "c_1"})
+}
+
+/// Run a `PROBE_PASS` widget flow to its pass; the terminal reply and the run.
+async fn widget_flow(env: &Env, widget: Value) -> (Value, String) {
+    let probe = post_start(env, BROWSER, widget).await.json();
+    assert_eq!(probe["next"], "probe", "{probe}");
+    assert!(probe.get("response").is_none(), "not terminal yet");
+    env.advance(50);
+    hit_hidden(env, &probe).await;
+    env.advance(50);
+    let r = env
+        .post(ANSWER, BROWSER, &answer_body(&probe, "widget", &s0(), s1()))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    (r.json(), probe["load"].as_str().unwrap().to_owned())
+}
+
+async fn widget_token(env: &Env, widget: Value) -> String {
+    widget_flow(env, widget).await.0["response"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn post_json(env: &Env, uri: &str, body: &Value) -> Resp {
+    env.send(request(
+        "POST",
+        uri,
+        BROWSER,
+        &[("content-type", "application/json; charset=utf-8")],
+        serde_json::to_vec(body).unwrap(),
+    ))
+    .await
+}
+
+/// A url-encoded form, the way a site's backend posts it (the values here need no escaping).
+async fn post_form(env: &Env, uri: &str, fields: &[(&str, &str)]) -> Resp {
+    let body: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    env.send(request(
+        "POST",
+        uri,
+        BROWSER,
+        &[("content-type", "application/x-www-form-urlencoded")],
+        body.join("&").into_bytes(),
+    ))
+    .await
+}
+
+async fn siteverify(env: &Env, secret: &str, response: &str) -> Value {
+    let r = post_form(
+        env,
+        SITEVERIFY,
+        &[
+            ("secret", secret),
+            ("response", response),
+            ("remoteip", HOME_IP),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    r.json()
+}
+
+fn assert_codes(reply: &Value, code: &str) {
+    assert_eq!(
+        (&reply["success"], &reply["error-codes"]),
+        (&json!(false), &json!([code])),
+        "{reply}"
+    );
+}
+
+#[tokio::test]
+async fn a_widget_flow_ends_in_a_token_that_verifies_once_and_takes_an_outcome() {
+    let env = Env::new(&with_record(&sites(PROBE_PASS)));
+    let (next, run) = widget_flow(&env, open_widget()).await;
+    assert_eq!(next["next"], "pass");
+    let token = next["response"].as_str().unwrap().to_owned();
+    assert!(token.len() <= 2048);
+
+    let first = siteverify(&env, OPEN_SECRET, &token).await;
+    assert_eq!(
+        first,
+        json!({
+            "success": true,
+            "error-codes": [],
+            // T0 plus the 100 ms the flow took.
+            "challenge_ts": "2023-11-14T22:13:20.600Z",
+            "hostname": "a.example",
+            "action": "sign-up",
+            "cdata": "c_1",
+            "detomate": {"run": run, "would": "pass"},
+        })
+    );
+    // JSON is taken too, and the token is spent.
+    let again = post_json(
+        &env,
+        SITEVERIFY,
+        &json!({"secret": OPEN_SECRET, "response": token, "idempotency_key": "x"}),
+    )
+    .await
+    .json();
+    assert_codes(&again, "timeout-or-duplicate");
+    assert_eq!(again["detomate"], json!({"run": run, "would": "duplicate"}));
+
+    let r = post_form(
+        &env,
+        OUTCOME,
+        &[("secret", OPEN_SECRET), ("run", &run), ("outcome", "spam")],
+    )
+    .await;
+    assert_eq!(r.json(), json!({"success": true, "error-codes": []}));
+
+    let lines = lines_so_far(&env);
+    let stages: Vec<_> = lines.iter().map(|l| l["stage"].as_str().unwrap()).collect();
+    assert_eq!(stages, ["passive", "probe", "verify", "verify", "outcome"]);
+    assert!(lines.iter().all(|l| l["site"] == "open"));
+    assert!(
+        lines
+            .iter()
+            .all(|l| l["run"] == run && l["rel"] == lines[0]["rel"])
+    );
+    assert_eq!(
+        (
+            &lines[2]["would"],
+            &lines[2]["shadow"],
+            &lines[2]["success"]
+        ),
+        (&json!("pass"), &json!(false), &json!(true))
+    );
+    assert_eq!(lines[3]["success"], false);
+    assert_eq!(lines[4]["outcome"], "spam");
+    let text = serde_json::to_string(&lines).unwrap();
+    for secret in [OPEN_SECRET, token.as_str(), HOME_IP, BROWSER] {
+        assert!(!text.contains(secret), "{secret}");
+    }
+}
+
+#[tokio::test]
+async fn an_enforcing_site_rejects_missing_wrong_foreign_and_stale_input() {
+    let env = Env::new(&sites(PROBE_PASS));
+    let token = widget_token(&env, open_widget()).await;
+    let foreign = widget_token(&env, json!({"sitekey": "shadow", "host": "b.example"})).await;
+
+    assert_codes(&siteverify(&env, "", &token).await, "missing-input-secret");
+    assert_codes(
+        &siteverify(&env, "not-the-secret-0123456789abcdefg", &token).await,
+        "invalid-input-secret",
+    );
+    let r = siteverify(&env, OPEN_SECRET, "").await;
+    assert_codes(&r, "missing-input-response");
+    assert_eq!(r["detomate"], json!({"would": "missing"}));
+    for garbage in ["nonsense", &token[..token.len() - 2], &"x".repeat(3000)] {
+        let r = siteverify(&env, OPEN_SECRET, garbage).await;
+        assert_codes(&r, "invalid-input-response");
+        assert_eq!(r["detomate"], json!({"would": "invalid"}));
+    }
+    let r = siteverify(&env, OPEN_SECRET, &foreign).await;
+    assert_codes(&r, "invalid-input-response");
+    assert!(r.get("hostname").is_none(), "another site's page: {r}");
+
+    // Bodies that cannot be read, and one that is too big.
+    for (kind, body) in [
+        ("application/json", "{\"secret\":"),
+        ("multipart/form-data; boundary=x", "--x--"),
+    ] {
+        let r = env
+            .send(request(
+                "POST",
+                SITEVERIFY,
+                BROWSER,
+                &[("content-type", kind)],
+                body.into(),
+            ))
+            .await;
+        assert_eq!(r.status, StatusCode::OK);
+        assert_codes(&r.json(), "bad-request");
+    }
+    let r = post_form(&env, SITEVERIFY, &[("secret", &"s".repeat(9000))]).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_codes(&r.json(), "bad-request");
+
+    // None of the above spent anything: the token is good to the last of its 300 s...
+    let late = widget_token(&env, open_widget()).await;
+    env.advance(300_000);
+    assert_eq!(siteverify(&env, OPEN_SECRET, &late).await["success"], true);
+    // ...and `token`, issued before it, is stale.
+    let r = siteverify(&env, OPEN_SECRET, &token).await;
+    assert_codes(&r, "timeout-or-duplicate");
+    assert_eq!(r["detomate"]["would"], "expired");
+}
+
+#[tokio::test]
+async fn a_shadow_site_never_fails_a_right_secret_and_records_what_it_would_have_said() {
+    let env = Env::new(&with_record(&sites(PROBE_PASS)));
+    let (next, run) = widget_flow(&env, json!({"sitekey": "shadow", "host": "b.example"})).await;
+    let token = next["response"].as_str().unwrap().to_owned();
+    let foreign = widget_token(&env, open_widget()).await;
+    let stale = widget_token(&env, json!({"sitekey": "shadow", "host": "b.example"})).await;
+    let mut said = Vec::new();
+    for response in [
+        token.as_str(),
+        token.as_str(),
+        "",
+        "nonsense",
+        foreign.as_str(),
+    ] {
+        said.push(siteverify(&env, SHADOW_SECRET, response).await);
+    }
+    env.advance(300_001);
+    said.push(siteverify(&env, SHADOW_SECRET, &stale).await);
+    for r in &said {
+        assert_eq!(
+            (&r["success"], &r["error-codes"]),
+            (&json!(true), &json!([])),
+            "{r}"
+        );
+    }
+    let would: Vec<_> = said.iter().map(|r| &r["detomate"]["would"]).collect();
+    assert_eq!(
+        would,
+        [
+            "pass",
+            "duplicate",
+            "missing",
+            "invalid",
+            "invalid",
+            "expired"
+        ]
+    );
+    assert_eq!(said[0]["detomate"]["run"], run);
+    assert!(said[2]["detomate"].get("run").is_none());
+    assert!(said[3]["detomate"].get("run").is_none());
+    assert_codes(
+        &siteverify(&env, "wrong", &token).await,
+        "invalid-input-secret",
+    );
+
+    let verify: Vec<Value> = lines_so_far(&env)
+        .into_iter()
+        .filter(|l| l["stage"] == "verify")
+        .collect();
+    assert_eq!(verify.len(), said.len(), "the wrong secret wrote nothing");
+    assert!(
+        verify
+            .iter()
+            .all(|l| l["site"] == "shadow" && l["shadow"] == true && l["success"] == true)
+    );
+    assert_eq!(verify[2]["would"], "missing");
+    assert!(verify[2].get("run").is_none());
+}
+
+#[tokio::test]
+async fn a_refusal_carries_a_token_that_only_a_shadow_site_lets_through() {
+    let env = Env::new(&with_record(&sites(SKIP_TO_GATE)));
+    for (site, host, secret) in [
+        ("open", "a.example", OPEN_SECRET),
+        ("shadow", "b.example", SHADOW_SECRET),
+    ] {
+        // Decided at the passive stage from a hosting network: no load, but still a run.
+        let next = post_start(&env, HOSTING_IP, json!({"sitekey": site, "host": host}))
+            .await
+            .json();
+        assert_eq!(next["next"], "refuse", "{next}");
+        let r = siteverify(&env, secret, next["response"].as_str().unwrap()).await;
+        assert_eq!(r["detomate"]["would"], "refuse", "{r}");
+        if site == "open" {
+            assert_codes(&r, "invalid-input-response");
+        } else {
+            assert_eq!(r["success"], true, "{r}");
+        }
+        let lines = lines_so_far(&env);
+        let passive = &lines[lines.len() - 2];
+        assert_eq!(
+            (&passive["stage"], &passive["dec"], &passive["site"]),
+            (&json!("passive"), &json!("refuse"), &json!(site))
+        );
+        assert_eq!(passive["run"], r["detomate"]["run"]);
+    }
+}
+
+#[tokio::test]
+async fn the_heavy_answer_ends_a_widget_flow_in_a_token_too() {
+    let env = paid_env(&sites(HEAVY));
+    let probe = post_start(&env, BROWSER, open_widget()).await.json();
+    env.advance(100);
+    let next = env
+        .post(ANSWER, BROWSER, &answer_body(&probe, "widget", &s0(), s1()))
+        .await
+        .json();
+    assert_eq!(next["next"], "heavy", "{next}");
+    assert!(next.get("response").is_none());
+    let (p, nonces) = solve_heavy(&next);
+    env.advance(at_probe_rate_ms(&p, &nonces));
+    let done = env
+        .post(HEAVY_API, BROWSER, &heavy_body(&next, "widget", &nonces))
+        .await
+        .json();
+    assert_eq!(done["next"], "pass", "{done}");
+    let r = siteverify(&env, OPEN_SECRET, done["response"].as_str().unwrap()).await;
+    assert_eq!(r["success"], true, "{r}");
+    assert_eq!(r["detomate"]["run"], probe["load"]);
+    assert_eq!(r["action"], "sign-up");
+}
+
+#[tokio::test]
+async fn an_unanswered_widget_challenge_expires_under_its_site() {
+    let env = Env::new(&with_record(&sites(PROBE_PASS)));
+    post_start(&env, BROWSER, open_widget()).await;
+    env.advance(301_000);
+    env.check("/", &[]).await;
+    let lines = lines_so_far(&env);
+    let expired = lines.iter().find(|l| l["stage"] == "expired").unwrap();
+    assert_eq!(expired["site"], "open");
+    // The visit that is no widget's has no site.
+    assert!(lines.last().unwrap().get("site").is_none());
+}
+
+#[tokio::test]
+async fn start_refuses_unknown_sites_unlisted_hosts_and_bad_fields() {
+    let env = Env::new(&sites(PROBE_PASS));
+    for widget in [
+        json!({"sitekey": "nope", "host": "a.example"}),
+        json!({"sitekey": "open", "host": "b.example"}),
+        json!({"sitekey": "open", "host": "evil.a.example"}),
+        json!({"sitekey": "open"}),
+        json!({"sitekey": "open", "host": "a.example", "action": "a b"}),
+        json!({"sitekey": "open", "host": "a.example", "action": "a".repeat(33)}),
+        json!({"sitekey": "open", "host": "a.example", "cdata": "c".repeat(256)}),
+        json!("open"),
+    ] {
+        let r = post_start(&env, BROWSER, widget.clone()).await;
+        assert_eq!(
+            error_of(&r),
+            (StatusCode::BAD_REQUEST, json!("bad_site")),
+            "{widget}"
+        );
+    }
+    let longest = json!({"sitekey": "open", "host": "a.example", "action": "a".repeat(32), "cdata": "c".repeat(255)});
+    assert_eq!(
+        post_start(&env, BROWSER, longest).await.json()["next"],
+        "probe"
+    );
+    // A plain widget start is as before: no token anywhere.
+    let r = env.post(START, BROWSER, &json!({"v": 1})).await;
+    assert_eq!(r.json()["next"], "probe");
+}
+
+#[tokio::test]
+async fn without_sites_nothing_of_the_turnstile_api_exists() {
+    let env = Env::new(PROBE_PASS);
+    std::fs::write(env.dir.path().join("assets/frame.js"), "// frame").unwrap();
+    for uri in [
+        "/__detomate/turnstile/v0/api.js",
+        "/__detomate/turnstile/v0/frame?sitekey=open&host=a.example",
+        "/__detomate/a/frame.js",
+    ] {
+        assert_eq!(
+            env.get(uri, BROWSER, &[]).await.status,
+            StatusCode::NOT_FOUND,
+            "{uri}"
+        );
+    }
+    for uri in [SITEVERIFY, OUTCOME] {
+        let r = post_form(&env, uri, &[("secret", TEST_PASS), ("response", "x")]).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{uri}");
+    }
+    // The extra object in `start` means nothing.
+    let r = post_start(&env, BROWSER, json!({"sitekey": "nope"})).await;
+    assert_eq!(r.json()["next"], "probe", "{}", r.text());
+}
+
+#[tokio::test]
+async fn test_keys_answer_like_turnstile_dummies_and_only_when_enabled() {
+    let toml = with_record(&format!(
+        "{}\n[turnstile]\ntest_keys = true\n",
+        sites(PROBE_PASS)
+    ));
+    let env = Env::new(&toml);
+    let ok = siteverify(&env, TEST_PASS, "XXXX.DUMMY.TOKEN.XXXX").await;
+    assert_eq!(
+        ok,
+        json!({
+            "success": true,
+            "error-codes": [],
+            "challenge_ts": "2023-11-14T22:13:20.500Z",
+            "hostname": "localhost",
+            "action": "",
+            "cdata": "",
+            "detomate": {"run": "test", "would": "pass"},
+        })
+    );
+    let fail = siteverify(&env, "2x0000000000000000000000000000000AA", "x").await;
+    assert_codes(&fail, "invalid-input-response");
+    let spent = siteverify(&env, "3x0000000000000000000000000000000AA", "x").await;
+    assert_codes(&spent, "timeout-or-duplicate");
+    assert_codes(
+        &siteverify(&env, TEST_PASS, "").await,
+        "missing-input-response",
+    );
+    let r = post_form(
+        &env,
+        OUTCOME,
+        &[("secret", TEST_PASS), ("run", "test"), ("outcome", "real")],
+    )
+    .await;
+    assert_eq!(r.json()["success"], true);
+    assert!(lines_so_far(&env).is_empty(), "test keys record nothing");
+
+    let off = Env::new(&sites(PROBE_PASS));
+    assert_codes(
+        &siteverify(&off, TEST_PASS, "x").await,
+        "invalid-input-secret",
+    );
+}
+
+#[tokio::test]
+async fn outcome_checks_the_secret_the_run_and_the_word() {
+    let env = Env::new(&with_record(&sites(PROBE_PASS)));
+    let long = "r".repeat(65);
+    for (secret, run, outcome, code) in [
+        ("", "abc", "real", "missing-input-secret"),
+        ("wrong", "abc", "real", "invalid-input-secret"),
+        (OPEN_SECRET, "", "real", "bad-request"),
+        (OPEN_SECRET, "a.b", "real", "bad-request"),
+        (OPEN_SECRET, long.as_str(), "real", "bad-request"),
+        (OPEN_SECRET, "abc", "ham", "bad-request"),
+    ] {
+        let r = post_form(
+            &env,
+            OUTCOME,
+            &[("secret", secret), ("run", run), ("outcome", outcome)],
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::OK);
+        assert_codes(&r.json(), code);
+    }
+    assert!(lines_so_far(&env).is_empty());
+    let r = post_json(
+        &env,
+        OUTCOME,
+        &json!({"secret": SHADOW_SECRET, "run": "abc_-9", "outcome": "real"}),
+    )
+    .await;
+    assert_eq!(r.json(), json!({"success": true, "error-codes": []}));
+    let lines = lines_so_far(&env);
+    assert_eq!(
+        lines[0],
+        json!({"ts": T0, "stage": "outcome", "site": "shadow", "rel": lines[0]["rel"], "run": "abc_-9", "outcome": "real"})
+    );
+}
+
+#[tokio::test]
+async fn the_frame_is_served_only_for_a_sites_own_pages_and_only_they_may_embed_it() {
+    let env = Env::new(&sites(PROBE_PASS));
+    let csp = |ancestors: &str| {
+        format!(
+            "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors {ancestors}"
+        )
+    };
+    for (query, ancestors) in [
+        (
+            "sitekey=open&host=a.example&id=w1&action=&cdata=",
+            "https://a.example http://localhost:*",
+        ),
+        (
+            "sitekey=page&host=127.0.0.1",
+            "https://c.example http://127.0.0.1:*",
+        ),
+    ] {
+        let r = env
+            .get(
+                &format!("/__detomate/turnstile/v0/frame?{query}"),
+                BROWSER,
+                &[],
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{query}");
+        assert_eq!(
+            r.header("content-security-policy"),
+            Some(csp(ancestors).as_str())
+        );
+        assert_eq!(r.header("content-type"), Some("text/html; charset=utf-8"));
+        assert_eq!(r.header("cache-control"), Some("no-store"));
+        assert_eq!(r.header("referrer-policy"), Some("no-referrer"));
+        assert!(r.header("x-frame-options").is_none());
+        assert!(r.text().contains(
+            "<body><main><p role=\"status\" aria-live=\"polite\">Checking your browser…</p></main>\n<script type=\"module\" src=\"/__detomate/a/frame.js\"></script></body>"
+        ));
+    }
+    for query in [
+        "sitekey=nope&host=a.example",
+        "sitekey=open&host=b.example",
+        "sitekey=open",
+        "host=a.example",
+        "",
+    ] {
+        let r = env
+            .get(
+                &format!("/__detomate/turnstile/v0/frame?{query}"),
+                BROWSER,
+                &[],
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{query}");
+    }
+    for (uri, body) in [
+        ("/__detomate/turnstile/v0/api.js", "// api"),
+        ("/__detomate/a/frame.js", "// frame"),
+    ] {
+        let r = env.get(uri, BROWSER, &[]).await;
+        assert_eq!((r.status, r.text()), (StatusCode::OK, body), "{uri}");
+        assert_eq!(
+            r.header("content-type"),
+            Some("text/javascript; charset=utf-8")
+        );
+        assert_eq!(r.header("cache-control"), Some("public, max-age=300"));
+        assert!(r.header("cross-origin-resource-policy").is_none());
+    }
+}
+
+#[test]
+fn sites_need_their_secrets_and_client_files_at_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Config::from_toml(SITES).unwrap();
+    c.service.secret_file = dir.path().join("secret");
+    c.service.assets_dir = dir.path().to_path_buf();
+    let start = |c: &Config, env: &dyn Fn(&str) -> Option<String>| {
+        build_with_env(c.clone(), Arc::new(|| T0), GateSet::default(), env)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
+    assert!(start(&c, &site_secrets).unwrap_err().contains("api.js"));
+    std::fs::write(dir.path().join("api.js"), "").unwrap();
+    std::fs::write(dir.path().join("frame.js"), "").unwrap();
+    start(&c, &site_secrets).unwrap();
+    for (env, what) in [
+        ((|_| None) as fn(&str) -> Option<String>, "is not set"),
+        (|_| Some("short".into()), "at least 32"),
+        (|_| Some(OPEN_SECRET.into()), "share a secret"),
+    ] {
+        let err = start(&c, &env).unwrap_err();
+        assert!(err.contains(what), "{err}");
+    }
 }

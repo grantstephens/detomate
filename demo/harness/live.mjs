@@ -66,9 +66,48 @@ function effectiveLabel(line) {
 /** True when a label is present on a line that cannot prove it (written before label signing). */
 export const unverifiable = (line) => effectiveLabel(line) !== null && line.label_ok === undefined;
 
-/** Bucket of one line, or null when the line is dropped (test traffic, expired challenge, a physics-page dump: not a visit). */
+// Lines of another site's widget carry `site`; `verify` (its server asked about a token) and `outcome` (it later
+// said what the visitor turned out to be) are not visits. The `sites:` section joins the three on `run`.
+const NOT_VISITS = new Set(['expired', 'physics', 'verify', 'outcome']);
+
+/**
+ * Per site: how many flows ran, how many enforcement would have refused, what its server was told, and, for the
+ * runs it later reported an outcome for, how many of the `real` ones enforcement would have refused (the
+ * false-refusal figure, from the site's own ground truth) and of the `spam` ones it would have caught.
+ */
+export function sites(lines) {
+  const by = new Map();
+  const site = (name) => {
+    let e = by.get(name);
+    if (!e) by.set(name, (e = { runs: new Map(), verifies: new Map(), outcomes: new Map() }));
+    return e;
+  };
+  for (const l of lines) {
+    if (!isStr(l.site)) continue;
+    const e = site(l.site);
+    if (l.stage === 'verify') e.verifies.set(l.would, (e.verifies.get(l.would) ?? 0) + 1);
+    else if (l.stage === 'outcome') e.outcomes.set(l.run, l.outcome);
+    else if (isStr(l.run)) e.runs.set(l.run, e.runs.get(l.run) === true || l.dec === 'refuse');
+  }
+  return [...by].map(([name, e]) => {
+    const judged = (kind) => {
+      const known = [...e.outcomes].filter(([run, o]) => o === kind && e.runs.has(run));
+      return { n: known.length, refused: known.filter(([run]) => e.runs.get(run)).length };
+    };
+    return {
+      site: name,
+      flows: e.runs.size,
+      wouldRefuse: [...e.runs.values()].filter(Boolean).length,
+      verifies: e.verifies,
+      real: judged('real'),
+      spam: judged('spam'),
+    };
+  });
+}
+
+/** Bucket of one line, or null when the line is dropped (test traffic, expired challenge, a line that is not a visit). */
 export function bucket(line, { infraAsn = new Set([13335, 132892]) } = {}) {
-  if (line.stage === 'expired' || line.stage === 'physics') return null;
+  if (NOT_VISITS.has(line.stage)) return null;
   if (isStr(line.label) && line.label.startsWith('test-')) return null;
   const sig = line.sig ?? {};
   const ua = typeof sig.ua === 'string' ? sig.ua : '';
@@ -269,9 +308,15 @@ function main(argv) {
   console.log(`${total} lines${dropped ? `, ${dropped} dropped by --drop-ua` : ''}${dd.removed ? `, ${dd.removed} duplicate guard evaluations removed` : ''}${testLines ? `, ${testLines} test-* lines dropped` : ''}${expired ? `, ${expired} expired-challenge lines not counted` : ''}`);
   console.log(`${vs.length} visits; ${by.get('infra')?.visits ?? 0} excluded as infrastructure`);
   const unver = dd.lines.filter(unverifiable).length;
-  const noRun = dd.lines.filter((l) => !isStr(l.run) && l.stage !== 'expired' && l.stage !== 'physics').length;
+  const noRun = dd.lines.filter((l) => !isStr(l.run) && !NOT_VISITS.has(l.stage)).length;
   if (unver) console.log(`${unver} labelled lines predate label signing and are unverifiable (self-declared); treat human/calibrate as claims.`);
   if (noRun) console.log(`${noRun} lines have no run id (old data): visits for those are inferred from passive lines and the same UA and ASN.`);
+  for (const s of sites(dd.lines)) {
+    console.log(`\nsite ${s.site}: ${s.flows} flows, ${s.wouldRefuse} would have been refused`);
+    if (s.verifies.size) console.log(`  its server asked: ${top(s.verifies)}`);
+    if (s.real.n) console.log(`  reported real: n=${s.real.n}, would have refused ${s.real.refused}, false-refusal upper bound ${pct(cpUpper(s.real.refused, s.real.n))} (one-sided 95%)`);
+    if (s.spam.n) console.log(`  reported spam: n=${s.spam.n}, would have refused ${s.spam.refused}`);
+  }
   for (const name of ORDER) {
     const e = by.get(name);
     if (!e) continue;
@@ -394,6 +439,19 @@ function selftest() {
   assert.deepEqual(pe.map((p) => p.visits).sort(), [1, 1, 1, 3]);
   const rpp = refusal(people([pv(0, 'A', 1, { dec: 'pass' }), pv(1 * min, 'A', 1, { dec: 'refuse' }), pv(2 * min, 'B', 1, { dec: 'pass' })]));
   assert.deepEqual([rpp.n, rpp.refused], [2, 1], 'a person with any refused line counts once, as refused');
+  const sl = (stage, extra) => ({ ts: 1, stage, site: 's', sig: res, ...extra });
+  const report = sites([
+    sl('passive', { run: 'a', dec: 'challenge' }), sl('probe', { run: 'a', dec: 'pass' }),
+    sl('passive', { run: 'b', dec: 'challenge' }), sl('probe', { run: 'b', dec: 'refuse' }),
+    sl('verify', { run: 'a', would: 'pass' }), sl('verify', { would: 'missing' }),
+    sl('outcome', { run: 'a', outcome: 'real' }), sl('outcome', { run: 'b', outcome: 'real' }),
+    sl('outcome', { run: 'zz', outcome: 'spam' }), // no flow on record: not counted
+    { ts: 1, stage: 'passive', run: 'c', sig: res }, // not a site line
+  ]);
+  assert.equal(report.length, 1);
+  assert.deepEqual([report[0].flows, report[0].wouldRefuse, report[0].real, report[0].spam], [2, 1, { n: 2, refused: 1 }, { n: 0, refused: 0 }]);
+  assert.equal(bucket(sl('verify', { would: 'missing' })), null);
+  assert.equal(bucket(sl('outcome', { run: 'a', outcome: 'real' })), null);
   console.log('selftest ok');
 }
 

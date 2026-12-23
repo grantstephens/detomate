@@ -20,8 +20,50 @@ pub struct Config {
     pub engine: detomate_core::Config,
     pub record: RecordCfg,
     pub guard: GuardCfg,
+    pub turnstile: TurnstileCfg,
     /// `[[gates]]`, in order. None configured means refuse.
     pub gates: Vec<crate::gates::GateCfg>,
+}
+
+/// `[turnstile]`: the Turnstile-compatible API (`docs/contracts/shadow.md`, section 2). Without
+/// sites none of its routes exist.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TurnstileCfg {
+    /// Accept Turnstile-style dummy secrets.
+    pub test_keys: bool,
+    /// `[[turnstile.sites]]`
+    pub sites: Vec<SiteCfg>,
+}
+
+/// One `[[turnstile.sites]]` entry.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteCfg {
+    /// 1 to 64 characters of `[A-Za-z0-9_-]`.
+    pub sitekey: String,
+    /// Name of the environment variable holding the site's secret (at least 32 characters).
+    /// Without one there is no `siteverify` for this site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_env: Option<String>,
+    /// Hostnames of the pages that may embed the widget, lowercase.
+    pub hostnames: Vec<String>,
+    /// Never block: `siteverify` succeeds for the right secret whatever the token says.
+    #[serde(default)]
+    pub shadow: bool,
+}
+
+/// Whether `s` is 1 to `max` characters of `[A-Za-z0-9_-]`.
+pub(crate) fn is_word(s: &str, max: usize) -> bool {
+    (1..=max).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn is_env_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
 /// `[service]`
@@ -393,15 +435,35 @@ impl Config {
         {
             return bad("record.unsigned_label_prefixes must not hold an empty prefix");
         }
-        if let Some(name) = &self.record.label_key_env {
-            if name.is_empty()
-                || !name
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-            {
-                return bad(
-                    "record.label_key_env must be an environment variable name (A-Z, 0-9, _)",
-                );
+        if let Some(name) = &self.record.label_key_env
+            && !is_env_name(name)
+        {
+            return bad("record.label_key_env must be an environment variable name (A-Z, 0-9, _)");
+        }
+        for (i, site) in self.turnstile.sites.iter().enumerate() {
+            let key = &site.sitekey;
+            if !is_word(key, 64) {
+                return bad("turnstile.sites.sitekey must be 1 to 64 characters of [A-Za-z0-9_-]");
+            }
+            if self.turnstile.sites[..i].iter().any(|s| s.sitekey == *key) {
+                return bad(&format!("turnstile: sitekey `{key}` is listed twice"));
+            }
+            if site.secret_env.as_deref().is_some_and(|n| !is_env_name(n)) {
+                return bad(&format!(
+                    "turnstile site `{key}`: secret_env must be an environment variable name (A-Z, 0-9, _)"
+                ));
+            }
+            // Hostnames go into a response header, so the charset is strict.
+            let host_ok = |h: &String| {
+                (1..=253).contains(&h.len())
+                    && h.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-'
+                    })
+            };
+            if site.hostnames.is_empty() || !site.hostnames.iter().all(host_ok) {
+                return bad(&format!(
+                    "turnstile site `{key}`: hostnames must list lowercase host names (no scheme or port)"
+                ));
             }
         }
         if self
@@ -608,6 +670,7 @@ mod tests {
         for text in [
             include_str!("../../../deploy/detomate.prod.toml"),
             include_str!("../../../deploy/detomate.guard.toml"),
+            include_str!("../../../deploy/detomate.shadow.toml"),
         ] {
             Config::from_toml(text).unwrap();
         }
@@ -641,6 +704,25 @@ mod tests {
             assert!(c.net.origin_rtt_by_colo.len() > 50);
             let jnb = c.net.origin_rtt_by_colo["JNB"];
             assert!((110..=150).contains(&jnb), "{jnb}");
+        }
+    }
+
+    #[test]
+    fn turnstile_sites_are_checked() {
+        const SITE: &str = "[[turnstile.sites]]\nsitekey = \"a\"\nhostnames = [\"a.example\"]\n";
+        let c = Config::from_toml(SITE).unwrap();
+        assert!(!c.turnstile.test_keys && !c.turnstile.sites[0].shadow);
+        for bad in [
+            "[[turnstile.sites]]\nsitekey = \"a b\"\nhostnames = [\"a.example\"]\n".to_owned(),
+            "[[turnstile.sites]]\nsitekey = \"a\"\nhostnames = []\n".to_owned(),
+            "[[turnstile.sites]]\nsitekey = \"a\"\nhostnames = [\"https://a.example\"]\n"
+                .to_owned(),
+            "[[turnstile.sites]]\nsitekey = \"a\"\nhostnames = [\"a.example; x\"]\n".to_owned(),
+            format!("{SITE}secret_env = \"not a name\"\n"),
+            format!("{SITE}secret = \"in the file\"\n"),
+            format!("{SITE}{SITE}"),
+        ] {
+            assert!(Config::from_toml(&bad).is_err(), "{bad}");
         }
     }
 

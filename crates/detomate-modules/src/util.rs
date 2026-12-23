@@ -54,6 +54,7 @@ pub fn ev(val: Value, dir: Direction, feed: Feed, strength: f32, why: &str) -> E
         feed,
         str: strength,
         why: why.to_string(),
+        hard: false,
     }
 }
 

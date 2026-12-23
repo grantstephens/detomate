@@ -41,6 +41,8 @@ impl Default for Params {
 pub struct ExpectReason {
     pub m: String,
     pub eff: f64,
+    #[serde(default)]
+    pub hard: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -102,10 +104,10 @@ pub fn check_case(case: &ScoreCase, got: &Scores) -> Result<(), String> {
         ));
     }
     for (i, (g, x)) in got.reasons.iter().zip(&e.reasons).enumerate() {
-        if g.m != x.m || !close(g.eff as f64, x.eff, case.tol) {
+        if g.m != x.m || !close(g.eff as f64, x.eff, case.tol) || g.hard != x.hard {
             return Err(format!(
-                "reason {i}: expected {}:{}, got {}:{}",
-                x.m, x.eff, g.m, g.eff
+                "reason {i}: expected {}:{} (hard {}), got {}:{} (hard {})",
+                x.m, x.eff, x.hard, g.m, g.eff, g.hard
             ));
         }
     }

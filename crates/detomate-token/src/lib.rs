@@ -1,11 +1,11 @@
-//! Signed challenges and pass notes, plus the replay record.
+//! Signed challenges, pass notes and response tokens, plus the replay record.
 //!
-//! Both token kinds share one wire format:
+//! All token kinds share one wire format:
 //! `base64url(msgpack(payload)) "." base64url(hmac_sha256(subkey, payload_bytes))`.
 //! Every field is inside the signed payload; there is no algorithm field and no
-//! unsigned field. The payload carries a `typ` ("chal" / "pass"), and the two kinds
+//! unsigned field. The payload carries a `typ` ("chal" / "pass" / "resp"), and the kinds
 //! are signed with different subkeys derived from the deployment secret, so one
-//! cannot be presented as the other.
+//! cannot be presented as another.
 //!
 //! Time is always passed in (`now_ms` unix milliseconds for challenges, `now_unix`
 //! seconds for pass notes); nothing here reads the clock. Challenge expiry is
@@ -13,7 +13,8 @@
 //! millisecond so the caller can time the solve.
 //!
 //! The only thing remembered about a visitor is `SHA256(challenge)` until the
-//! challenge expires (see [`Storage::insert_if_absent`]).
+//! challenge expires (see [`Storage::insert_if_absent`]), likewise for a redeemed
+//! response token.
 
 mod storage;
 #[cfg(test)]
@@ -42,10 +43,14 @@ pub const MAX_TOKEN_LEN: usize = 2048;
 pub const MAX_CTX_LEN: usize = 32;
 /// Highest score band in a pass note.
 pub const MAX_BAND: u8 = 3;
+/// How long after its issue a response token may be redeemed, in milliseconds.
+pub const RESPONSE_TTL_MS: u64 = 300_000;
 
 const MAX_PAYLOAD_LEN: usize = 1024;
 const TYP_CHALLENGE: &str = "chal";
 const TYP_PASS: &str = "pass";
+const TYP_RESPONSE: &str = "resp";
+const DOMAIN_RESPONSE: &[u8] = b"detomate/v1/response-sign";
 const DOMAIN_CHALLENGE: &[u8] = b"detomate/v1/challenge-sign";
 const DOMAIN_PASS: &[u8] = b"detomate/v1/pass-sign";
 const DOMAIN_HW: &[u8] = b"detomate/v1/hw-class";
@@ -118,6 +123,37 @@ struct PassWire {
     exp: u64,
     hw: [u8; 16],
     asn: [u8; 16],
+}
+
+#[derive(Serialize, Deserialize)]
+struct ResponseWire<C> {
+    typ: String,
+    v: u8,
+    claims: C,
+}
+
+/// What a response token (the answer of a Turnstile-style widget) vouches for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResponseClaims {
+    /// The site the widget belongs to.
+    pub sitekey: String,
+    /// Hostname of the page that embeds the widget.
+    pub host: String,
+    pub action: String,
+    pub cdata: String,
+    /// The visit's run id, as in the record.
+    pub run: String,
+    /// Issue time, unix milliseconds.
+    pub iat_ms: u64,
+    /// The engine would let this visitor through.
+    pub pass: bool,
+}
+
+impl ResponseClaims {
+    /// Whether more than [`RESPONSE_TTL_MS`] have passed since the issue.
+    pub fn expired(&self, now_ms: u64) -> bool {
+        now_ms.saturating_sub(self.iat_ms) > RESPONSE_TTL_MS
+    }
 }
 
 /// A verified, unexpired challenge.
@@ -407,6 +443,45 @@ impl TokenService {
         Ok(self.storage.count_use(key, max_uses, pass.exp, now_unix)?)
     }
 
+    /// Issue a response token. Claims too large for the token format are
+    /// [`TokenError::TooLong`].
+    pub fn issue_response(&self, claims: &ResponseClaims) -> Result<String, TokenError> {
+        let wire = ResponseWire {
+            typ: TYP_RESPONSE.into(),
+            v: PROTO_VERSION,
+            claims,
+        };
+        seal(&*self.key(DOMAIN_RESPONSE)?, &wire)
+    }
+
+    /// Verify a response token's signature and type. Expiry
+    /// ([`ResponseClaims::expired`]) and single use ([`TokenService::spend_response`])
+    /// are the caller's checks, so that it can still name the run of a spent or stale token.
+    pub fn open_response(&self, token: &str) -> Result<ResponseClaims, TokenError> {
+        let w: ResponseWire<ResponseClaims> = unseal(&*self.key(DOMAIN_RESPONSE)?, token)?;
+        if w.typ != TYP_RESPONSE {
+            return Err(TokenError::WrongType);
+        }
+        if w.v != PROTO_VERSION {
+            return Err(TokenError::UnsupportedVersion);
+        }
+        Ok(w.claims)
+    }
+
+    /// Redeem an opened, unexpired response token: `true` the first time, `false` after that.
+    /// `token` must be the string `claims` was opened from.
+    pub fn spend_response(
+        &self,
+        token: &str,
+        claims: &ResponseClaims,
+        now_ms: u64,
+    ) -> Result<bool, TokenError> {
+        let key: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        // Kept past the last second in which the token is still unexpired.
+        let until = claims.iat_ms.saturating_add(RESPONSE_TTL_MS) / 1000 + 1;
+        Ok(self.storage.insert_if_absent(key, until, now_ms / 1000)?)
+    }
+
     /// Hash coarse hardware features to 16 bytes, keyed by this deployment's secret so
     /// the hash means nothing elsewhere. Stable until the secret is rotated.
     pub fn hw_class_hash(&self, features: &[u8]) -> Result<[u8; 16], TokenError> {
@@ -471,6 +546,9 @@ fn subkey(secret: &Secret, domain: &[u8]) -> Zeroizing<[u8; 32]> {
 
 fn seal<T: Serialize>(key: &[u8; 32], payload: &T) -> Result<String, TokenError> {
     let bytes = encode(payload).map_err(|_| TokenError::Malformed)?;
+    if bytes.len() > MAX_PAYLOAD_LEN {
+        return Err(TokenError::TooLong);
+    }
     let mac = hmac(key, &bytes);
     Ok(format!(
         "{}.{}",

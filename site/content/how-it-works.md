@@ -60,6 +60,8 @@ Owners can give explicit numbers instead. Below **low** a client is let in. Betw
 
 After the probe, a client that has paid passes when the evidence of automation against it is small: the sum of its positive bot-direction contributions is at most `probe_pass_bot_nats` (default 0.15 nats). That replaces an earlier "low plus a margin" pass line, which a clean human could miss and a bot with mild signals could clear. The passive stage uses plain `low`, and a score at or above `high` at the passive stage refuses only when at least two different modules contributed to it (a known command-line client counts as one by itself); otherwise the visitor is challenged. See [field notes](/field-notes/) for how the first rule came about.
 
+**Only hard evidence refuses.** A score alone, however high, does not turn a script-capable visitor away: at least one finding must be something a real person's unmodified browser cannot produce, such as a command-line user agent, an automation flag or an impossible solve rate. Without one the visitor pays the bigger puzzle and is then let in with low trust. The switch is `refuse_needs_hard`, on by default.
+
 These numbers are not final. They are set from data, and we are still collecting it.
 
 ## Gates

@@ -69,6 +69,10 @@ Opting out costs you nothing and changes nothing on the site. You can also opt o
 
 Opting out does not remove lines already stored. For that, see "Your rights" below.
 
+## Other websites that run {{name}} in watch mode
+
+Two other sites we look after send visits to a separate {{name}} instance that only watches: [perthshire.events](https://perthshire.events/) and the sign-up form of [pkcycleforum.org.uk](https://pkcycleforum.org.uk/). Nothing there is ever blocked, slowed on purpose or changed by it. It records the same kind of line as this site: the browser's user agent, the network and country looked up from the address (the address itself is not kept), timings and the results of the browser checks. It does not record which page you read, your cookies or anything you type. On perthshire.events a visitor with the opt-out cookie, Do Not Track or Global Privacy Control is skipped. On the forum's form, Do Not Track or Global Privacy Control means checked but not recorded. No cookie is set. If the forum's mailing list confirms your sign-up, it tells the instance that this run turned out to be a real person, without your name or address.
+
 ## Visitor statistics (Umami)
 
 Separately from the measurement lines above, the site counts ordinary visits with [Umami](https://umami.is), software the owner runs on their own server at `a7s.hub13.xyz`. It is not a third-party service: nothing is sent to a company that analyses you. Per page view it records the page address and title, the referrer, your screen size, your browser language, and your browser, operating system, device type and approximate location (country level or so, worked out from your IP address). It sets no cookies. Your IP address is used to work out location and, together with your user agent and a salt that changes monthly, to derive an anonymous session identifier; Umami's documentation says the address itself is not stored as a field. By default the tracker sends page views only, and this site does not turn on its error or performance reporting.

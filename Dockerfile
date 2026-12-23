@@ -49,6 +49,7 @@ COPY --from=client /src/client/dist /app/client/dist
 COPY --from=netdata /app/net /app/net
 COPY deploy/detomate.prod.toml /app/detomate.toml
 COPY deploy/detomate.guard.toml /app/detomate.guard.toml
+COPY deploy/detomate.shadow.toml /app/detomate.shadow.toml
 COPY --from=netdata --chown=65532:65532 /data /data
 USER nonroot:nonroot
 EXPOSE 8787

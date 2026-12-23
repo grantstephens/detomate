@@ -18,6 +18,9 @@ pub struct Reason {
     /// Effective signed contribution in nats. Zero in record mode.
     pub eff: f32,
     pub why: String,
+    /// The item's [`Evidence::hard`](crate::module::Evidence::hard) flag.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hard: bool,
     /// Raw measured value. Present for record mode only; never persisted by the library.
     #[serde(default)]
     pub val: Option<Value>,

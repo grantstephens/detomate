@@ -209,7 +209,9 @@ impl Module for TlsUaCoherence {
         ]);
 
         let item = if let Some((s, why)) = best {
-            util::ev(val, Direction::Bot, Feed::Bot, s, why)
+            let mut item = util::ev(val, Direction::Bot, Feed::Bot, s, why);
+            item.hard = TOOL_UA_REASONS.contains(&why);
+            item
         } else if ja4.is_some_and(|j| claims_browser && j.alpn_modern() && j.is_tls13()) {
             util::ev(
                 val,

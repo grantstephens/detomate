@@ -278,6 +278,21 @@ const denied = [
   check('(e) a 256 KiB upload chunk is accepted', chunk.res.status === 204 && chunk.log[0]?.body_bytes === 262144, `${chunk.res.status} ${chunk.log[0]?.body_bytes}`);
 }
 
+// the shadow instance: other sites' widget. An allow-list, embeddable, never the admin or check paths.
+{
+  for (const [method, path] of [['GET', '/__shadow/check'], ['GET', '/__shadow/admin/mix'], ['POST', '/__shadow/api/verify'], ['GET', '/__shadow/healthz'], ['POST', '/__shadow/api/label']]) {
+    const { res, log } = await upstreamAfter(() => site({ method, path, body: method === 'POST' ? '{}' : undefined }), 150);
+    check(`(shadow) ${method} ${path} -> 404, not forwarded`, res.status === 404 && log.length === 0, `${res.status} ${log.length}`);
+  }
+  for (const [method, path] of [['GET', '/__shadow/turnstile/v0/api.js?mode=alongside'], ['GET', '/__shadow/turnstile/v0/frame?sitekey=a&host=b'], ['GET', '/__shadow/a/frame.js'], ['POST', '/__shadow/turnstile/v0/siteverify'], ['POST', '/__shadow/turnstile/v0/outcome'], ['POST', '/__shadow/api/start']]) {
+    const { res, log } = await upstreamAfter(() => site({ method, path, headers: { Cookie: 'detomate_pass=x' }, body: method === 'POST' ? '{}' : undefined }), 150);
+    check(`(shadow) ${method} ${path} reaches the service without cookies`, res.status === 200 && log.length === 1 && log[0].url === path && log[0].headers.cookie === undefined, `${res.status} ${log[0]?.url}`);
+    check(`(shadow) ${path}: the service's frame policy, no X-Frame-Options, no site policy`, res.headers['content-security-policy'] === (method === 'GET' ? "default-src 'stub'" : undefined) && res.headers['x-frame-options'] === undefined && res.headers['cross-origin-resource-policy'] === undefined, JSON.stringify(res.headers));
+  }
+  const opted = await upstreamAfter(() => site({ path: '/__shadow/a/frame.js', headers: { DNT: '1' } }), 150);
+  check('(shadow) an opted-out browser is evaluated but not recorded', opted.log[0]?.headers['x-detomate-no-record'] === '1', JSON.stringify(opted.log[0]?.headers));
+}
+
 // upload path: request is streamed to the service, not buffered first
 {
   await getLog();

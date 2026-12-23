@@ -198,6 +198,9 @@ impl Module for RenderConsistency {
             fire(STR_LEAK, "WebGL function is wrapped", "leak");
         }
 
+        // Only tampering rewrites the WebGL strings or the platform in one realm, or wraps a WebGL
+        // function; the `navigator` rule stays soft, privacy modes spoof those.
+        let hard = bot.is_some_and(|(_, _, name)| name != "navigator");
         let (dir, strength, why, mismatch) = match bot {
             Some((s, why, name)) => (Direction::Bot, s, why, Value::from(name)),
             None if comparable => (Direction::Human, 0.0, "page and worker agree", Value::Nil),
@@ -225,6 +228,7 @@ impl Module for RenderConsistency {
             feed: Feed::Bot,
             str: strength,
             why: why.to_owned(),
+            hard,
         }])
     }
 }

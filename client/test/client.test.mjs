@@ -747,6 +747,14 @@ test('hardware probes: payload shape inside s0, covered by the signals hash', as
   assert.ok(hw.ms >= 0);
 });
 
+test('hardware probes: wd is sent only when navigator.webdriver is true', async () => {
+  for (const [webdriver, want] of [[true, true], [false, undefined], [undefined, undefined], ['true', undefined]]) {
+    const t = hwRun({ canvas: {}, navigator: { webdriver } });
+    assert.equal(await run(widgetCfg(t.script), t.env), 'pass');
+    assert.equal(s0Of(t).hardware_probes.wd, want, String(webdriver));
+  }
+});
+
 test('hardware probes: a thrown WebGL error only omits gl', async () => {
   const t = hwRun({ canvas: { getContext() { throw new Error('boom'); } } });
   assert.equal(await run(widgetCfg(t.script), t.env), 'pass');

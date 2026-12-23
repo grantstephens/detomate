@@ -176,6 +176,11 @@ function collectHardware(env, res) {
   }
   const nav = env.navigator;
   if (nav) {
+    try {
+      if (nav.webdriver === true) out.wd = true; // the automation flag; never sent otherwise
+    } catch (_e) {
+      // Leave the key out.
+    }
     for (const [k, name] of [['cores', 'hardwareConcurrency'], ['touch', 'maxTouchPoints'], ['mem', 'deviceMemory']]) {
       try {
         if (Number.isFinite(nav[name])) out[k] = nav[name];
@@ -502,7 +507,7 @@ async function attempt(cfg, env, ui) {
       throw new Failure('bad_response');
     }
   } else {
-    ch = await postJson(env, `${cfg.api}/api/start`, { v: 1 }, credentialsOf(cfg));
+    ch = await postJson(env, `${cfg.api}/api/start`, { v: 1, turnstile: cfg.turnstile }, credentialsOf(cfg));
   }
   ch = checkNext(ch);
   if (ch.next !== 'probe') return ch;
@@ -739,6 +744,7 @@ function writeField(cfg, env, next) {
  * Run the whole flow. Resolves to `pass`, `gate`, `refuse` or `failed` once the
  * outcome has been shown or acted on.
  * @param {{mode: string, ret: string, api: string, origin: string, field: string, anchor: ?Element}} cfg
+ *   frame.js adds `turnstile` (sent with `start`) and `reply` (takes over every terminal reply)
  * @param {object} env browser services (see `browserEnv`)
  * @param {object} [ui] status renderer to reuse (retries)
  */
@@ -759,9 +765,11 @@ export async function run(cfg, env, ui = makeUi(cfg, env)) {
       ui.retry(
         code === 'timeout' ? 'The check took too long.' : 'The check did not complete.',
         again,
+        code,
       );
       return 'failed';
     }
+    if (cfg.reply) return cfg.reply(next);
     if (next.next === 'refuse') {
       // The interstitial's heading still says "Checking your browser": replace it, so a refusal is a
       // blocked page and not a check that seems to be stuck.
@@ -818,7 +826,7 @@ export function configFromScript(el, scriptUrl, mode, doc) {
   };
 }
 
-function browserEnv(base) {
+export function browserEnv(base) {
   return {
     fetch: (...a) => fetch(...a),
     document,

@@ -72,5 +72,30 @@ The score itself is not consulted for the pass: a client that paid the probe and
 ## Corroboration at the passive stage
 At `Stage::Passive` a score at or above `high` leaves the funnel (a gate or, with none configured, a refusal) only when at least `passive_refuse_min_modules` (default 2) **distinct modules** contributed positive `eff` on the bot feed. Otherwise the visitor is challenged (probe) as if it had scored below `high`; the refusal can still come after the probe. A bot-direction item whose `why` is one of `detomate_core::TOOL_UA_REASONS` ("self-declared HTTP library", "headless browser user agent", both from `tls_ua_coherence`) counts as one extra module of its own, so `curl` and its kin are refused on a single request. `0` and `1` disable the rule. Proxy-feed evidence, items with `eff = 0` and a second item of the same module do not count. `min_stage_to_skip_to_gate` keeps its meaning (which stage may reach a gate at all), and clients that cannot run script are not held to corroboration.
 
+## Hard evidence
+**Soft evidence may raise the price; only hard evidence may refuse.** The product cannot measure its false-refusal rate on strangers, so refusing must not depend on it.
+
+`Evidence.hard` (default `false`, omitted on the wire when false) is copied to `Reason.hard`; it changes no score. Hard means a real person's unmodified browser cannot produce the finding; anything an honest unusual setup can produce is soft, and in doubt it is soft.
+
+With `refuse_needs_hard` (Config, default `true`) the funnel returns `Gate` or `Block` for a script-capable client only if some reason has `hard`, `feed = bot` and `eff > 0` (a hard item of a record-mode module has `eff = 0` and does not count). Without one, a client that does not pass goes on up the funnel (passive to probe, probe to heavy) and after the heavy stage passes with `Trust::Low`. With one, everything above applies unchanged. A client that cannot run script is unaffected: the no-script policy is the owner's explicit choice.
+
+The complete list of hard items:
+
+| module | `why` | justification |
+|---|---|---|
+| `tls_ua_coherence` | self-declared HTTP library | No browser names itself `curl` or `python-requests`. |
+| `tls_ua_coherence` | headless browser user agent | Only a headless build says `HeadlessChrome`; nobody browses with one. |
+| `hardware_probes` | automation flag | `navigator.webdriver` is `true` only when the browser is under remote control. |
+| `render_consistency` | WebGL renderer differs between the page and a worker | One browser has one graphics stack; only rewriting the page's globals splits it. |
+| `render_consistency` | WebGL vendor differs between the page and a worker | As above. |
+| `render_consistency` | navigator.platform differs between the page and a worker | One browser has one platform (the one real iPadOS pair is excused by the module). |
+| `render_consistency` | WebGL function is wrapped | A native function does not show a script wrapper in its stack. |
+| `gl_signature` | WebGL readings differ between the page and a worker (a context parameter) | A driver limit read twice is the same number unless one reading was faked. |
+| `heavy_rate_vs_device` | heavy solve faster than any browser tab can hash | A rate no tab reaches, timed by the server over a solve of seconds; a stall only lowers it. |
+
+Soft on purpose, though they look damning: a software or virtual renderer and every other `hardware_probes` rule (virtual machines, remote desktops, user-agent switchers); `hash_rate_vs_device` even above its impossible line (the stage-2 solve is so short that a late hidden-URL fetch can shrink its measured time to almost nothing); every clock check (clock steps, suspend, custom timer settings); hidden-URL, latency and resource-fetch timing; a difference in `hardwareConcurrency`, language or user agent between page and worker, and a difference in shader scene hashes alone (privacy modes spoof or add noise in one realm); silence.
+
+The `render_consistency` and `gl_signature` items can also come from a fingerprint-spoofing extension, which modifies the browser; they are unverified on real hardware.
+
 ## Not decided here
 Funnel thresholds and presets (M2), default weights and caps per module (M5, from data).

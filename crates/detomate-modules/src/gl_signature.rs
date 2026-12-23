@@ -170,7 +170,8 @@ impl Module for GlSignature {
         let (wg, ws) = (readings(worker, "g", &ask_g), readings(worker, "s", &ask_s));
         let r = util::get_str(c, "r").map_or_else(String::new, |r| cut(r.trim(), MAX_R));
 
-        let mm = mismatches(&pg, &wg) + mismatches(&ps, &ws);
+        let parameter_mm = mismatches(&pg, &wg);
+        let mm = parameter_mm + mismatches(&ps, &ws);
         let n = SWIFTSHADER
             .iter()
             .filter(|(i, _)| pg.contains_key(i))
@@ -225,6 +226,9 @@ impl Module for GlSignature {
             feed: Feed::Bot,
             str: strength,
             why: why.to_owned(),
+            // A context limit read two ways takes tampering; scene hashes alone can differ under
+            // canvas-noise privacy modes, so they stay soft.
+            hard: parameter_mm > 0,
         }])
     }
 }

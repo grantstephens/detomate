@@ -106,6 +106,7 @@ mod tests {
             feed,
             str: strength,
             why: "x".into(),
+            hard: false,
         }
     }
 

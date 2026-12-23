@@ -19,6 +19,9 @@ use crate::ua::{self, Device};
 use crate::util;
 
 // UNVERIFIED: small, record-first; with weight 0.4 the strongest rule is 0.28 nats.
+/// `navigator.webdriver`: the browser says it is driven. Full strength (0.4 nats), over the post-probe
+/// pass line on its own.
+const STR_AUTOMATION: f32 = 1.0;
 const STR_MOBILE_DESKTOP_GPU: f32 = 0.7;
 const STR_MOBILE_X86: f32 = 0.5;
 const STR_SOFTWARE: f32 = 0.5;
@@ -134,8 +137,14 @@ impl Module for HardwareProbes {
         let ch = |k: &str| chase.and_then(|m| nonneg(m, k));
         let (c16, c64, c256, c1024) = (ch("16"), ch("64"), ch("256"), ch("1024"));
 
+        // The client sends `wd` only when `navigator.webdriver` is `true`.
+        let automated = matches!(util::get(c, "wd"), Some(Value::Boolean(true)));
         let gl_usable = gl_null || renderer.is_some() || vendor.is_some();
-        if nan.is_none() && !gl_usable && [c16, c64, c256, c1024].iter().all(Option::is_none) {
+        if !automated
+            && nan.is_none()
+            && !gl_usable
+            && [c16, c64, c256, c1024].iter().all(Option::is_none)
+        {
             return ModuleOutput::no_opinion(NoOpinion::NoAnswer);
         }
 
@@ -160,6 +169,7 @@ impl Module for HardwareProbes {
 
         // Strongest applicable bot rule (first of equals, in contract order), else the human rule.
         let bot_rules = [
+            (automated, STR_AUTOMATION, "automation flag"),
             (
                 mobile_ua && desktop_gpu && !mobile_gpu,
                 STR_MOBILE_DESKTOP_GPU,
@@ -226,6 +236,7 @@ impl Module for HardwareProbes {
             ("mem", opt(util::get_num(c, "mem"))),
             ("ms", opt(util::get_num(c, "ms"))),
             ("dev", Value::from(dev_name(device))),
+            ("wd", Value::Boolean(automated)),
         ]);
         ModuleOutput::evidence(vec![Evidence {
             val,
@@ -233,6 +244,8 @@ impl Module for HardwareProbes {
             feed: Feed::Bot,
             str: strength,
             why: why.to_owned(),
+            // The flag is the strongest rule, so when set it is the item; the others stay soft.
+            hard: automated,
         }])
     }
 }
@@ -568,6 +581,31 @@ mod tests {
         // No WebGL with an x86 reading on a desktop: only rule 5 applies.
         let out = run_with(Some(WIN), Some(payload(Some(255), Some(Value::Nil))));
         assert_eq!((out.ev[0].dir, out.ev[0].str), (Direction::Bot, 0.2));
+    }
+
+    #[test]
+    fn the_automation_flag_is_one_hard_item_that_outranks_the_other_rules() {
+        let with_wd = |wd: Value, rest: Vec<(Value, Value)>| {
+            let mut p = vec![(Value::from("wd"), wd)];
+            p.extend(rest);
+            run_with(Some(PIXEL), Some(Value::Map(p)))
+        };
+        // Alone, and over the strongest hardware rule: one item either way.
+        for rest in [vec![], vec![(Value::from("gl"), gl(NVIDIA))]] {
+            let out = with_wd(Value::from(true), rest);
+            assert_eq!(out.ev.len(), 1);
+            let e = &out.ev[0];
+            assert_eq!(
+                (e.dir, e.str, e.why.as_str(), e.hard),
+                (Direction::Bot, 1.0, "automation flag", true)
+            );
+        }
+        // Only a true boolean counts.
+        for wd in [Value::from(false), Value::from(1), Value::from("true")] {
+            let out = with_wd(wd, vec![(Value::from("gl"), gl(NVIDIA))]);
+            assert!(!out.ev[0].hard);
+            assert_eq!(out.ev[0].why, "mobile agent with a desktop GPU");
+        }
     }
 
     #[test]

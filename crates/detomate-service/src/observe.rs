@@ -8,6 +8,7 @@ use detomate_proto::{Fetch, FetchKind, Hidden, Signals, Stage};
 use sha2::{Digest, Sha256};
 
 use crate::record::{Price, Src};
+use crate::turnstile::SiteVisit;
 
 /// What the upload test of a heavy challenge observed, summed over its chunk requests.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -151,6 +152,8 @@ pub struct Expired {
     pub ts: u64,
     pub pending: Pending,
     pub why: Gone,
+    /// See [`LoadObs::site`].
+    pub site: Option<Arc<SiteVisit>>,
 }
 
 /// Most expired entries waiting to be written; more are dropped.
@@ -175,6 +178,8 @@ pub struct LoadObs {
     /// What the probe challenge of this load asked to be measured; none when it was never issued
     /// one.
     pub profile: Option<Profile>,
+    /// The Turnstile-style widget this load belongs to, if it is one.
+    pub site: Option<Arc<SiteVisit>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,7 +222,12 @@ impl Inner {
             if let (Some((why, ts)), Some(pending)) = (why, e.obs.pending)
                 && self.expired.len() < EXPIRED_KEEP
             {
-                self.expired.push(Expired { ts, pending, why });
+                self.expired.push(Expired {
+                    ts,
+                    pending,
+                    why,
+                    site: e.obs.site,
+                });
             }
         }
     }
@@ -440,6 +450,17 @@ impl LoadStore {
             return false;
         };
         obs.pending = Some(pending);
+        true
+    }
+
+    /// Mark `load` as a flow of a Turnstile-style widget. `false` if the load is unknown or
+    /// expired.
+    pub fn set_site(&self, load: &str, site: Arc<SiteVisit>, now_ms: u64) -> bool {
+        let mut inner = self.lock();
+        let Some(obs) = inner.live_mut(load, now_ms) else {
+            return false;
+        };
+        obs.site = Some(site);
         true
     }
 

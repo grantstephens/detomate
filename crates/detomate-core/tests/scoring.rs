@@ -50,7 +50,7 @@ fn all_conformance_score_fixtures_pass() {
     let dir = fixture_root().join("score");
     let fails = run_score_cases(&dir, &CoreScorer);
     assert!(fails.is_empty(), "{fails:#?}");
-    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 15);
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 16);
 }
 
 fn one(

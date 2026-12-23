@@ -95,6 +95,7 @@ The scoring engine's settings: which modules count, how, and where the threshold
 | `probe_pass_bot_nats` | `0.15` | From the probe stage on, a client passes when the sum of the positive (bot-direction) contributions on the bot score is at most this many nats. Finite, not negative. It replaces the old `probe_margin`; no refusal above `high` is changed by it. |
 | `passive_refuse_min_modules` | `2` | At the passive stage a score at or above `high` refuses only if at least this many different modules contributed bot evidence; otherwise the visitor is challenged. A known command-line client's user agent counts as a module of its own, so `curl` is still refused on one request. At least `1`. |
 | `human_credit_modules` | `["hardware_probes"]` | The modules whose human-direction findings count. For every other module they are listed with a contribution of zero. |
+| `refuse_needs_hard` | `true` | Refuse (gate or block) a script-capable client only when at least one finding is hard evidence: something a real person's unmodified browser cannot produce. Without one, a suspicious client climbs to the heavy puzzle and then passes with low trust. |
 | `block` | not set | An optional score above which a visitor is blocked outright, but only on strong evidence of its own. Between `high` and `1`. See the note below. |
 | `min_stage_to_skip_to_gate` | `"probe"` | Earliest stage from which a visitor may skip to a cheap gate: `"passive"`, `"probe"` or `"heavy"`. The default keeps passive signals alone from sending anybody to a gate. |
 | `proxy.k` | `0.5` | Weight of proxy evidence in the automation score. Finite, not negative. |
@@ -163,6 +164,18 @@ A gate is what a visitor who is not clean enough reaches. Gates are tried in ord
 | `non_visual` | `true` for `allow`, `false` for `redirect` | Whether the gate has a route that needs no vision. The service warns at start-up when a gate has none. |
 
 Other gates, such as SMS, email or CAPTCHA, are not built into the service. They are `Gate` implementations that an embedding program hands to the service library. The return trip from an external gate (the visitor coming back "having passed") is not built either: a redirect gate's token is handed over and that is all.
+
+## `[turnstile]`
+
+The Cloudflare Turnstile compatible API, for other sites; see [use it instead of Turnstile](/docs/turnstile/). Without sites none of its routes exist.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `test_keys` | `false` | Accept the dummy secrets, for tests. |
+| `sites[].sitekey` | required | Public name of the site, `[A-Za-z0-9_-]{1,64}`. |
+| `sites[].secret_env` | none | Environment variable holding the `siteverify` secret, at least 32 characters. Without it the site has a widget only. |
+| `sites[].hostnames` | required | Pages allowed to embed the widget (enforced with `frame-ancestors`). |
+| `sites[].shadow` | `false` | Watch only: `siteverify` succeeds for any right secret and says what it would have done. |
 
 ## A complete example
 

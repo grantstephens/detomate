@@ -11,7 +11,8 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trust {
     Full,
-    /// The client could not be fully measured (no client script).
+    /// The client could not be fully measured (no client script), or it looks suspect on soft
+    /// evidence only and has paid every stage.
     Low,
 }
 
@@ -42,6 +43,7 @@ pub struct Funnel {
     probe_pass_bot_nats: f64,
     /// Distinct modules with positive bot evidence needed to refuse at the passive stage.
     passive_refuse_min_modules: usize,
+    refuse_needs_hard: bool,
     high: f32,
     block: Option<f32>,
     min_stage_to_skip: Stage,
@@ -81,10 +83,24 @@ impl Funnel {
             low: config.low(),
             probe_pass_bot_nats: f64::from(config.probe_pass_bot_nats),
             passive_refuse_min_modules: config.passive_refuse_min_modules as usize,
+            refuse_needs_hard: config.refuse_needs_hard,
             high: config.high(),
             block: config.block,
             min_stage_to_skip: config.min_stage_to_skip_to_gate,
         }
+    }
+
+    /// Whether this client may be gated or blocked at all. A client that cannot run script always
+    /// may (the owner's explicit no-script policy); otherwise, with `refuse_needs_hard`, some
+    /// `hard` reason must count against it on the bot feed (a record-mode item has `eff = 0` and
+    /// does not).
+    pub fn may_refuse(&self, scores: &Scores, script_capable: bool) -> bool {
+        !script_capable
+            || !self.refuse_needs_hard
+            || scores
+                .reasons
+                .iter()
+                .any(|r| r.hard && r.feed == Feed::Bot && r.eff > 0.0)
     }
 
     /// Decide for a client whose scores were computed at `stage`. A client passes below `low`
@@ -92,7 +108,9 @@ impl Funnel {
     /// is at most `probe_pass_bot_nats`. At the passive stage a score at or above `high` refuses
     /// only with `passive_refuse_min_modules` corroborating modules, else the client is probed.
     /// The decision only ever moves forward: `Probe` is never returned after the passive
-    /// stage and `Heavy` only after the probe stage.
+    /// stage and `Heavy` only after the probe stage. Where [`Funnel::may_refuse`] is false, a
+    /// client that does not pass is probed, then given the heavy puzzle, then passed with
+    /// [`Trust::Low`].
     ///
     /// Gate choice is the cheapest reachable gate, first in config order on ties.
     /// A client that cannot run script reaches every gate (no puzzle is possible);
@@ -107,7 +125,8 @@ impl Funnel {
         gates: &GateSet,
     ) -> Decision {
         let s = scores.auto;
-        if strong && self.block.is_some_and(|b| s >= b) {
+        let may_refuse = self.may_refuse(scores, script_capable);
+        if may_refuse && strong && self.block.is_some_and(|b| s >= b) {
             return Decision::Block;
         }
         // Evidence that a client looks human is small by design, so a client that paid the probe
@@ -128,6 +147,13 @@ impl Funnel {
         }
         if !script_capable {
             return Decision::Gate(cheapest(gates, |_| true).expect("a gate set is never empty"));
+        }
+        if !may_refuse {
+            return match stage {
+                Stage::Passive => Decision::Probe,
+                Stage::Probe => Decision::Heavy,
+                Stage::Heavy => Decision::Pass { trust: Trust::Low },
+            };
         }
         let early = |stage_next: Decision| {
             if s < self.high {

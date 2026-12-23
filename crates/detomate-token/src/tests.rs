@@ -851,6 +851,47 @@ fn a_shared_label_secret_shares_labels_and_nothing_else() {
     assert!(b.open_challenge(&ch, NOW_MS).is_err());
 }
 
+fn claims() -> ResponseClaims {
+    ResponseClaims {
+        sitekey: "s".repeat(64),
+        host: "h".repeat(253),
+        action: "a".repeat(32),
+        cdata: "c".repeat(255),
+        run: "r".repeat(22),
+        iat_ms: NOW_MS,
+        pass: true,
+    }
+}
+
+#[test]
+fn response_tokens_hold_their_claims_and_are_spent_once() {
+    let (s, _) = svc();
+    let want = claims();
+    let t = s.issue_response(&want).unwrap();
+    assert!(t.len() <= MAX_TOKEN_LEN, "{}", t.len());
+    assert_eq!(s.open_response(&t).unwrap(), want);
+    let last = NOW_MS + RESPONSE_TTL_MS;
+    assert!(!want.expired(last) && want.expired(last + 1));
+    // The first redemption counts, also in the last valid millisecond; a second one never does.
+    assert!(s.spend_response(&t, &want, last).unwrap());
+    assert!(!s.spend_response(&t, &want, last).unwrap());
+}
+
+#[test]
+fn response_tokens_are_their_own_kind() {
+    let (s, _) = svc();
+    let t = s.issue_response(&claims()).unwrap();
+    assert_eq!(s.verify_pass(&t, NOW), Err(TokenError::BadSignature));
+    assert_eq!(s.open_response(&issue(&s)), Err(TokenError::BadSignature));
+    let (other, _) = svc();
+    assert_eq!(other.open_response(&t), Err(TokenError::BadSignature));
+    let too_big = ResponseClaims {
+        cdata: "c".repeat(2000),
+        ..claims()
+    };
+    assert_eq!(s.issue_response(&too_big), Err(TokenError::TooLong));
+}
+
 #[test]
 fn label_macs_are_keyed_and_checked_in_constant_time_form() {
     let (a, _) = svc();

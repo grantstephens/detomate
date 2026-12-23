@@ -17,7 +17,9 @@ use detomate_modules::ua;
 use detomate_pow::Work;
 use detomate_pow::{DifficultyRange, HeavyRange};
 use detomate_proto::{Scores, Signals, Stage, Value};
-use detomate_token::{CHALLENGE_TTL_SECS, MAX_TOKEN_LEN, Secret, TokenError, TokenService};
+use detomate_token::{
+    CHALLENGE_TTL_SECS, MAX_TOKEN_LEN, ResponseClaims, Secret, TokenError, TokenService,
+};
 use http::{HeaderMap, header};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -33,6 +35,7 @@ use crate::prefixes::PrefixSet;
 use crate::record::{Dec, ExpiredLine, LabelRec, Line, PhysicsLine, Price, Recorder, Src};
 use crate::signals::{self, EdgeConfig, RequestMeta};
 use crate::storage::FileSecretStorage;
+use crate::turnstile::{SiteVisit, Turnstile};
 
 /// Wall clock in unix milliseconds.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -127,6 +130,9 @@ pub enum BuildError {
     /// `record.label_key_env` names a variable that is unset or not 64 hex characters.
     #[error("record.label_key_env: {0}")]
     LabelKey(String),
+    /// A site's secret is unusable, or the client files of the Turnstile-style API are missing.
+    #[error("turnstile: {0}")]
+    Turnstile(String),
     #[error("{what}: {source}")]
     Io {
         what: &'static str,
@@ -150,6 +156,9 @@ pub enum ApiError {
     BadSolution,
     UnknownLoad,
     Unsupported,
+    /// A `start` of a Turnstile-style widget named an unknown site, a host the site does not
+    /// list, or a bad field.
+    BadSite,
     /// Every heavy verification slot is taken.
     Busy,
     /// Too many labels issued to this client address.
@@ -168,6 +177,7 @@ impl ApiError {
             Self::BadSolution => "bad_solution",
             Self::UnknownLoad => "unknown_load",
             Self::Unsupported => "unsupported",
+            Self::BadSite => "bad_site",
             Self::Busy => "busy",
             Self::RateLimited => "rate_limited",
             Self::Internal => "internal",
@@ -176,7 +186,7 @@ impl ApiError {
 
     pub fn status(self) -> u16 {
         match self {
-            Self::BadRequest | Self::Unsupported => 400,
+            Self::BadRequest | Self::Unsupported | Self::BadSite => 400,
             Self::TooLarge => 413,
             Self::Expired => 410,
             Self::Replayed => 409,
@@ -207,6 +217,9 @@ pub struct Next {
     v: u8,
     #[serde(flatten)]
     pub kind: NextKind,
+    /// The response token, on the terminal replies of a Turnstile-style flow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -227,7 +240,11 @@ pub enum NextKind {
 
 impl Next {
     fn new(kind: NextKind) -> Self {
-        Self { v: 1, kind }
+        Self {
+            v: 1,
+            kind,
+            response: None,
+        }
     }
 }
 
@@ -370,12 +387,14 @@ pub struct Flow {
     pub asn: Arc<dyn AsnDb>,
     pub mix: StageMix,
     pub edge: EdgeConfig,
+    /// The Turnstile-style sites; `None` without any.
+    pub turnstile: Option<Turnstile>,
     /// Slots for heavy verification; a request that finds none free gets `busy`.
     pub heavy_permits: Arc<tokio::sync::Semaphore>,
     range: DifficultyRange,
-    recorder: Option<Recorder>,
+    pub(crate) recorder: Option<Recorder>,
     /// `<crate version>/<scoring config hash>`, the record's `rel`.
-    rel: String,
+    pub(crate) rel: String,
     /// The last challenge pages handed out by `P/check`: `(client key, load, ms)`, oldest first.
     render_links: Mutex<VecDeque<([u8; 32], String, u64)>>,
     /// Label issue times per client address hash.
@@ -390,13 +409,23 @@ struct Visit<'h> {
     src: Src,
     headers: &'h HeaderMap,
     quiet: bool,
+    /// The sitekey of a Turnstile-style flow.
+    site: Option<&'h str>,
 }
 
 impl Flow {
-    /// Validate `config`, load the secret, key and ASN files and build the engine.
-    /// The returned report is what the owner should read before going live.
-    pub fn new(config: Config, clock: Clock, gates: GateSet) -> Result<(Self, Report), BuildError> {
+    /// Validate `config`, load the secret, key and ASN files and build the engine. `env` reads the
+    /// environment variables the config names. The returned report is what the owner should read
+    /// before going live.
+    pub fn new(
+        config: Config,
+        clock: Clock,
+        gates: GateSet,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<(Self, Report), BuildError> {
         config.validate()?;
+        let turnstile = Turnstile::new(&config.turnstile, &config.service.assets_dir, env)
+            .map_err(BuildError::Turnstile)?;
         let edge = config
             .edge_config()
             .map_err(BuildError::io("net.edge_key_file"))?;
@@ -451,7 +480,7 @@ impl Flow {
             .record
             .label_key_env
             .as_deref()
-            .map(label_secret_from_env)
+            .map(|name| parse_label_key(name, env(name).as_deref()))
             .transpose()?;
         let recorder = config
             .record
@@ -497,6 +526,7 @@ impl Flow {
             gates,
             asn,
             edge,
+            turnstile,
             recorder,
             clock,
             config,
@@ -551,6 +581,7 @@ impl Flow {
             src,
             headers,
             quiet,
+            site: None,
         };
         let cli = BTreeMap::new();
         let (scores, decision) = self.score(Stage::Passive, now_ms, &sig, &cli, true);
@@ -596,19 +627,23 @@ impl Flow {
         })
     }
 
-    /// Widget entry: the passive stage, then a challenge.
+    /// Widget entry: the passive stage, then a challenge. `site` is what a Turnstile-style widget
+    /// said about itself; its flow ends in a response token.
     pub fn start(
         &self,
         peer: PeerInfo,
         headers: &HeaderMap,
+        site: Option<SiteVisit>,
         now_ms: u64,
     ) -> Result<Next, ApiError> {
         self.flush_expired(now_ms);
         let sig = self.extract(peer, headers, now_ms);
+        let site = site.map(Arc::new);
         let visit = Visit {
             src: Src::Widget,
             headers,
             quiet: self.no_record(peer, headers),
+            site: site.as_deref().map(|s| s.sitekey.as_str()),
         };
         let cli = BTreeMap::new();
         let (scores, decision) = self.score(Stage::Passive, now_ms, &sig, &cli, true);
@@ -621,21 +656,51 @@ impl Flow {
             cli: &cli,
             scores: &scores,
         };
-        Ok(Next::new(match verdict {
+        match verdict {
             Verdict::Probe => {
                 let probe = self.issue_probe(now_ms, scores.auto, Some(Src::Widget), None)?;
+                if let Some(site) = &site {
+                    self.loads.set_site(&probe.load, site.clone(), now_ms);
+                }
                 self.record(&visit, &probe.load, &eval, Dec::Challenge, None);
-                NextKind::Probe(probe)
+                Ok(Next::new(NextKind::Probe(probe)))
             }
             other => {
-                self.record_verdict(&visit, None, &eval, &other, None);
-                match other {
+                // A response token names its run, so the record must use the same one.
+                let run = site.as_ref().map(|_| random_id());
+                self.record_verdict(&visit, run.as_deref(), &eval, &other, None);
+                let kind = match other {
                     Verdict::Pass(trust) => self.pass_kind(&scores, &sig, trust, now_ms)?.0,
                     Verdict::Redirect(url) => NextKind::Gate { url },
                     Verdict::Probe | Verdict::Refuse => NextKind::Refuse,
-                }
+                };
+                self.terminal(kind, site.as_deref().zip(run.as_deref()), now_ms)
             }
-        }))
+        }
+    }
+
+    /// A terminal reply. In a Turnstile-style flow, `flow` is the widget and its run, and the
+    /// reply carries the response token that says what was decided.
+    fn terminal(
+        &self,
+        kind: NextKind,
+        flow: Option<(&SiteVisit, &str)>,
+        now_ms: u64,
+    ) -> Result<Next, ApiError> {
+        let mut next = Next::new(kind);
+        if let Some((site, run)) = flow {
+            let claims = ResponseClaims {
+                sitekey: site.sitekey.clone(),
+                host: site.host.clone(),
+                action: site.action.clone(),
+                cdata: site.cdata.clone(),
+                run: run.to_owned(),
+                iat_ms: now_ms,
+                pass: matches!(next.kind, NextKind::Pass { .. }),
+            };
+            next.response = Some(self.tokens.issue_response(&claims).map_err(token_err)?);
+        }
+        Ok(next)
     }
 
     /// Give the hidden-URL hit of the answered load a moment to arrive (see
@@ -773,6 +838,7 @@ impl Flow {
             src: req.mode.src(),
             headers,
             quiet: self.no_record(peer, headers),
+            site: obs.site.as_deref().map(|s| s.sitekey.as_str()),
         };
         let (scores, decision) = self.score(Stage::Probe, now_ms, &sig, &cli, true);
         self.count(&visit, Stage::Probe, &decision);
@@ -810,8 +876,9 @@ impl Flow {
             Verdict::Redirect(url) => (NextKind::Gate { url }, None),
             Verdict::Probe | Verdict::Refuse => (NextKind::Refuse, None),
         };
+        let flow = obs.site.as_deref().map(|s| (s, req.load.as_str()));
         Ok(Answered {
-            next: Next::new(kind),
+            next: self.terminal(kind, flow, now_ms)?,
             cookie_note: note.filter(|_| req.mode == AnswerMode::Interstitial),
         })
     }
@@ -837,10 +904,10 @@ impl Flow {
         {
             return Err(ApiError::BadRequest);
         }
-        let attach = self
+        let (attach, site) = self
             .loads
             .get(&req.load, now_ms)
-            .and_then(|obs| obs.heavy)
+            .and_then(|obs| obs.heavy.map(|h| (h, obs.site)))
             .ok_or_else(|| {
                 // A gone load whose heavy challenge is still valid and bound to it was spent by an
                 // earlier answer.
@@ -915,6 +982,7 @@ impl Flow {
             src: req.mode.src(),
             headers,
             quiet: self.no_record(peer, headers),
+            site: site.as_deref().map(|s| s.sitekey.as_str()),
         };
         let (scores, decision) = self.score(Stage::Heavy, now_ms, &sig, &cli, true);
         self.count(&visit, Stage::Heavy, &decision);
@@ -943,8 +1011,9 @@ impl Flow {
             Verdict::Redirect(url) => (NextKind::Gate { url }, None),
             Verdict::Probe | Verdict::Refuse => (NextKind::Refuse, None),
         };
+        let flow = site.as_deref().map(|s| (s, req.load.as_str()));
         Ok(Answered {
-            next: Next::new(kind),
+            next: self.terminal(kind, flow, now_ms)?,
             cookie_note: note.filter(|_| req.mode == AnswerMode::Interstitial),
         })
     }
@@ -1014,6 +1083,7 @@ impl Flow {
             src: Src::Interstitial,
             headers,
             quiet: self.no_record(peer, headers),
+            site: obs.site.as_deref().map(|s| s.sitekey.as_str()),
         };
         let (scores, mut decision) = self.score(Stage::Probe, now_ms, &sig, &cli, false);
         // The visit is scored and recorded as usual, but it never gets a pass.
@@ -1124,6 +1194,7 @@ impl Flow {
             run,
             src: visit.src,
             rel: &self.rel,
+            site: visit.site,
             dec,
             price,
             sig: e.sig,
@@ -1167,6 +1238,7 @@ impl Flow {
                 run: &e.pending.run,
                 src: e.pending.src,
                 rel: &self.rel,
+                site: e.site.as_deref().map(|s| s.sitekey.as_str()),
                 price: e.pending.price,
                 reached: e.pending.reached,
                 why: e.why.as_str(),
@@ -1227,7 +1299,8 @@ impl Flow {
 
     /// Turn a funnel decision into something to act on. A `Heavy` decision that reaches this
     /// point has no heavy stage to run (disabled, or no hash rate was measured): it goes to the
-    /// cheapest gate.
+    /// cheapest gate, unless the evidence may not refuse ([`Funnel::may_refuse`]), in which case
+    /// the client is let in with low trust.
     fn resolve(
         &self,
         decision: Decision,
@@ -1241,6 +1314,10 @@ impl Flow {
             Decision::Probe => return Ok(Verdict::Probe),
             Decision::Block => return Ok(Verdict::Refuse),
             Decision::Gate(i) => i,
+            Decision::Heavy if !self.funnel.may_refuse(scores, script_capable) => {
+                self.mix.record(Exit::PassedProbe);
+                return Ok(Verdict::Pass(Trust::Low));
+            }
             Decision::Heavy => {
                 tracing::info!("no heavy stage to run; using the cheapest gate");
                 self.mix.record(Exit::Gated);
@@ -1830,10 +1907,6 @@ fn to_hex(b: &[u8]) -> String {
 }
 
 /// The label key held in environment variable `name`: exactly 64 hex characters.
-fn label_secret_from_env(name: &str) -> Result<Secret, BuildError> {
-    parse_label_key(name, std::env::var(name).ok().as_deref())
-}
-
 fn parse_label_key(name: &str, value: Option<&str>) -> Result<Secret, BuildError> {
     let value = value.ok_or_else(|| BuildError::LabelKey(format!("{name} is not set")))?;
     let value = value.trim();
