@@ -359,8 +359,11 @@ const denied = [
   check('og.png: served as a PNG', og.status === 200 && /^image\/png/.test(og.headers['content-type']) && og.body.subarray(0, 4).toString('hex') === '89504e47', `${og.status} ${og.headers['content-type']}`);
   const home = (await site({ path: '/' })).body.toString();
   const ld = [...home.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1]));
-  const soft = ld.flatMap((d) => d['@graph'] || []).find((n) => [].concat(n['@type']).includes('SoftwareApplication'));
-  check('home: JSON-LD names the software, its licence and its repository', !!soft && /agpl-3\.0/.test(soft.license) && /github\.com\/grantstephens\/detomate/.test(soft.codeRepository), JSON.stringify(soft));
+  const nodes = ld.flatMap((d) => d['@graph'] || []);
+  const soft = nodes.find((n) => n['@type'] === 'SoftwareApplication');
+  const src = nodes.find((n) => n['@type'] === 'SoftwareSourceCode');
+  check('home: JSON-LD has a SoftwareApplication (with a free Offer) and a separate SoftwareSourceCode, every @type a plain string', nodes.every((n) => typeof n['@type'] === 'string') && !!soft && !!src && soft.offers?.price === '0' && soft.offers?.paymentAccepted === 'None (free)' && src.targetProduct?.['@id'] === soft['@id'], JSON.stringify([soft, src]));
+  check('home: JSON-LD names the software, its licence and its repository', !!soft && !!src && /agpl-3\.0/.test(soft.license) && /github\.com\/grantstephens\/detomate/.test(src.codeRepository), JSON.stringify([soft, src]));
   check('home: one robots meta (index, not noindex), canonical, og:image and twitter card', (home.match(/<meta name="robots"/g) || []).length === 1 && !/noindex/.test(home) && /<link rel="canonical" href="https:\/\/detomate\.hub13\.xyz\/">/.test(home) && /og:image" content="https:\/\/detomate\.hub13\.xyz\/assets\/og\.png"/.test(home) && /twitter:card" content="summary_large_image"/.test(home));
   const phys = await site({ path: '/physics/' });
   const physJs = await site({ path: '/assets/physics.js' });
@@ -427,6 +430,15 @@ const denied = [
     // A calibration run pauses the opt-out, so what it sends is recorded as usual.
     const cal = await upstreamAfter(() => site(guard('clear', { Cookie: 'detomate_optout=1; detomate_calibrating=1' })));
     check('(g) opted out but in a calibration run: recorded as usual (no no-record header)', cal.log.length === 1 && nr(cal.log)[0] === undefined, JSON.stringify(nr(cal.log)));
+  }
+
+  {
+    // The label cookie the calibration run sets reaches the guard too (as X-Detomate-Label), so the guard's
+    // line carries the same run as the main site's. A value that is not shaped like a label is dropped.
+    const lab = await upstreamAfter(() => site(guard('clear', { Cookie: 'dlabel=human-phone.abcdefghijkl.0123456789abcdef' })));
+    check('(g) the calibration label reaches the guard as X-Detomate-Label', lab.log.length === 1 && lab.log[0].headers['x-detomate-label'] === 'human-phone.abcdefghijkl.0123456789abcdef', JSON.stringify(lab.log.map((l) => l.headers['x-detomate-label'])));
+    const junk = await upstreamAfter(() => site(guard('clear', { Cookie: 'dlabel=a b;c' })));
+    check('(g) a label-shaped-wrong cookie is not forwarded to the guard', junk.log.length === 1 && junk.log[0].headers['x-detomate-label'] === undefined, JSON.stringify(junk.log.map((l) => l.headers['x-detomate-label'])));
   }
 
   const spec = await upstreamAfter(() => site(guard('clear', { 'Sec-Purpose': 'prefetch' })));

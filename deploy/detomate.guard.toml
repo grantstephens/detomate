@@ -102,6 +102,10 @@ AKL = 236
 [record]
 dir = "/data/record"
 check_src = "guard"
+# The calibration run's label is signed by the record-mode site and read here, so this file's lines say
+# which visits were labelled people. Both containers get the same 64-hex-character value in
+# DETOMATE_LABEL_KEY (compose.example.yml). It keys labels only; tokens stay under this instance's secret.
+label_key_env = "DETOMATE_LABEL_KEY"
 
 # A visitor without JavaScript cannot be checked beyond the request itself, so the no-script path of
 # the check page never issues a pass here: they get a 403 page that says a browser with JavaScript

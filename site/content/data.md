@@ -51,7 +51,7 @@ A line is one JSON object with these top-level keys. All times are Unix millisec
 | `label` | Only if you pressed a button on [Help tune Detomate](/calibrate/) or ran calibration, and the service's signature on it was valid (`label_ok` true): `human-phone`, `human-tablet` or `human-desktop` (you pressed a button, or calibration saw a real tap, click, key press or scroll-wheel turn), or `calibrate-phone`, `calibrate-tablet` or `calibrate-desktop` (you followed the [calibration link](/calibrate/start/); no claim that you are a person). Otherwise absent. |
 | `label_ok`, `label_run`, `label_bad` | `label_ok` says whether the label's signature was valid. `label_run` is the run number inside it (it stays the same for the 24 hours the label lasts). `label_bad` is true when a label was present but not validly signed; the label text is then not kept. |
 
-A label is a visitor's own statement: the service signs it so it can tell its own from made-up ones, but anyone can ask it for one. The data treats `human-…` as "claimed to be a person", never as proof.
+The guard (the block test page) accepts the same label: calibration ends with a step there, so the guard's own record carries `label`, `label_ok` and `label_run` for that visit, and the two files can be joined on `label_run`. A label is a visitor's own statement: the service signs it so it can tell its own from made-up ones, but anyone can ask it for one. The data treats `human-…` as "claimed to be a person", never as proof.
 
 ### `sig`: the request
 

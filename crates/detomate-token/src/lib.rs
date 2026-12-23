@@ -180,13 +180,28 @@ pub struct Pass {
 /// Issues and checks tokens against one [`Storage`].
 pub struct TokenService {
     storage: Arc<dyn Storage>,
+    /// Keys development labels instead of the storage secret when set (see
+    /// [`TokenService::with_label_secret`]).
+    label_secret: Option<Secret>,
 }
 
 impl TokenService {
     /// Service backed by `storage`. The secret is read on every operation, so a
     /// rotation shows up immediately.
     pub fn new(storage: Arc<dyn Storage>) -> Self {
-        Self { storage }
+        Self {
+            storage,
+            label_secret: None,
+        }
+    }
+
+    /// Key development labels with `secret` instead of the storage secret. Two instances given the
+    /// same label secret accept each other's labels, and share nothing else: challenges, pass notes,
+    /// and every other MAC stay under each instance's own secret.
+    #[must_use]
+    pub fn with_label_secret(mut self, secret: Secret) -> Self {
+        self.label_secret = Some(secret);
+        self
     }
 
     /// Replace the secret, invalidating every outstanding challenge and pass note.
@@ -412,7 +427,11 @@ impl TokenService {
 
     /// The first 8 bytes of a keyed MAC over `data` under a subkey of its own (development labels).
     pub fn label_mac(&self, data: &[u8]) -> Result<[u8; 8], TokenError> {
-        let mac = hmac(&*self.key(DOMAIN_LABEL)?, data);
+        let key = match &self.label_secret {
+            Some(secret) => subkey(secret, DOMAIN_LABEL),
+            None => self.key(DOMAIN_LABEL)?,
+        };
+        let mac = hmac(&key, data);
         let mut out = [0u8; 8];
         out.copy_from_slice(&mac[..8]);
         Ok(out)

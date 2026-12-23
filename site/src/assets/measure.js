@@ -26,6 +26,10 @@
  *    `human-<device>` at once, with GPC or DNT paused for that run (only the opt-out cookie stops the button).
  *    A visitor who HAS opted out (cookie or GPC) is never started by the link itself: it shows a notice
  *    and a "Start anyway" button, and only a press starts the countdown.
+ *    The run ends on the thank-you page, which offers one last step: after a 5 second countdown (Go now /
+ *    Skip) the tab goes to /block-test/, where the guard enforces. The guard reads the same signed label,
+ *    so its record line says whether a labelled person was refused. A calibration pause of an opt-out
+ *    (cookie detomate_calibrating) is kept for that step and ends when the result is shown.
  *    Labels come from POST /__detomate/api/label; if that call fails the run goes on unlabelled.
  * 5. Visitor statistics: the owner's own Umami server (a7s.hub13.xyz, same domain, no third party)
  *    is loaded here, not as a static tag, so that it obeys exactly the same opt-out rules as the
@@ -60,6 +64,13 @@
     return '/calibrate/slides/' + n + '/';
   });
   var CALIBRATION_END = '/calibrate/?calibration=done';
+  // The last step of a run: the block test, where a second Detomate instance (the guard) enforces and so
+  // gives the false-refusal figure that the labelled visit above is for. Offered on the thank-you page
+  // with a short countdown and a Skip button.
+  var GUARD_PATH = '/block-test/';
+  var GUARD_KEY = 'detomate-guard-pending'; // sessionStorage: this tab was sent to the block test by calibration
+  var GUARD_DONE_KEY = 'detomate-guard-done'; // sessionStorage: this tab already got the offer
+  var GUARD_DELAY_MS = 5000;
   var OVERRIDE_COOKIE = 'detomate_calibrating';
   var OVERRIDE_MAX_AGE = 180; // seconds: longer than a run, short enough to lapse if the tab is closed
   var CALIBRATION_DONE_KEY = 'detomate-calibration-done'; // sessionStorage: this tab already ran calibration
@@ -424,8 +435,9 @@
       moved = true;
       var next = state.n + 1;
       if (next >= CALIBRATION_STOPS.length) {
+        // The run is over, but the opt-out pause (if there is one) stays until the block-test step has run or
+        // been skipped: it lapses by itself after OVERRIDE_MAX_AGE seconds either way.
         calibrationWrite(null);
-        clearOverride();
         try {
           win.sessionStorage.setItem(CALIBRATION_DONE_KEY, '1');
         } catch (e) {
@@ -483,6 +495,73 @@
     if (!button) return;
     if (what) say(button, 'Thanks, that is calibration done. For the next 24 hours your visits are labelled as ' + what + '. The label is your own statement, not a check. Press "Clear my label" below to remove it.');
     else say(button, 'Thanks, that is calibration done. The label could not be set (the service did not accept it), so your visits stay unlabelled.');
+    offerGuardStep(button);
+  }
+
+  // Keeps a calibration pause of the visitor's opt-out alive for the block-test step.
+  function holdOverride() {
+    if (readCookie(OVERRIDE_COOKIE) === '1') writeCookie(OVERRIDE_COOKIE, '1', OVERRIDE_MAX_AGE);
+  }
+
+  // The last step: after a short, visible countdown the tab goes to /block-test/, where the guard checks it
+  // under the same calibration label. Skip ends the run here. A tab that already had the offer is not offered
+  // again (Back to this page must not loop).
+  function offerGuardStep(button) {
+    var holder = button.parentNode;
+    if (!holder || !holder.parentNode || doc.querySelector('[data-calibrate-guard]')) return;
+    try {
+      if (win.sessionStorage.getItem(GUARD_DONE_KEY)) return;
+    } catch (e) {
+      return; // no storage: no hand-off either
+    }
+    var box = doc.createElement('p');
+    box.setAttribute('data-calibrate-guard', '');
+    box.setAttribute('role', 'status');
+    var text = doc.createElement('span');
+    var go = doc.createElement('button');
+    go.type = 'button';
+    go.textContent = 'Go now';
+    var skip = doc.createElement('button');
+    skip.type = 'button';
+    skip.textContent = 'Skip';
+    box.appendChild(text);
+    box.appendChild(go);
+    box.appendChild(skip);
+    holder.parentNode.insertBefore(box, holder.nextSibling);
+    var left = Math.round(GUARD_DELAY_MS / 1000);
+    var timer = 0;
+    function leave() {
+      win.clearTimeout(timer);
+      try {
+        win.sessionStorage.setItem(GUARD_DONE_KEY, '1');
+        win.sessionStorage.setItem(GUARD_KEY, '1');
+      } catch (e) {
+        /* checked above: storage works */
+      }
+      holdOverride();
+      win.location.assign(GUARD_PATH);
+    }
+    go.addEventListener('click', leave);
+    skip.addEventListener('click', function () {
+      win.clearTimeout(timer);
+      try {
+        win.sessionStorage.setItem(GUARD_DONE_KEY, '1');
+      } catch (e) {
+        /* nothing to remember */
+      }
+      clearOverride();
+      box.textContent = 'Skipped. That is fine, thank you for the calibration.';
+    });
+    function tick() {
+      if (left <= 0) {
+        leave();
+        return;
+      }
+      text.textContent = 'One last step, in ' + left + (left === 1 ? ' second' : ' seconds') + ': the block test. It is the one page here where Detomate enforces, so it checks this device and can refuse it. A refusal is useful data, not a fault in you or your device. ';
+      if (!doc.hidden) left--; // a background tab does not navigate away unseen
+      timer = win.setTimeout(tick, 1000);
+    }
+    tick();
   }
 
   // /calibrate/start/: no press needed, unless the visitor opted out. Without an opt-out signal: a visible
@@ -758,9 +837,24 @@
   function guardResult() {
     var box = doc.querySelector('[data-guard-result]');
     if (!box || typeof win.fetch !== 'function') return;
+    // Sent here by the last step of a calibration run: the visit carries the run's label, and an opt-out is
+    // paused for it (the pause cookie is still set). Read both now; the pause ends after the result is read.
+    var fromCalibration = false;
+    try {
+      fromCalibration = win.sessionStorage.getItem(GUARD_KEY) === '1';
+      win.sessionStorage.removeItem(GUARD_KEY);
+    } catch (e) {
+      fromCalibration = false;
+    }
+    var paused = readCookie(OVERRIDE_COOKIE) === '1';
     function say(text) {
-      // An opted-out visitor is checked like anyone, but nothing about the visit is recorded.
-      box.textContent = text + (optOutSignal() ? ' You opted out, so this visit was checked but nothing about it was recorded.' : '');
+      // An opted-out visitor is checked like anyone, but nothing about the visit is recorded, unless a
+      // calibration run paused the opt-out.
+      box.textContent =
+        text +
+        (optOutSignal() && !paused ? ' You opted out, so this visit was checked but nothing about it was recorded.' : '') +
+        (fromCalibration ? ' This was the last step of calibration: the guard recorded this visit with your calibration label, so the result counts as data. Thank you.' : '');
+      if (fromCalibration) clearOverride();
     }
     win
       .fetch(win.location.pathname, { method: 'HEAD', cache: 'no-store', credentials: 'same-origin' })

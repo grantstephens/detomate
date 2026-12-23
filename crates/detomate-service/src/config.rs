@@ -249,6 +249,11 @@ pub struct RecordCfg {
     /// A label header starting with one of these is recorded as written, unsigned (`label_ok:
     /// false`): the harness and live tests label their own traffic this way.
     pub unsigned_label_prefixes: Vec<String>,
+    /// Name of an environment variable holding a 64-hex-character key for development labels. Set the
+    /// same value on two instances (the record-mode site and the guard) and each accepts the labels
+    /// the other's cookie carries; unset, labels are keyed by the instance's own secret. Only labels
+    /// use it: tokens, challenges and pass notes stay under `service.secret_file`.
+    pub label_key_env: Option<String>,
     /// The `src` of the lines `P/check` writes.
     pub check_src: CheckSrc,
 }
@@ -259,6 +264,7 @@ impl Default for RecordCfg {
             dir: None,
             max_bytes_per_day: 50_000_000,
             unsigned_label_prefixes: vec!["test-".into()],
+            label_key_env: None,
             check_src: CheckSrc::default(),
         }
     }
@@ -386,6 +392,17 @@ impl Config {
             .any(|p| p.is_empty())
         {
             return bad("record.unsigned_label_prefixes must not hold an empty prefix");
+        }
+        if let Some(name) = &self.record.label_key_env {
+            if name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            {
+                return bad(
+                    "record.label_key_env must be an environment variable name (A-Z, 0-9, _)",
+                );
+            }
         }
         if self
             .service
@@ -524,6 +541,8 @@ mod tests {
             "[heavy]\nverify_parallelism = 65",
             "[service]\npass_max_uses = 0",
             "[record]\nunsigned_label_prefixes = [\"\"]",
+            "[record]\nlabel_key_env = \"\"",
+            "[record]\nlabel_key_env = \"not a name\"",
             "[record]\ncheck_src = \"nginx\"",
             "[guard]\nnoscript = \"maybe\"",
             "[net]\nheader_allowlist = [\"bad header\"]",

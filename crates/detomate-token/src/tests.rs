@@ -828,6 +828,30 @@ fn a_pass_note_has_a_use_budget_that_expires_with_it() {
 }
 
 #[test]
+fn a_shared_label_secret_shares_labels_and_nothing_else() {
+    let shared = Secret::from_bytes([9; 32]);
+    let (a, _) = svc();
+    let (b, _) = svc();
+    let (a, b) = (
+        a.with_label_secret(shared.clone()),
+        b.with_label_secret(shared),
+    );
+    // Labels signed by one instance verify on the other...
+    let m = a.label_mac(b"human-phone.abc123def456").unwrap();
+    assert!(b.label_mac_ok(b"human-phone.abc123def456", &m).unwrap());
+    // ...a different label secret does not...
+    let (c, _) = svc();
+    let c = c.with_label_secret(Secret::from_bytes([8; 32]));
+    assert!(!c.label_mac_ok(b"human-phone.abc123def456", &m).unwrap());
+    // ...and an instance without one keeps its own secret.
+    let (d, _) = svc();
+    assert!(!d.label_mac_ok(b"human-phone.abc123def456", &m).unwrap());
+    // Challenges are still under each instance's own secret.
+    let ch = a.issue_challenge(Stage::Probe, 8, 1, None, NOW_MS).unwrap();
+    assert!(b.open_challenge(&ch, NOW_MS).is_err());
+}
+
+#[test]
 fn label_macs_are_keyed_and_checked_in_constant_time_form() {
     let (a, _) = svc();
     let (b, _) = svc();

@@ -104,4 +104,6 @@ docker exec <guard container> ls /data/record                                   
 
 ## Opt-out and labels
 
+**Label key.** `LABEL_KEY` (64 hex characters, `openssl rand -hex 32`) is read by both `detomate` and `guard` (`record.label_key_env = "DETOMATE_LABEL_KEY"`), so a label signed by the record-mode site verifies at the guard, and the guard's record carries `label`, `label_ok` and `label_run` for the calibration run's last step. It keys labels only (tokens, challenges and pass notes stay under each instance's own `/data/secret`). Rotating it makes every outstanding label cookie unverified (they expire in 24 hours anyway); the service refuses to start if the variable is unset or not 64 hex characters.
+
 Visitors opt out at `/privacy/#opt-out` (cookie `detomate_optout`); the `Sec-GPC: 1` and `DNT: 1` headers are honoured too. Both skip the mirror and the widget. The label buttons and the calibration run call `POST /__detomate/api/label`; the service signs the label and sets the `dlabel` cookie itself (six labels per address per hour at most), and the record's `label` is set only when the signature is valid. A label is a visitor's own statement, so the data treats `human-*` as "claimed human", never as ground truth. The guard sets `detomate_pass` only on `/block-test/` (below). Nothing else in the stack sets a cookie.

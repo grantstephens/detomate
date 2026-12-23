@@ -17,7 +17,7 @@ use detomate_modules::ua;
 use detomate_pow::Work;
 use detomate_pow::{DifficultyRange, HeavyRange};
 use detomate_proto::{Scores, Signals, Stage, Value};
-use detomate_token::{CHALLENGE_TTL_SECS, MAX_TOKEN_LEN, TokenError, TokenService};
+use detomate_token::{CHALLENGE_TTL_SECS, MAX_TOKEN_LEN, Secret, TokenError, TokenService};
 use http::{HeaderMap, header};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -124,6 +124,9 @@ pub enum BuildError {
     Config(#[from] ConfigError),
     #[error(transparent)]
     Engine(#[from] EngineError),
+    /// `record.label_key_env` names a variable that is unset or not 64 hex characters.
+    #[error("record.label_key_env: {0}")]
+    LabelKey(String),
     #[error("{what}: {source}")]
     Io {
         what: &'static str,
@@ -444,6 +447,12 @@ impl Flow {
         };
         let storage = FileSecretStorage::open(&config.service.secret_file)
             .map_err(BuildError::io("service.secret_file"))?;
+        let label_secret = config
+            .record
+            .label_key_env
+            .as_deref()
+            .map(label_secret_from_env)
+            .transpose()?;
         let recorder = config
             .record
             .dir
@@ -475,7 +484,13 @@ impl Flow {
                 min_bits: config.stage2.min_bits,
                 max_bits: config.stage2.max_bits,
             },
-            tokens: TokenService::new(Arc::new(storage)),
+            tokens: {
+                let t = TokenService::new(Arc::new(storage));
+                match label_secret {
+                    Some(s) => t.with_label_secret(s),
+                    None => t,
+                }
+            },
             loads: LoadStore::new(config.service.max_loads),
             mix: StageMix::new(),
             engine,
@@ -1814,6 +1829,25 @@ fn to_hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// The label key held in environment variable `name`: exactly 64 hex characters.
+fn label_secret_from_env(name: &str) -> Result<Secret, BuildError> {
+    parse_label_key(name, std::env::var(name).ok().as_deref())
+}
+
+fn parse_label_key(name: &str, value: Option<&str>) -> Result<Secret, BuildError> {
+    let value = value.ok_or_else(|| BuildError::LabelKey(format!("{name} is not set")))?;
+    let value = value.trim();
+    let bad = || BuildError::LabelKey(format!("{name} must be exactly 64 hex characters"));
+    if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad());
+    }
+    let mut out = [0u8; 32];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(&value[2 * i..2 * i + 2], 16).map_err(|_| bad())?;
+    }
+    Ok(Secret::from_bytes(out))
+}
+
 /// 16 lowercase hex characters as 8 bytes.
 fn from_hex8(s: &str) -> Option<[u8; 8]> {
     if s.len() != 16 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
@@ -2158,7 +2192,25 @@ fn escape_html(out: &mut String, s: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{proxy_extra_bits, sizing_hps};
+    use super::{parse_label_key, proxy_extra_bits, sizing_hps};
+
+    #[test]
+    fn the_label_key_is_exactly_64_hex_characters() {
+        let ok = "0123456789abcdefABCDEF0123456789abcdef0123456789abcdef0123456789";
+        assert_eq!(ok.len(), 64);
+        assert!(parse_label_key("K", Some(ok)).is_ok());
+        assert!(parse_label_key("K", Some(&format!("  {ok}\n"))).is_ok());
+        for bad in [
+            None,
+            Some(""),
+            Some(&ok[..63]),
+            Some(&format!("{ok}0")[..]),
+            Some(&format!("g{}", &ok[1..])[..]),
+        ] {
+            let e = parse_label_key("K", bad).unwrap_err().to_string();
+            assert!(e.contains("record.label_key_env") && e.contains('K'), "{e}");
+        }
+    }
 
     #[test]
     fn proxy_scaling_adds_bits_for_proxy_like_scores_only() {

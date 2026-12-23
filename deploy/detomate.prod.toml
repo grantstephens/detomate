@@ -104,6 +104,8 @@ AKL = 236
 [record]
 dir = "/data/record"
 check_src = "mirror"
+# Shared with the guard (same value in both containers) so the guard accepts the labels this instance signs.
+label_key_env = "DETOMATE_LABEL_KEY"
 
 # [stage2], [heavy] (including the upload test) and [engine] keep their defaults.
 

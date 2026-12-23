@@ -14,6 +14,10 @@ Everywhere else on this site {{name}} only records and never blocks. This page i
 
 If you can read the box above, the guard let you in. The result tells you which way.
 
+## If you came here from calibration
+
+The last step of [calibration](/calibrate/) sends you to this page. The guard then checks your browser under your calibration label, and the result box says so. If it refused you, you saw "Access not granted" instead of this page; that is useful data, not a fault in you or your device. A pause of your opt-out for the run ends once the result is shown.
+
 ## What can happen
 
 | You see | What it means |
