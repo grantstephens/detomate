@@ -4,7 +4,8 @@
 //! speed. The NaN byte is read only for Chromium-family user agents. Rules: docs/contracts/hardware-probes.md, section 3; docs/contracts/modules.md, section 11.
 //!
 //! The evidence always carries the measurements in `val`, so every load is a datapoint. The timings,
-//! core count, touch points and memory are recorded for later and take no part in any rule.
+//! core count and memory are recorded for later and take no part in any rule; the touch points take
+//! part in one (rule 7: a phone or tablet user agent that reports none).
 //! Known limit: a bot that claims the hardware it really runs on (a desktop UA on a desktop
 //! Chromium with a real GPU) passes; a software renderer is the only accusation that needs no claim.
 
@@ -23,6 +24,9 @@ const STR_MOBILE_X86: f32 = 0.5;
 const STR_SOFTWARE: f32 = 0.5;
 const STR_DESKTOP_MOBILE_GPU: f32 = 0.4;
 const STR_NO_WEBGL: f32 = 0.2;
+// UNVERIFIED: 0 false positives in 40 real phone loads, 31 of 31 hits on a bot that only fakes the UA, and
+// it is the first thing Playwright's device emulation fixes (it reports 1). A second line, not a first.
+const STR_MOBILE_NO_TOUCH: f32 = 0.4;
 const STR_HUMAN: f32 = 0.2;
 /// Strings are matched on their first this-many characters.
 const MAX_STR: usize = 200;
@@ -140,6 +144,8 @@ impl Module for HardwareProbes {
         let claims_browser = parsed.is_some_and(|u| u.claims_browser());
         let mobile_ua = matches!(device, Device::Phone | Device::Tablet);
         let desktop_ua = device == Device::Desktop;
+        // A reading of exactly zero; an absent or odd value says nothing.
+        let no_touch = util::get_num(c, "touch") == Some(0.0);
 
         // Only Chromium leaves the NaN bit pattern to the CPU; Firefox and Safari canonicalize it,
         // so there the byte says nothing about the hardware. It is still recorded in `val`.
@@ -171,6 +177,11 @@ impl Module for HardwareProbes {
                 "desktop agent with a mobile GPU",
             ),
             (gl_null && claims_browser, STR_NO_WEBGL, "no WebGL"),
+            (
+                mobile_ua && no_touch,
+                STR_MOBILE_NO_TOUCH,
+                "mobile agent with no touch points",
+            ),
         ];
         let mut bot: Option<(f32, &str)> = None;
         for (hit, s, w) in bot_rules {
@@ -462,6 +473,51 @@ mod tests {
         // The reading is still recorded where it is not used.
         let out = run_with(Some(FIREFOX_LINUX), Some(payload(Some(127), None)));
         assert_eq!(util::num(val(&out, "nan")), Some(127.0));
+    }
+
+    #[test]
+    fn rule_7_mobile_agent_with_no_touch_points() {
+        let with_touch = |ua: &str, touch: Option<f64>, nan: i64, renderer: &str| {
+            let mut p = payload(Some(nan), Some(gl(renderer)));
+            if let (Value::Map(m), Some(t)) = (&mut p, touch) {
+                m.push((Value::from("touch"), Value::from(t)));
+            }
+            let out = run_with(Some(ua), Some(p));
+            let e = &out.ev[0];
+            (e.dir, e.str, e.why.clone())
+        };
+        // A phone and a tablet claim that report 0 touch points are bots, even with matching hardware.
+        let (d, s, w) = with_touch(PIXEL, Some(0.0), 127, ADRENO);
+        assert_eq!(
+            (d, s, w.as_str()),
+            (Direction::Bot, 0.4, "mobile agent with no touch points")
+        );
+        assert_eq!(with_touch(IPHONE, Some(0.0), 127, "Apple GPU").1, 0.4);
+        assert_eq!(with_touch(TABLET, Some(0.0), 127, ADRENO).1, 0.4);
+        // Real touch counts (1 is what Playwright's phone emulation and some real Android devices report),
+        // an absent reading and a non-number are no evidence, and the human credit survives a real one.
+        assert_eq!(with_touch(PIXEL, Some(5.0), 127, ADRENO).1, 0.2);
+        assert_eq!(
+            with_touch(PIXEL, Some(1.0), 127, ADRENO).0,
+            Direction::Human
+        );
+        assert_eq!(with_touch(PIXEL, None, 127, ADRENO).1, 0.2);
+        // Desktop agents are never judged on it, and an iPad in desktop mode (a Mac UA with 5 points) is fine.
+        assert_eq!(with_touch(WIN, Some(0.0), 255, NVIDIA).1, 0.2);
+        assert_eq!(
+            with_touch(MAC_INTEL, Some(5.0), 127, APPLE).0,
+            Direction::Human
+        );
+        // Stronger rules still win: the fake phone on a desktop GPU keeps its 0.7 reason.
+        let (_, s, w) = with_touch(PIXEL, Some(0.0), 255, NVIDIA);
+        assert_eq!((s, w.as_str()), (0.7, "mobile agent with a desktop GPU"));
+        // A weaker one does not hide it: no WebGL (0.2) loses to no touch (0.4).
+        let mut p = util::map([("gl", Value::Nil), ("touch", Value::from(0))]);
+        if let Value::Map(m) = &mut p {
+            m.push((Value::from("nan"), Value::from(127)));
+        }
+        let out = run_with(Some(PIXEL), Some(p));
+        assert_eq!(out.ev[0].why, "mobile agent with no touch points");
     }
 
     #[test]
