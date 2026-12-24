@@ -53,7 +53,7 @@ Widget form: same API, but the page calls `POST P/api/start` (instead of receivi
 | `GET  P/hi/<load>` | Image-variant hidden URL. `200 image/gif`, 1x1 transparent. |
 | `GET  P/r/<load>/s.css` `b.js` `i.gif` `f.ico` | Per-load sub-resources for resource-fetch coherence. All `Cache-Control: no-store`. |
 | `GET  P/continue?l=<load>&r=<path>` | No-script continuation (meta refresh target). |
-| `GET  P/a/<file>` | Static client assets from `assets_dir`, whitelist: `loader.js widget.js worker.js glpool.js client.js client_bg.wasm`; correct `Content-Type`; `Cache-Control: public, max-age=300`. Anything else 404. |
+| `GET  P/a/<file>` | Static client assets from `assets_dir`, whitelist: `loader.js widget.js worker.js glpool.js client.js client_bg.wasm`; correct `Content-Type`; `Cache-Control: public, max-age=300`; `Vary: accept-encoding`, and to a client that accepts gzip the `<file>.gz` beside it with `Content-Encoding: gzip`, when there is one (also for `api.js`). Anything else 404. |
 | `GET  P/admin/mix` | Stage-mix readout JSON; requires `Authorization: Bearer <admin_token>`; 404 if `admin_token` unset. |
 | `GET  P/healthz` | `200 ok`. Always `200`; once the day's record limit has stopped further lines the body is `ok` plus a second line `record_capped: true`. |
 
