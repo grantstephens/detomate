@@ -44,14 +44,5 @@ Each row has a label on the left ("Passive", "Probe", "Heavy") and a small capti
 ### `random` (how-it-works; real numbers)
 Two grids. Left: 25 small tiles (5 by 5), labelled "25 graphics limits"; this visit asks 8 of them (filled accent), of which 3 are outlined/marked as "always 3 from a set where real GPUs differ from software renderers". Right: 64 small tiles (8 by 8), labelled "64 test drawings"; this visit draws 2 (filled accent). A caption line under each: "8 asked per visit" and "2 drawn per visit". Below, one line: "The server picks fresh each visit, so a bot cannot know what it will be asked". Pick the highlighted tiles by hand to look random (not a pattern). Title: "Every visit gets different questions".
 
-### `scores` (home; REAL measured data, handle with care)
-A dot strip (beeswarm by rows) of the automation scores that real visits got on the test page, with the refuse line. x axis 0.44 to 0.62 (labels 0.45, 0.50, 0.55, 0.60). A vertical dashed line at 0.52 labelled "refused from 0.52". Rows (label on the left, then dots, one dot per visit, dots of equal values stacked/jittered vertically inside the row so they stay visible; ok colour for let-in rows, bad colour for refused rows, accent for the neutral):
-- "Real phone and desktop browser": 2 dots at 0.48 (let in, ok colour).
-- "Google PageSpeed (Lighthouse)": 2 dots at 0.55 (refused).
-- "curl": 1 dot at 0.56 (refused).
-- "Plain headless Chromium": 4 dots at 0.56 (refused).
-- "Stealth-patched browsers": 16 dots: 4 at 0.54, 4 at 0.565, 8 at 0.584 (refused).
-Caption text is added by the page; the desc must say: "scores from one test run on the block-test page, a handful of visits each". The figure itself carries the note "one run, a handful of visits per row" as small text under the axis (14 px). Title: "Where real visits landed on the test page".
-
 ## 5. Ownership
-Three authors, each owns only their two files: author 1 `hero.svg`, `flow.svg`; author 2 `price.svg`, `scores.svg`; author 3 `signals.svg`, `random.svg`. The integrator owns `index.md`, `how-it-works.md`, `style.css` and `build.mjs`. If a needed class is missing, say so in the final report instead of adding a style.
+Three authors, each owns only their two files: author 1 `hero.svg`, `flow.svg`; author 2 `price.svg`; author 3 `signals.svg`, `random.svg`. The integrator owns `index.md`, `how-it-works.md`, `style.css` and `build.mjs`. If a needed class is missing, say so in the final report instead of adding a style.

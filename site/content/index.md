@@ -62,9 +62,9 @@ Solving the puzzle is allowed; it just costs more the more automated the client 
 
 ## What it has caught so far
 
-<!--fig:scores|Automation scores on the test page, one run each from one home connection, a handful of visits per row. Refused from 0.52.-->
+On the [test page](/block-test/), where {{name}} enforces, one run of 16 automated clients from a home connection (24 December 2026, version 0.6.0) went like this: `curl`, plain headless browsers, a driven browser with its user agent disguised and the common stealth plugins were **refused**; five **got in**, the ones that hide both the automation flag and the headless name (patched drivers such as `patchright` and `rebrowser`, and a faked phone). A script with a borrowed browser name and no JavaScript never got past the check page.
 
-On the [test page](/block-test/), where Detomate enforces, a real phone and a real desktop browser were let in and every automated client we tried was refused: `curl`, plain headless Chromium, Google's PageSpeed renderers and four stealth-patched browsers. This is a small test, not a benchmark: one run from one connection, a few visits per row, and a bot that fakes the graphics limits as well as the renderer name is not covered. The [field notes](/field-notes/) keep the dated record, including what did not work.
+That is fewer than before. Earlier versions refused every one of these, by also refusing on circumstantial signs; since we cannot measure how often that would turn away a real person, {{name}} now [refuses only on hard evidence](/block-test/#only-hard-evidence-refuses). This is a small test, not a benchmark. The [field notes](/field-notes/) keep the dated record, including what did not work.
 
 ## What it looks at
 

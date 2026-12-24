@@ -393,4 +393,7 @@ We will not recruit enough strangers to measure false refusals, so the plan is:
 1. **Only hard evidence refuses** (`refuse_needs_hard`), so safety does not rest on that figure. The cost: automated browsers that hide it (stealth patches, datacenter address only) now pass the heavy puzzle.
 2. **Turnstile-compatible API and outcome feedback**, so an adopter measures its own false-refusal rate (`docs/contracts/shadow.md`).
 3. **Watch-only on real traffic:** a `shadow` instance behind perthshire.events (page views mirrored by its proxy, one invisible check per page load) and next to the real Turnstile on the cycle forum's sign-up form (Parley reports `real` on confirmation).
+   Guard matrix after the rule (24 Dec, home connection, 16 cells): 9 of 14 browser bots and curl refused (headless
+   UA, `navigator.webdriver`, page/worker WebGL contradiction); rebrowser and patchright with a normal UA, a phone
+   UA and emulation, and patchright-both-realms passed; the no-JS fake Chrome stayed on the check page.
 4. Threshold tuning on the seven calibration runs stops. Launch after a few weeks of shadow data: `node demo/harness/live.mjs <record> ` prints a per-site summary.

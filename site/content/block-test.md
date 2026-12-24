@@ -35,7 +35,7 @@ The last step of [calibration](/calibrate/) sends you to this page. The guard th
 curl -i https://detomate.hub13.xyz/block-test/
 ```
 
-`curl` is refused at once with `403` and the "Access denied" page: a command-line client is obviously not a person's browser. A browser run from a datacenter is **not** refused for its address any more, and a browser that hides that it is automated is not caught at all. That is the price of the rule below.
+`curl` is refused at once with `403` and the "Access denied" page: a command-line client is obviously not a person's browser. A browser run from a datacenter is **not** refused for its address any more, and an automated browser that hides both its headless name and its automation flag can get through: in our last run five of fourteen automated browsers did. That is the price of the rule below.
 
 ## Only hard evidence refuses
 
