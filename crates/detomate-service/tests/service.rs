@@ -3098,6 +3098,10 @@ async fn a_pass_note_runs_out_of_uses() {
             .header("x-detomate-pass"),
         Some("1")
     );
+    // A browser may hold the spent one as well (another path or domain) and send it first.
+    let both = format!("{cookie}; {fresh}");
+    let r = check_as(&env, BROWSER, CHROME, &[("cookie", both.as_str())]).await;
+    assert_eq!(r.header("x-detomate-pass"), Some("1"), "spent note first");
 }
 
 #[tokio::test]

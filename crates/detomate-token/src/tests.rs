@@ -586,8 +586,19 @@ fn heavy_replay_is_refused_and_a_wrong_answer_burns_nothing() {
     let n = solve(&s, &t, ZERO);
     // Wrong binding (heavy answers are bound to the zero signals hash), wrong count and
     // a non-solution all leave the challenge redeemable and store nothing.
-    let mut other = ZERO;
-    other[0] = 1;
+    let Work::Heavy(hp) = s.open_challenge(&t, NOW_MS).unwrap().work else {
+        unreachable!()
+    };
+    // At 3 bits and 2 solutions, the answer for ZERO also solves about 1 other binding in
+    // 64 (the prefix is random): take one it does not solve.
+    let other = (1..=u8::MAX)
+        .map(|b| {
+            let mut o = ZERO;
+            o[0] = b;
+            o
+        })
+        .find(|&o| detomate_pow::verify_heavy(&hp, o, &n).is_err())
+        .unwrap();
     assert!(matches!(
         s.redeem(&t, other, &n, NOW_MS),
         Err(TokenError::Pow(_))
@@ -596,9 +607,6 @@ fn heavy_replay_is_refused_and_a_wrong_answer_burns_nothing() {
         s.redeem(&t, ZERO, &n[..1], NOW_MS),
         Err(TokenError::Pow(PowError::WrongCount { .. }))
     ));
-    let Work::Heavy(hp) = s.open_challenge(&t, NOW_MS).unwrap().work else {
-        unreachable!()
-    };
     let one = HeavyPuzzle::new(*hp.prefix(), 3, 1, 10).unwrap();
     let weak = (n[0] + 1..)
         .find(|&k| detomate_pow::verify_heavy(&one, ZERO, &[k]).is_err())
