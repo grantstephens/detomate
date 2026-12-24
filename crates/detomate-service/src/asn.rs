@@ -214,6 +214,12 @@ const HOSTING: &[&str] = &[
     "alibaba",
     "tencent",
 ];
+
+/// Words that start with "colo" and have nothing to do with colocation: Colombia, Colorado,
+/// Cologne, Colonial, "cable color".
+const NOT_COLO: &[&str] = &[
+    "colomb", "colomsat", "color", "colour", "colon", "cologne", "cologua",
+];
 const MOBILE: &[&str] = &["mobile", "wireless", "cellular", "lte", "gsm"];
 const EDUCATION: &[&str] = &["university", "college", "school", "edu"];
 const RESIDENTIAL: &[&str] = &[
@@ -227,12 +233,31 @@ const RESIDENTIAL: &[&str] = &[
 ];
 const BUSINESS: &[&str] = &["corp", "inc", "ltd", "llc", "gmbh"];
 
-/// Heuristic class from an AS description: case-insensitive substring match,
-/// first hit in the order Hosting, Mobile, Education, Residential, Business wins.
+/// Whether a lowercase AS description names a hosting network. Most keywords count anywhere
+/// ("BlueVPS", "eServer"); four short ones also sit inside ordinary names, so they need more.
+fn names_hosting(d: &str) -> bool {
+    let letter = |c: char| c.is_ascii_alphabetic();
+    HOSTING.iter().any(|w| {
+        d.match_indices(w).any(|(i, _)| {
+            let starts = !d[..i].ends_with(letter);
+            let ends = !d[i + w.len()..].starts_with(letter);
+            match *w {
+                "aws" | "ovh" => starts && ends,
+                "amazon" => ends,
+                "colo" => !NOT_COLO.iter().any(|n| d[i..].starts_with(n)),
+                _ => true,
+            }
+        })
+    })
+}
+
+/// Heuristic class from an AS description: case-insensitive substring match (with the limits
+/// of [`names_hosting`]), first hit in the order Hosting, Mobile, Education, Residential,
+/// Business wins.
 pub fn classify(description: &str) -> AsnClass {
     let d = description.to_lowercase();
     let hit = |words: &[&str]| words.iter().any(|w| d.contains(w));
-    if hit(HOSTING) {
+    if names_hosting(&d) {
         AsnClass::Hosting
     } else if hit(MOBILE) {
         AsnClass::Mobile
@@ -392,6 +417,41 @@ garbage line without tabs\n\
         ];
         for (desc, want) in cases {
             assert_eq!(classify(desc), want, "{desc}");
+        }
+    }
+
+    #[test]
+    fn short_hosting_keywords_do_not_match_inside_ordinary_names() {
+        // Real iptoasn descriptions that contain "colo", "aws", "ovh" or "amazon" by accident.
+        for desc in [
+            "AS3816 - COLOMBIA TELECOMUNICACIONES S.A. ESP BIC",
+            "AS10620 - Telmex Colombia S.A.",
+            "AS271825 - BANCO AGRARIO DE COLOMBIA S.A.",
+            "BANCOLOMBIA S.A",
+            "UCH-CENTRAL - University of Colorado Hospital",
+            "AS52388 - Video Cable Color S.A.",
+            "COLONIALNET-IU20 - Colonial IU 20",
+            "Cologne-Frankfurt FactSet GmbH",
+            "PSM-AS Pulawska Spoldzielnia Mieszkaniowa",
+            "LAWSON-SOFTWARE - Lawson Software",
+            "COVH-AS-AP - CITY OF VICTOR HARBOR",
+            "AS267242 - AMAZONIA TELECOMUNICACOES LTDA",
+        ] {
+            assert_ne!(classify(desc), AsnClass::Hosting, "{desc}");
+        }
+        for desc in [
+            "AS-COLOCROSSING - HostPapa",
+            "DE-FIRSTCOLO firstcolo GmbH",
+            "COLOGIX - Cologix, Inc",
+            "COLOUP - ColoUp",
+            "DATABANK-ZCOLO - zColo",
+            "AMAZON-02 - Amazon.com, Inc.",
+            "AWS-EXAMPLE",
+            "OVH SAS",
+            "AdminVPS AdminVPS OOO",
+            "ESERVER-AS-AP - eServer",
+        ] {
+            assert_eq!(classify(desc), AsnClass::Hosting, "{desc}");
         }
     }
 
