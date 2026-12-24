@@ -1,27 +1,35 @@
 //! `hardware_probes`: does the hardware the client measured fit the device its user agent claims?
 //! The client's probes (`cli["hardware_probes"]`: the sign byte of a computed NaN, the WebGL
 //! renderer, a pointer-chase timing) are judged only against the claim, never against a fixed
-//! speed. The NaN byte is read only for Chromium-family user agents. Rules: docs/contracts/hardware-probes.md, section 3; docs/contracts/modules.md, section 11.
+//! speed. The NaN byte is read only for Chromium-family user agents. Two rules are hard evidence
+//! besides the automation flag: a reading the claimed browser cannot give, and no graphics card on a
+//! datacentre network. Rules: docs/contracts/hardware-probes.md, section 3; docs/contracts/modules.md, section 11.
 //!
-//! The evidence always carries the measurements in `val`, so every load is a datapoint. The timings,
-//! core count and memory are recorded for later and take no part in any rule; the touch points take
-//! part in one (rule 7: a phone or tablet user agent that reports none).
+//! The evidence always carries the measurements in `val`, so every load is a datapoint. The timings
+//! and core count are recorded for later and take no part in any rule; the touch points take part in
+//! one (a phone or tablet user agent that reports none), and `deviceMemory` only by being there,
+//! which marks a Chromium engine.
 //! Known limit: a bot that claims the hardware it really runs on (a desktop UA on a desktop
-//! Chromium with a real GPU) passes; a software renderer is the only accusation that needs no claim.
+//! Chromium with a real GPU) passes.
 
 use detomate_core::Module;
 use detomate_proto::{
-    Direction, Evidence, Feed, ModuleDecl, ModuleInput, ModuleOutput, Need, NoOpinion, Silence,
-    Stage, Value,
+    AsnClass, Direction, Evidence, Feed, ModuleDecl, ModuleInput, ModuleOutput, Need, NoOpinion,
+    Silence, Stage, Value,
 };
 
-use crate::ua::{self, Device};
+use crate::ua::{self, Device, Family, Os};
 use crate::util;
 
 // UNVERIFIED: small, record-first; with weight 0.4 the strongest rule is 0.28 nats.
 /// `navigator.webdriver`: the browser says it is driven. Full strength (0.4 nats), over the post-probe
 /// pass line on its own.
 const STR_AUTOMATION: f32 = 1.0;
+/// `deviceMemory` behind a user agent whose browser does not have it (anything on iOS, Firefox,
+/// Safari): the claim is false.
+const STR_IMPOSSIBLE: f32 = 1.0;
+/// A Chromium engine drawing without a graphics card from a datacentre.
+const STR_DATACENTRE_NO_GPU: f32 = 0.7;
 const STR_MOBILE_DESKTOP_GPU: f32 = 0.7;
 const STR_MOBILE_X86: f32 = 0.5;
 const STR_SOFTWARE: f32 = 0.5;
@@ -42,6 +50,8 @@ const SOFTWARE: &[&str] = &[
     "basic render",
     "microsoft basic",
 ];
+/// Windows' own software renderer, what a cloud or remote desktop shows a real person.
+const WINDOWS_SOFTWARE: &[&str] = &["basic render", "microsoft basic"];
 const DESKTOP_GPU: &[&str] = &[
     "nvidia", "geforce", "quadro", "radeon", "amd ", "rtx", "gtx", "iris", "uhd", "intel(r)",
     "arc ",
@@ -167,54 +177,83 @@ impl Module for HardwareProbes {
         let mobile_gpu = matches(r, MOBILE_GPU);
         let apple = matches(r, &["apple"]);
 
+        // Only Chromium has `navigator.deviceMemory`, whatever the user agent says.
+        let chromium_engine = nonneg(c, "mem").is_some();
+        let impossible = chromium_engine
+            && parsed.is_some_and(|u| {
+                u.os == Os::Ios || matches!(u.family, Family::Firefox | Family::Safari)
+            });
+        let datacentre_no_gpu = chromium_engine
+            && input.sig.asn_class == Some(AsnClass::Hosting)
+            && (gl_null || (software && !matches(r, WINDOWS_SOFTWARE)));
+
         // Strongest applicable bot rule (first of equals, in contract order), else the human rule.
+        // The last field marks hard evidence.
         let bot_rules = [
-            (automated, STR_AUTOMATION, "automation flag"),
+            (automated, STR_AUTOMATION, "automation flag", true),
+            (
+                impossible,
+                STR_IMPOSSIBLE,
+                "a browser engine the claimed device cannot run",
+                true,
+            ),
+            (
+                datacentre_no_gpu,
+                STR_DATACENTRE_NO_GPU,
+                "no graphics card on a datacentre network",
+                true,
+            ),
             (
                 mobile_ua && desktop_gpu && !mobile_gpu,
                 STR_MOBILE_DESKTOP_GPU,
                 "mobile agent with a desktop GPU",
+                false,
             ),
             (
                 mobile_ua && x86,
                 STR_MOBILE_X86,
                 "mobile agent on x86 floating point",
+                false,
             ),
-            (software, STR_SOFTWARE, "software-rendered GPU"),
+            (software, STR_SOFTWARE, "software-rendered GPU", false),
             (
                 desktop_ua && mobile_gpu && !desktop_gpu && !apple,
                 STR_DESKTOP_MOBILE_GPU,
                 "desktop agent with a mobile GPU",
+                false,
             ),
-            (gl_null && claims_browser, STR_NO_WEBGL, "no WebGL"),
+            (gl_null && claims_browser, STR_NO_WEBGL, "no WebGL", false),
             (
                 mobile_ua && no_touch,
                 STR_MOBILE_NO_TOUCH,
                 "mobile agent with no touch points",
+                false,
             ),
         ];
-        let mut bot: Option<(f32, &str)> = None;
-        for (hit, s, w) in bot_rules {
-            if hit && bot.is_none_or(|(best, _)| s > best) {
-                bot = Some((s, w));
+        let mut bot: Option<(f32, &str, bool)> = None;
+        for (hit, s, w, hard) in bot_rules {
+            if hit && bot.is_none_or(|(best, ..)| s > best) {
+                bot = Some((s, w, hard));
             }
         }
-        let (dir, strength, why) = if let Some((s, w)) = bot {
-            (Direction::Bot, s, w)
+        let (dir, strength, why, hard) = if let Some((s, w, hard)) = bot {
+            (Direction::Bot, s, w, hard)
         } else if mobile_ua && arm && mobile_gpu {
             (
                 Direction::Human,
                 STR_HUMAN,
                 "hardware matches the claimed mobile device",
+                false,
             )
         } else if desktop_ua && x86 && desktop_gpu && !software {
             (
                 Direction::Human,
                 STR_HUMAN,
                 "hardware matches the claimed desktop",
+                false,
             )
         } else {
-            (Direction::Human, 0.0, "hardware measured")
+            (Direction::Human, 0.0, "hardware measured", false)
         };
 
         let ratio = match (c16, c1024) {
@@ -244,8 +283,7 @@ impl Module for HardwareProbes {
             feed: Feed::Bot,
             str: strength,
             why: why.to_owned(),
-            // The flag is the strongest rule, so when set it is the item; the others stay soft.
-            hard: automated,
+            hard,
         }])
     }
 }
@@ -360,6 +398,67 @@ mod tests {
                 run_with(Some(PIXEL), cli),
                 ModuleOutput::no_opinion(NoOpinion::NoAnswer)
             );
+        }
+    }
+
+    /// The one item for a client on `class` reporting `deviceMemory` (when `mem`) and `gl`.
+    fn on_network(ua: &str, class: AsnClass, mem: bool, gl: Value) -> Evidence {
+        let mut p = vec![(Value::from("gl"), gl)];
+        if mem {
+            p.push((Value::from("mem"), Value::from(8)));
+        }
+        let m = HardwareProbes::new();
+        let mut i = ModuleInput::new(
+            Stage::Probe,
+            0,
+            Signals {
+                ua: Some(ua.to_owned()),
+                asn_class: Some(class),
+                ..Signals::default()
+            },
+        );
+        i.cli = Some(Value::Map(p));
+        let out = m.run(&i);
+        validate_output(m.decl(), &out).unwrap();
+        out.ev[0].clone()
+    }
+
+    #[test]
+    fn device_memory_behind_a_browser_without_it_is_hard() {
+        let firefox = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
+        for ua in [IPHONE, MAC_INTEL, firefox] {
+            let e = on_network(ua, AsnClass::Residential, true, gl(APPLE));
+            assert_eq!((e.str, e.hard), (1.0, true), "{ua}");
+            assert!(!on_network(ua, AsnClass::Residential, false, gl(APPLE)).hard);
+        }
+        for ua in [WIN, PIXEL] {
+            assert!(!on_network(ua, AsnClass::Residential, true, gl(ADRENO)).hard);
+        }
+    }
+
+    #[test]
+    fn no_graphics_card_is_hard_only_for_chromium_in_a_datacentre() {
+        let shapbot =
+            "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ShapBot/0.1.0";
+        for g in [
+            Value::Nil,
+            gl(SWIFT),
+            gl("llvmpipe (LLVM 15.0.7, 256 bits)"),
+        ] {
+            for ua in [WIN, shapbot] {
+                let e = on_network(ua, AsnClass::Hosting, true, g.clone());
+                assert_eq!((e.str, e.hard), (0.7, true), "{ua} {g}");
+            }
+            // At home, or in a browser without deviceMemory (Tor exits are datacentres).
+            assert!(!on_network(WIN, AsnClass::Residential, true, g.clone()).hard);
+            assert!(!on_network(WIN, AsnClass::Hosting, false, g).hard);
+        }
+        // A cloud desktop draws with Windows' own renderer; a real card is a real card.
+        for r in [
+            "ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            NVIDIA,
+        ] {
+            assert!(!on_network(WIN, AsnClass::Hosting, true, gl(r)).hard, "{r}");
         }
     }
 

@@ -397,3 +397,10 @@ We will not recruit enough strangers to measure false refusals, so the plan is:
    UA, `navigator.webdriver`, page/worker WebGL contradiction); rebrowser and patchright with a normal UA, a phone
    UA and emulation, and patchright-both-realms passed; the no-JS fake Chrome stayed on the check page.
 4. Threshold tuning on the seven calibration runs stops. Launch after a few weeks of shadow data: `node demo/harness/live.mjs <record> ` prints a per-site summary.
+
+## Hard evidence from what the browser does (0.6.2, 24 Dec)
+Declared crawlers and datacentre visitors passed because a network address alone is soft. Two measured findings are now
+hard (`docs/contracts/scoring.md`): `deviceMemory` behind an iOS, Firefox or Safari user agent, and a Chromium with no
+graphics card on a datacentre network. A rule on the bot's own name was rejected: trivial to avoid. Tencent, Alibaba,
+Huawei and one China Telecom data centre ASN are classed as hosting (PeeringDB calls them content networks).
+PageSpeed and Lighthouse are now refused where enforcing. Still passes: a disguised bot with a real GPU on a home line.

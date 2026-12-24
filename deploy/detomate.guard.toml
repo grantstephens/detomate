@@ -122,10 +122,8 @@ noscript = "refuse"
 # `min_stage_to_skip_to_gate = "passive"` lets a refusal happen on the very first request too: a plain
 # 403 page, no JavaScript needed. The library default needs two modules to agree
 # (`passive_refuse_min_modules = 2`) so that one weak signal alone is challenged, not refused. This TEST
-# page sets it to 1: a datacenter address alone is refused at once, because PageSpeed and Lighthouse
-# screenshot the check page before a later refusal could show. That is safe enough here only because
-# CDN networks are no longer classed as datacenters and Apple's Private Relay ranges are a VPN class
-# (proxy evidence, never bot evidence). A real deployment should keep the default of 2.
+# page sets it to 1, so one hard finding on the first request is enough. A real deployment should keep
+# the default of 2.
 [engine]
 threshold = { explicit = { low = 0.4, high = 0.52 } }
 min_stage_to_skip_to_gate = "passive"

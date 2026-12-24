@@ -122,6 +122,8 @@ Judges the claim (user agent) against the hardware, never a fixed speed. `nan` i
 - Facts: `chromium` = the UA is Chromium-family (`ua::parse(..).chromium`: Chrome, Edge, Opera, Samsung Internet; not Firefox, not Safari, not the WebKit-based iOS builds `CriOS`/`EdgiOS`); `x86 = chromium && nan == 255`, `arm = chromium && nan == 127` (Firefox canonicalizes the NaN bit pattern, so there the byte says nothing about the CPU; it is still recorded in `val`); renderer matches `software` (`swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic`), `desktop_gpu` (`nvidia|geforce|quadro|radeon|amd |rtx|gtx|iris|uhd|intel(r)|arc `), `mobile_gpu` (`adreno|mali|powervr|apple gpu|apple a|apple m`); the UA's device class via `ua::parse` (phone/tablet = mobile, desktop).
 - One item, feed `Bot`: the strongest applicable bot rule (equal strengths: the earlier in this list), else the human rule, else a zero-strength datapoint.
   0. `wd` is `true` -> bot `str=1.0` "automation flag", **hard** (`docs/contracts/scoring.md`, "Hard evidence"); it outranks every rule below, so it is the module's one item.
+  - `mem` present (only Chromium has `deviceMemory`) behind an iOS, Firefox or Safari UA -> bot `str=1.0` "a browser engine the claimed device cannot run", **hard**.
+  - `mem` present, ASN class `hosting`, and `gl` null or a software renderer other than Windows' (`basic render`, `microsoft basic`) -> bot `str=0.7` "no graphics card on a datacentre network", **hard**.
   1. mobile UA, desktop GPU and not a mobile GPU -> bot `str=0.7` "mobile agent with a desktop GPU".
   2. mobile UA and `x86` -> bot `str=0.5` "mobile agent on x86 floating point" (an ARM phone reads 127).
   3. software renderer -> bot `str=0.5` "software-rendered GPU" (needs no UA claim).

@@ -85,6 +85,8 @@ The complete list of hard items:
 |---|---|---|
 | `tls_ua_coherence` | self-declared HTTP library | No browser names itself `curl` or `python-requests`. |
 | `tls_ua_coherence` | headless browser user agent | Only a headless build says `HeadlessChrome`; nobody browses with one. |
+| `hardware_probes` | a browser engine the claimed device cannot run | Only Chromium has `deviceMemory`; a user agent for iOS, Firefox or Safari that has it is lying. |
+| `hardware_probes` | no graphics card on a datacentre network | Two independent facts. Not certain: a Linux cloud desktop without a GPU produces it too. |
 | `hardware_probes` | automation flag | `navigator.webdriver` is `true` only when the browser is under remote control. |
 | `render_consistency` | WebGL renderer differs between the page and a worker | One browser has one graphics stack; only rewriting the page's globals splits it. |
 | `render_consistency` | WebGL vendor differs between the page and a worker | As above. |
@@ -93,7 +95,7 @@ The complete list of hard items:
 | `gl_signature` | WebGL readings differ between the page and a worker (a context parameter) | A driver limit read twice is the same number unless one reading was faked. |
 | `heavy_rate_vs_device` | heavy solve faster than any browser tab can hash | A rate no tab reaches, timed by the server over a solve of seconds; a stall only lowers it. |
 
-Soft on purpose, though they look damning: a software or virtual renderer and every other `hardware_probes` rule (virtual machines, remote desktops, user-agent switchers); `hash_rate_vs_device` even above its impossible line (the stage-2 solve is so short that a late hidden-URL fetch can shrink its measured time to almost nothing); every clock check (clock steps, suspend, custom timer settings); hidden-URL, latency and resource-fetch timing; a difference in `hardwareConcurrency`, language or user agent between page and worker, and a difference in shader scene hashes alone (privacy modes spoof or add noise in one realm); silence.
+Soft on purpose, though they look damning: a software or virtual renderer away from a datacentre and every other `hardware_probes` rule (virtual machines, remote desktops); `hash_rate_vs_device` even above its impossible line (the stage-2 solve is so short that a late hidden-URL fetch can shrink its measured time to almost nothing); every clock check (clock steps, suspend, custom timer settings); hidden-URL, latency and resource-fetch timing; a difference in `hardwareConcurrency`, language or user agent between page and worker, and a difference in shader scene hashes alone (privacy modes spoof or add noise in one realm); silence.
 
 The `render_consistency` and `gl_signature` items can also come from a fingerprint-spoofing extension, which modifies the browser; they are unverified on real hardware.
 

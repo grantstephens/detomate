@@ -97,7 +97,7 @@ fn is_gate(d: Decision) -> bool {
 }
 
 #[test]
-fn a_lighthouse_load_is_priced_at_every_stage_and_never_refused_on_soft_evidence() {
+fn a_lighthouse_load_is_refused_after_the_probe_for_having_no_graphics_card() {
     let cfg = guard();
     for name in ["lighthouse_phone_probe", "lighthouse_desktop_probe"] {
         let r = record(name);
@@ -106,18 +106,11 @@ fn a_lighthouse_load_is_priced_at_every_stage_and_never_refused_on_soft_evidence
         // The recorded v0.1.14 scores were 0.548 to 0.576: below the passive 0.616, the browser
         // checks it passed took the datacenter evidence back.
         assert!(s.auto >= cfg.high(), "{name}: {}", s.auto);
-        // Datacenter address and software renderer are both soft: more work, never a gate.
-        assert!(s.reasons.iter().all(|r| !r.hard), "{name}: {s:?}");
-        assert_eq!(d, Decision::Heavy, "{name}");
-        let (heavy, d) = run(&cfg, Stage::Heavy, &r.sig, &r.cli);
-        assert!(heavy.auto >= cfg.high(), "{name}: {}", heavy.auto);
-        assert_eq!(d, Decision::Pass { trust: Trust::Low }, "{name}");
-        // The scoring still accuses it: with the rule off it is refused as before.
-        let old = Config {
-            refuse_needs_hard: false,
-            ..guard()
-        };
-        assert!(is_gate(run(&old, r.stage, &r.sig, &r.cli).1), "{name}");
+        // A datacenter address alone is soft; with no graphics card behind it, it is hard.
+        let hard: Vec<_> = s.reasons.iter().filter(|r| r.hard).collect();
+        assert_eq!(hard.len(), 1, "{name}: {s:?}");
+        assert_eq!(hard[0].m, "hardware_probes", "{name}");
+        assert!(is_gate(d), "{name}: {d:?}");
         // Everything it passed earned nothing.
         for r in s.reasons.iter().filter(|r| r.dir == Direction::Human) {
             if r.m != "hardware_probes" {

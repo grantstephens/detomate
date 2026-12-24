@@ -35,13 +35,15 @@ The last step of [calibration](/calibrate/) sends you to this page. The guard th
 curl -i https://detomate.hub13.xyz/block-test/
 ```
 
-`curl` is refused at once with `403` and the "Access denied" page: a command-line client is obviously not a person's browser. A browser run from a datacenter is **not** refused for its address any more, and an automated browser that hides both its headless name and its automation flag can get through: in our last run five of fourteen automated browsers did. That is the price of the rule below.
+`curl` is refused at once with `403` and the "Access denied" page: a command-line client is obviously not a person's browser. A browser run from a datacenter is **not** refused for its address alone (it takes a second fact, such as having no graphics card), and an automated browser that hides both its headless name and its automation flag can get through: in our last run five of fourteen automated browsers did. That is the price of the rule below.
 
 ## Only hard evidence refuses
 
 {{name}} cannot yet measure how often it would turn a real stranger away: too few people have tried it. So refusing does not depend on that figure. A visitor is refused only when at least one finding is something a real person's unmodified browser cannot produce:
 
 - the user agent names a command-line library or a headless browser;
+- the browser has a feature the device in its user agent cannot have (an "iPhone" that is really a desktop Chromium);
+- the browser has no graphics card **and** comes from a datacentre;
 - the browser says it is being driven by automation (`navigator.webdriver`);
 - the page and a background worker of the same browser contradict each other about the graphics hardware, or a graphics function has been wrapped;
 - a puzzle was solved faster than the hardware could possibly do it.
