@@ -108,8 +108,8 @@ fn from_hex(h: &[u8]) -> Option<[u8; 32]> {
     }
     let nib = |c: u8| (c as char).to_digit(16);
     let mut out = [0u8; 32];
-    for (o, pair) in out.iter_mut().zip(h.chunks_exact(2)) {
-        *o = u8::try_from(nib(pair[0])? << 4 | nib(pair[1])?).ok()?;
+    for (o, &[hi, lo]) in out.iter_mut().zip(h.as_chunks::<2>().0) {
+        *o = u8::try_from(nib(hi)? << 4 | nib(lo)?).ok()?;
     }
     Some(out)
 }
