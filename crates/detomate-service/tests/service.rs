@@ -2123,6 +2123,46 @@ async fn pass_notes_survive_a_restart_and_die_with_the_secret() {
 }
 
 #[tokio::test]
+async fn a_compressed_asset_goes_to_clients_that_accept_it() {
+    let env = Env::new(HOSTING);
+    let assets = env.dir.path().join("assets");
+    std::fs::write(assets.join("loader.js"), "plain").unwrap();
+    std::fs::write(assets.join("loader.js.gz"), "packed").unwrap();
+    std::fs::write(assets.join("worker.js"), "plain").unwrap();
+    for (file, accept, body, encoding) in [
+        (
+            "loader.js",
+            "gzip, deflate, br, zstd",
+            "packed",
+            Some("gzip"),
+        ),
+        ("loader.js", "br;q=1.0, GZIP;q=0.8", "packed", Some("gzip")),
+        ("loader.js", "gzip;q=0, br", "plain", None),
+        ("loader.js", "br", "plain", None),
+        ("worker.js", "gzip", "plain", None),
+    ] {
+        let r = env
+            .get(
+                &format!("/__detomate/a/{file}"),
+                BROWSER,
+                &[("accept-encoding", accept)],
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{file} {accept}");
+        assert_eq!(r.text(), body, "{file} {accept}");
+        assert_eq!(r.header("content-encoding"), encoding, "{file} {accept}");
+        assert_eq!(r.header("vary"), Some("accept-encoding"));
+        assert_eq!(
+            r.header("content-type"),
+            Some("text/javascript; charset=utf-8")
+        );
+    }
+    // The compressed file is not a second way to ask for an asset.
+    let r = env.get("/__detomate/a/loader.js.gz", BROWSER, &[]).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn static_assets_come_from_the_whitelist_only() {
     let env = Env::new(HOSTING);
     let assets = env.dir.path().join("assets");

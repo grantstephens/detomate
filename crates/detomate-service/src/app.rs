@@ -614,21 +614,48 @@ async fn cont(
 
 const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
 
-async fn asset(State(f): State<Arc<Flow>>, Path(file): Path<String>) -> Response {
+async fn asset(
+    State(f): State<Arc<Flow>>,
+    Path(file): Path<String>,
+    headers: HeaderMap,
+) -> Response {
     let content_type = match file.as_str() {
         "loader.js" | "widget.js" | "worker.js" | "glpool.js" | "client.js" => JAVASCRIPT,
         "frame.js" if f.turnstile.is_some() => JAVASCRIPT,
         "client_bg.wasm" => "application/wasm",
         _ => return not_found(),
     };
-    client_file(&f, &file, content_type).await
+    client_file(&f, &headers, &file, content_type).await
 }
 
-/// A file of `service.assets_dir`, cacheable for five minutes.
-async fn client_file(f: &Flow, file: &str, content_type: &'static str) -> Response {
-    match tokio::fs::read(f.config.service.assets_dir.join(file)).await {
+/// A file of `service.assets_dir`, cacheable for five minutes. To a client that accepts gzip,
+/// `<file>.gz` beside it (written by `client/build.sh`) goes instead, if there is one.
+async fn client_file(
+    f: &Flow,
+    headers: &HeaderMap,
+    file: &str,
+    content_type: &'static str,
+) -> Response {
+    let dir = &f.config.service.assets_dir;
+    let packed = if accepts_gzip(headers) {
+        tokio::fs::read(dir.join(format!("{file}.gz"))).await.ok()
+    } else {
+        None
+    };
+    let gzipped = packed.is_some();
+    let read = match packed {
+        Some(bytes) => Ok(bytes),
+        None => tokio::fs::read(dir.join(file)).await,
+    };
+    match read {
         Ok(bytes) => {
             let mut r = reply(StatusCode::OK, content_type, bytes);
+            if gzipped {
+                r.headers_mut()
+                    .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            }
+            r.headers_mut()
+                .insert(header::VARY, HeaderValue::from_static("accept-encoding"));
             r.headers_mut().insert(
                 header::CACHE_CONTROL,
                 HeaderValue::from_static("public, max-age=300"),
@@ -643,8 +670,27 @@ async fn client_file(f: &Flow, file: &str, content_type: &'static str) -> Respon
     }
 }
 
-async fn api_js(State(f): State<Arc<Flow>>) -> Response {
-    client_file(&f, "api.js", JAVASCRIPT).await
+async fn api_js(State(f): State<Arc<Flow>>, headers: HeaderMap) -> Response {
+    client_file(&f, &headers, "api.js", JAVASCRIPT).await
+}
+
+/// Whether `Accept-Encoding` names gzip without `q=0`.
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|coding| {
+            let mut parts = coding.split(';').map(str::trim);
+            parts
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case("gzip"))
+                && !parts.any(|p| {
+                    p.strip_prefix("q=")
+                        .is_some_and(|q| q.parse() == Ok(0.0_f32))
+                })
+        })
 }
 
 #[derive(Deserialize)]
