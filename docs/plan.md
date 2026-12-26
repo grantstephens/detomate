@@ -416,3 +416,11 @@ Also in 0.6.3: the connect/TLS timing rule (a relayed connection, proxy and a li
 price: a proxied-looking visit on guard is asked for 3 MiB, and not sending it, or sending it from another network, adds
 to the score. A "no bytes, no pass" toll was rejected: everything is a score contributor. Neither is verified on real
 visitors.
+
+Matrix on 0.6.3 (26 Dec, 16 cells x 3): home, only `rebrowser-spoofed-ua`, `patchright-spoofed-ua` (software GPU alone,
+0.57) and `patchright-both-realms` (limit quiz alone, 0.53) get in, 3/3 each; GitHub runner (AS8075, now classed
+hosting), 0/48. **Harness bug, fixed:** puppeteer-extra's stealth plugin pushed `--disable-blink-features=
+AutomationControlled` into the launch args array every stack shared, so every browser launched after a stealth one had
+`navigator.webdriver` hidden. Earlier matrix results for stacks that came later in the order (phone claims above all)
+were too good for the bot. The first 0.6.3 run, still contaminated, also had `patchright-both-realms` (unaffected by the
+bug) in from the runner once in three, when the random limit profile missed it: datacentre alone is 0.585.

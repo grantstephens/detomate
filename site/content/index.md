@@ -62,9 +62,9 @@ Solving the puzzle is allowed; it just costs more the more automated the client 
 
 ## What it has caught so far
 
-On the [test page](/block-test/), where {{name}} enforces, one run of 16 automated clients from a home connection (24 December 2026, version 0.6.0) went like this: `curl`, plain headless browsers, a driven browser with its user agent disguised and the common stealth plugins were **refused**; five **got in**, the ones that hide both the automation flag and the headless name (patched drivers such as `patchright` and `rebrowser`, and a faked phone). A script with a borrowed browser name and no JavaScript never got past the check page.
+On the [test page](/block-test/), where {{name}} enforces, 16 automated clients each tried three times (26 December 2026, version 0.6.3). From a home connection, `curl`, plain headless browsers, a driven browser with its user agent disguised, faked phones and the common stealth plugins were **refused**. Three clients **got in** every time: the patched drivers `patchright` and `rebrowser` wearing a normal user agent. A script with a borrowed browser name and no JavaScript never got past the check page. From a data centre none of the 16 got in, though one did once in an earlier run that day.
 
-The rules have changed since that run: every finding now [adds to one score](/block-test/#what-gets-refused), and the owner picks where the line is. This is a small test, not a benchmark. The [field notes](/field-notes/) keep the dated record, including what did not work.
+This is a small test, not a benchmark. The [field notes](/field-notes/) keep the dated record, including what did not work and a mistake we made in earlier figures.
 
 ## What it looks at
 
