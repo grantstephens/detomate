@@ -63,6 +63,12 @@ const GAP_STRONG_STR: f32 = 0.6;
 /// Extra milliseconds at which the gap is weak proxy evidence.
 const GAP_WEAK_MS: f64 = 40.0;
 const GAP_WEAK_STR: f32 = 0.3;
+// UNVERIFIED on real visitors. Residential exits measured 144 ms and up to connect with a TLS
+// handshake shorter than that in 152 of 159 loads; direct loads 0 of 11 (plan.md, 23 Dec).
+const NAV_TCP_MS: f64 = 100.0;
+/// Proxy strength, and the small bot strength (0.2 nats at weight 0.4) that makes the visit pay more.
+const NAV_STR: f32 = 0.6;
+const NAV_BOT_STR: f32 = 0.5;
 
 pub struct LatencyProbe {
     decl: ModuleDecl,
@@ -212,7 +218,7 @@ impl Module for LatencyProbe {
         pairs.push((Value::from("client_rtt_ms"), num_or_nil(client_rtt_ms)));
         pairs.push((Value::from("gap_ms"), num_or_nil(gap_ms)));
         pairs.push((Value::from("cli_gap_ms"), num_or_nil(cli_gap_ms)));
-        // The browser's own connection timing: recorded, never judged (render-and-transport.md, 4g).
+        // The browser's own connection timing (render-and-transport.md, 4g).
         if let [tcp, tls, req] = nav[..] {
             pairs.push((Value::from("nav_tcp_ms"), Value::from(tcp)));
             pairs.push((Value::from("nav_tls_ms"), Value::from(tls)));
@@ -228,12 +234,16 @@ impl Module for LatencyProbe {
         pairs.push((Value::from("origin_rtt_ms"), Value::from(origin_ms)));
         pairs.push((Value::from("origin_src"), Value::from(origin_src)));
         let extra = gap_ms.map_or(0.0, |g| g - origin_ms);
-        let (dir, strength, why) = if extra >= GAP_WEAK_MS {
-            let str = if extra >= GAP_STRONG_MS {
-                GAP_STRONG_STR
-            } else {
-                GAP_WEAK_STR
-            };
+        let gap_str = (extra >= GAP_WEAK_MS).then_some(if extra >= GAP_STRONG_MS {
+            GAP_STRONG_STR
+        } else {
+            GAP_WEAK_STR
+        });
+        // A relay answers the TCP connect only after making its own onward one, while TLS runs end
+        // to end: a connect slower than the handshake is a connection through another machine.
+        let relayed = matches!(nav[..], [tcp, tls, _] if tcp >= NAV_TCP_MS && tls < tcp);
+        let (dir, strength, why) = if let Some(str) = gap_str.filter(|s| !relayed || *s >= NAV_STR)
+        {
             (
                 Direction::Bot,
                 str,
@@ -241,6 +251,13 @@ impl Module for LatencyProbe {
                     "round trip is {} ms longer than the connection the edge sees: a hop the edge cannot see",
                     extra.round() as u64
                 ),
+            )
+        } else if relayed {
+            (
+                Direction::Bot,
+                NAV_STR,
+                "the TCP connect took longer than the TLS handshake: a relayed connection"
+                    .to_owned(),
             )
         } else if let Some(g) = cli_gap_ms {
             (
@@ -284,6 +301,14 @@ impl Module for LatencyProbe {
                     extra.round() as u64
                 ),
             ));
+        } else if relayed {
+            items.push(util::ev(
+                Value::Nil,
+                Direction::Bot,
+                Feed::Bot,
+                NAV_BOT_STR,
+                "the browser's connection is relayed through another machine",
+            ));
         }
         ModuleOutput::evidence(items)
     }
@@ -317,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn nav_timing_is_recorded_and_never_judged() {
+    fn nav_timing_is_recorded_and_only_a_slow_connect_before_a_quick_handshake_is_judged() {
         let nav = |xs: &[f64]| {
             run(Some(util::map([
                 ("nav", arr(xs)),
@@ -325,8 +350,19 @@ mod tests {
             ])))
         };
         let out = nav(&[200.0, 120.0, 130.0]);
-        assert_eq!(out.ev.len(), 1);
-        assert_eq!((out.ev[0].dir, out.ev[0].str), (Direction::Human, 0.0));
+        assert_eq!(out.ev.len(), 2);
+        assert_eq!((out.ev[0].dir, out.ev[0].str), (Direction::Bot, NAV_STR));
+        assert_eq!(
+            (out.ev[1].dir, out.ev[1].str),
+            (Direction::Bot, NAV_BOT_STR)
+        );
+        // At the line it counts; a quick connect, or a handshake as long as the connect, does not.
+        assert_eq!(nav(&[100.0, 99.0, 5.0]).ev.len(), 2);
+        for direct in [&[99.0, 20.0, 5.0][..], &[200.0, 200.0, 5.0][..]] {
+            let out = nav(direct);
+            assert_eq!(out.ev.len(), 1, "{direct:?}");
+            assert_eq!((out.ev[0].dir, out.ev[0].str), (Direction::Human, 0.0));
+        }
         assert_eq!(util::num(val(&out, "nav_tcp_ms")), Some(200.0));
         assert_eq!(util::num(val(&out, "nav_tls_ms")), Some(120.0));
         assert_eq!(util::num(val(&out, "nav_req_ms")), Some(130.0));

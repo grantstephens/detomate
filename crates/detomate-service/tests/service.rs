@@ -57,8 +57,8 @@ high = 0.9
 
 /// A client that never hit the hidden URL has a little bot evidence at the probe (over
 /// `probe_pass_bot_nats`, under `high`), so it is sent on to the heavy stage. The puzzles are tiny:
-/// 4 bits x 8 at stage 2, 2 bits x 2 over 1024 blocks at stage 3. What the funnel decides after the
-/// heavy answer is up to the gates: the evidence is still there, so only a gate can let it in.
+/// 4 bits x 8 at stage 2, 2 bits x 2 over 1024 blocks at stage 3. Paying it under `high` passes with
+/// low trust.
 const HEAVY: &str = r#"
 [net]
 trusted_proxies = ["10.0.0.0/8"]
@@ -78,6 +78,20 @@ mode = "on"
 low = 0.42
 high = 0.9
 "#;
+
+/// `toml` with `high` brought down to where the evidence these tests raise crosses it.
+fn high_at(toml: &str, high: &str) -> String {
+    toml.replace("high = 0.9", &format!("high = {high}"))
+}
+
+/// `toml` where a heavy solve no tab could manage takes a client that was under `high` over it.
+/// The puzzle is big enough that solving it in 1 ms is past what any tab can hash.
+fn outrun_refuses(toml: &str) -> String {
+    format!(
+        "{}\n[engine.modules.heavy_rate_vs_device]\nmode = \"on\"\n",
+        high_at(toml, "0.6").replace("mem_log2 = 10", "mem_log2 = 14")
+    )
+}
 
 /// `toml` with the heavy stage off: a client that would reach it goes to the cheapest gate.
 fn heavy_off(toml: &str) -> String {
@@ -232,11 +246,6 @@ fn router_in(
     // The grace has its own test; everywhere else a missing hit must not slow the tests down.
     if !toml.contains("hidden_grace_ms") {
         c.service.hidden_grace_ms = 0;
-    }
-    // The gates and refusals here are driven by soft evidence; the rule that only hard evidence
-    // may refuse has its own test.
-    if !toml.contains("refuse_needs_hard") {
-        c.engine.refuse_needs_hard = false;
     }
     c.service.secret_file = dir.join("secret");
     c.service.assets_dir = dir.join("assets");
@@ -912,7 +921,7 @@ async fn widget_start_issues_a_challenge_and_answer_returns_the_note_without_a_c
 async fn failing_the_probe_refuses_through_the_gate_path() {
     // Without a heavy stage, a client that fails the probe but is not blocked goes to the
     // cheapest gate; there is none here.
-    let env = Env::new(&heavy_off(PROBE_PASS));
+    let env = Env::new(&heavy_off(&high_at(PROBE_PASS, "0.5")));
     let probe = env.check("/", &[]).await.challenge();
     // The hidden URL fetched within the same millisecond as the HTML: faster than any round trip.
     hit_hidden(&env, &probe).await;
@@ -1507,7 +1516,7 @@ proxy_bits_per_nat = 0.0
 }
 
 #[tokio::test]
-async fn a_client_that_pays_the_heavy_puzzle_is_let_in_by_the_gate() {
+async fn a_client_that_pays_the_heavy_puzzle_is_let_in_with_low_trust() {
     let env = paid_env(HEAVY);
     let (_, r) = probe_answered(&env, "interstitial").await;
     // Still in the funnel: no note, no cookie, nothing counted yet.
@@ -1560,7 +1569,7 @@ async fn a_client_that_pays_the_heavy_puzzle_is_let_in_by_the_gate() {
     let body = r.json();
     assert_eq!(
         (body["next"].clone(), body["trust"].clone()),
-        (json!("pass"), json!("full"))
+        (json!("pass"), json!("low"))
     );
     let cookie = r.header("set-cookie").unwrap();
     assert!(cookie.starts_with(&format!("detomate_pass={}", body["pass"].as_str().unwrap())));
@@ -1569,10 +1578,10 @@ async fn a_client_that_pays_the_heavy_puzzle_is_let_in_by_the_gate() {
         .await;
     assert_eq!(ok.status, StatusCode::OK);
     let m = mix(&env).await;
-    // The gate that let it in is where a client that paid the puzzle ends up.
+    // Under `high` no gate is consulted.
     assert_eq!(
         (m["total"].clone(), m["gated"].clone()),
-        (json!(1), json!(1.0))
+        (json!(1), json!(0.0))
     );
 }
 
@@ -1603,7 +1612,10 @@ async fn the_widget_gets_the_note_in_json_without_a_cookie() {
 
 #[tokio::test]
 async fn a_client_whose_heavy_solve_outruns_its_probe_goes_to_the_gate() {
-    let env = Env::with_gates(HEAVY, GateSet::new(vec![Box::new(RedirectGate)]));
+    let env = Env::with_gates(
+        &outrun_refuses(HEAVY),
+        GateSet::new(vec![Box::new(RedirectGate)]),
+    );
     let (_, r) = probe_answered(&env, "interstitial").await;
     let next = r.json();
     assert_eq!(next["next"], "heavy");
@@ -1636,7 +1648,7 @@ async fn a_client_whose_heavy_solve_outruns_its_probe_goes_to_the_gate() {
 
 #[tokio::test]
 async fn without_a_gate_a_failed_heavy_stage_refuses() {
-    let env = Env::new(HEAVY);
+    let env = Env::new(&outrun_refuses(HEAVY));
     let (_, r) = probe_answered(&env, "widget").await;
     let next = r.json();
     let (_, nonces) = solve_heavy(&next);
@@ -1649,7 +1661,7 @@ async fn without_a_gate_a_failed_heavy_stage_refuses() {
 
 #[tokio::test]
 async fn with_heavy_off_the_client_goes_straight_to_the_cheapest_gate() {
-    let toml = heavy_off(HEAVY);
+    let toml = heavy_off(&high_at(HEAVY, "0.5"));
     let env = Env::with_gates(&toml, GateSet::new(vec![Box::new(RedirectGate)]));
     let (probe, r) = probe_answered(&env, "interstitial").await;
     let body = r.json();
@@ -2021,7 +2033,7 @@ async fn continue_never_redirects_off_site() {
 
 #[tokio::test]
 async fn hidden_urls_record_what_the_request_looked_like() {
-    let env = Env::new(&heavy_off(PROBE_PASS));
+    let env = Env::new(&heavy_off(&high_at(PROBE_PASS, "0.5")));
     let load_of = |p: &Value| p["load"].as_str().unwrap().to_owned();
     // Script variant with correct header, wrong header, and the wrong destination.
     let a = env.check("/", &[]).await.challenge();
@@ -2977,7 +2989,10 @@ async fn the_heavy_answer_is_scored_the_same_whatever_the_upload_did() {
         let r = env.post(HEAVY_API, BROWSER, &body).await;
         assert_eq!(r.json()["next"], "pass", "{upload:?} {up_ms:?}");
     }
-    let env = Env::with_gates(&heavy_up(), GateSet::new(vec![Box::new(RedirectGate)]));
+    let env = Env::with_gates(
+        &outrun_refuses(&heavy_up()),
+        GateSet::new(vec![Box::new(RedirectGate)]),
+    );
     let (next, api) = heavy_next(&env).await;
     upload_bytes(&env, &api, 4096).await;
     let (_, nonces) = solve_heavy(&next);
@@ -2988,6 +3003,82 @@ async fn the_heavy_answer_is_scored_the_same_whatever_the_upload_did() {
         env.post(HEAVY_API, BROWSER, &body).await.json()["next"],
         "gate"
     );
+}
+
+#[tokio::test]
+async fn a_proxy_looking_visit_is_asked_for_more_and_what_it_skips_or_reroutes_is_scored() {
+    let toml = with_record(&HEAVY_PROXY.replace(
+        "[heavy]\n",
+        "[heavy]\nupload_bytes = 4096\nupload_proxied_bytes = 8192\n",
+    )) + "[engine.modules.upload_vs_network]\nmode = \"on\"\n";
+
+    // (visit from, chunk sent from, asked, budget, elsewhere, why)
+    for (ip, from, asked, budget, elsewhere, why) in [
+        (
+            BROWSER,
+            None,
+            4096,
+            1500,
+            false,
+            "did not send the upload it was asked for",
+        ),
+        (
+            HOSTING_IP,
+            Some(HOME_IP),
+            8192,
+            6000,
+            true,
+            "the upload came from a different network than the visit",
+        ),
+    ] {
+        let env = Env::new(&toml);
+        let probe = env
+            .get(
+                "/__detomate/check",
+                PROXY,
+                &[
+                    ("x-forwarded-for", ip),
+                    ("x-forwarded-uri", "/"),
+                    ("user-agent", CHROME),
+                ],
+            )
+            .await
+            .challenge();
+        env.advance(100);
+        let r = env
+            .post(ANSWER, ip, &answer_body(&probe, "widget", &s0(), s1()))
+            .await;
+        let next = r.json();
+        assert_eq!(next["next"], "heavy", "{next}");
+        assert_eq!(next["up"]["bytes"], asked, "{ip}");
+        assert_eq!(next["up"]["budget_ms"], budget, "{ip}");
+        if let Some(from) = from {
+            let api = next["up"]["api"].as_str().unwrap();
+            let r = env
+                .send(request("POST", api, from, &[], vec![7u8; 100]))
+                .await;
+            assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text());
+        }
+        let (_, nonces) = solve_heavy(&next);
+        env.advance(100);
+        let r = env
+            .post(HEAVY_API, ip, &heavy_body(&next, "widget", &nonces))
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        let lines = record_lines(&env);
+        let heavy = lines.iter().find(|l| l["stage"] == "heavy").unwrap();
+        let up = &heavy["cli"]["upload_vs_network"];
+        assert_eq!(up["up_asked"], asked);
+        assert_eq!(up["up_elsewhere"], elsewhere, "{ip}");
+        let reasons = heavy["scores"]["reasons"].as_array().unwrap();
+        let said = reasons.iter().find(|r| r["why"] == why);
+        let said = said.unwrap_or_else(|| panic!("{ip}: no '{why}' in {reasons:?}"));
+        assert_eq!(
+            (&said["m"], &said["dir"]),
+            (&json!("upload_vs_network"), &json!("bot"))
+        );
+        assert!(said["eff"].as_f64().unwrap() > 0.0, "{said}");
+    }
 }
 
 #[tokio::test]

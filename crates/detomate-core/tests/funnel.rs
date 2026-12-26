@@ -112,7 +112,9 @@ fn thresholds_per_stage() {
     assert_eq!(at(Stage::Probe, 0.60), Decision::Heavy);
     assert_eq!(at(Stage::Probe, 0.80), Decision::Gate(0));
     assert_eq!(at(Stage::Heavy, 0.39), FULL);
-    assert_eq!(at(Stage::Heavy, 0.60), Decision::Gate(0));
+    // Below `high` nothing is refused, even after the heavy stage.
+    assert_eq!(at(Stage::Heavy, 0.60), LOW);
+    assert_eq!(at(Stage::Heavy, 0.80), Decision::Gate(0));
 }
 
 #[test]
@@ -402,10 +404,11 @@ fn accused(stage: Stage, hard: &[bool]) -> Scores {
 }
 
 #[test]
-fn soft_evidence_alone_never_gates_or_blocks_and_passes_low_after_heavy() {
+fn with_refuse_needs_hard_soft_evidence_never_gates_or_blocks() {
     let g = GateSet::new(vec![gate("redirect", GateCost::Free)]);
     for p in Preset::ALL {
         let mut c = cfg(p);
+        c.refuse_needs_hard = true;
         c.min_stage_to_skip_to_gate = Stage::Passive;
         c.block = Some(0.95);
         for (stage, want) in [
@@ -432,6 +435,7 @@ fn soft_evidence_alone_never_gates_or_blocks_and_passes_low_after_heavy() {
 fn one_hard_item_that_counts_still_refuses() {
     let g = GateSet::new(vec![gate("redirect", GateCost::Free)]);
     let mut c = cfg(Preset::Balanced);
+    c.refuse_needs_hard = true;
     let s = accused(Stage::Heavy, &[false, true]);
     assert_eq!(decide_with(&c, &s, false, true, &g), Decision::Gate(0));
     c.block = Some(0.95);

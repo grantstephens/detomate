@@ -11,10 +11,14 @@
 //! The evidence always carries the measurement in `val`. Its strength is zero except for one small
 //! human-direction rule: on a residential or mobile address, a rate inside the span that real lines
 //! of that kind gave (and not the datacenter-class rate) counts as "consistent with an access line".
+//!
+//! The upload is also a price the visit is asked to pay. Not sending it, or sending it from another
+//! network than the visit's, is a small piece of bot evidence; it never refuses by itself.
 
 use detomate_core::Module;
 use detomate_proto::{
-    Direction, Feed, ModuleDecl, ModuleInput, ModuleOutput, Need, NoOpinion, Silence, Stage, Value,
+    Direction, Evidence, Feed, ModuleDecl, ModuleInput, ModuleOutput, Need, NoOpinion, Silence,
+    Stage, Value,
 };
 
 use crate::util;
@@ -30,6 +34,9 @@ const MIN_BYTES: f64 = 65_536.0;
 const MIN_MS: f64 = 25.0;
 // UNVERIFIED: small on purpose; with weight 0.4 this is 0.12 nats toward "not proxied".
 const HUMAN_STR: f32 = 0.3;
+// UNVERIFIED: small on purpose; with weight 0.4 these are 0.2 and 0.3 nats.
+const SKIPPED_STR: f32 = 0.5;
+const ELSEWHERE_STR: f32 = 0.75;
 /// At most this many `detail` rows are read (the service records at most as many chunks).
 const DETAIL_MAX: usize = 16;
 /// `buffered` needs a corrected time of at least this many ms ...
@@ -77,7 +84,7 @@ impl UploadVsNetwork {
                 "upload_vs_network",
                 Stage::Heavy,
                 &[Need::ClientScript],
-                &[Feed::Proxy],
+                &[Feed::Proxy, Feed::Bot],
                 Silence::Ignore,
                 0.4,
                 0.4,
@@ -103,11 +110,15 @@ impl Module for UploadVsNetwork {
         let Some(up) = input.cli.as_ref() else {
             return ModuleOutput::no_opinion(NoOpinion::NoAnswer);
         };
+        let toll = toll(up);
         let (Some(bytes), Some(ms)) = (
             util::get_num(up, "bytes").filter(|b| *b > 0.0),
             util::get_num(up, "ms").filter(|m| *m >= 0.0),
         ) else {
-            return ModuleOutput::no_opinion(NoOpinion::NoAnswer);
+            return match toll {
+                Some(item) => ModuleOutput::evidence(vec![item]),
+                None => ModuleOutput::no_opinion(NoOpinion::NoAnswer),
+            };
         };
         let cli_ms = util::get_num(up, "cli_ms");
         // The service clock has millisecond resolution: a body that arrived within one tick is a
@@ -151,14 +162,32 @@ impl Module for UploadVsNetwork {
         } else {
             (0.0, "upload measured")
         };
-        ModuleOutput::evidence(vec![util::ev(
-            val,
-            Direction::Human,
-            Feed::Proxy,
-            strength,
-            why,
-        )])
+        let mut items = vec![util::ev(val, Direction::Human, Feed::Proxy, strength, why)];
+        items.extend(toll);
+        ModuleOutput::evidence(items)
     }
+}
+
+/// Bot evidence from how the asked-for upload was paid: `up_elsewhere`, or less than half of
+/// `up_asked` with the client done in under half of `up_budget_ms`. A slow line spends its budget,
+/// so it is not held against anyone.
+fn toll(up: &Value) -> Option<Evidence> {
+    let (str, why) = if util::get(up, "up_elsewhere") == Some(&Value::Boolean(true)) {
+        (
+            ELSEWHERE_STR,
+            "the upload came from a different network than the visit",
+        )
+    } else {
+        let asked = get_nonneg(up, "up_asked")?;
+        let spent = get_nonneg(up, "up_spent_ms")?;
+        let budget = get_nonneg(up, "up_budget_ms")?;
+        let sent = get_nonneg(up, "bytes").unwrap_or(0.0);
+        if sent * 2.0 >= asked || spent * 2.0 >= budget {
+            return None;
+        }
+        (SKIPPED_STR, "did not send the upload it was asked for")
+    };
+    Some(util::ev(Value::Nil, Direction::Bot, Feed::Bot, str, why))
 }
 
 #[cfg(test)]
@@ -197,7 +226,7 @@ mod tests {
         assert_eq!(d.n, "upload_vs_network");
         assert_eq!(d.stage, Stage::Heavy);
         assert_eq!(d.needs, vec![Need::ClientScript]);
-        assert_eq!(d.feeds, vec![Feed::Proxy]);
+        assert_eq!(d.feeds, vec![Feed::Proxy, Feed::Bot]);
         assert_eq!(d.silence, Silence::Ignore);
         assert_eq!((d.w, d.cap), (0.4, 0.4));
     }
@@ -223,6 +252,33 @@ mod tests {
         ] {
             assert_eq!(run_with(Signals::default(), cli), none);
         }
+    }
+
+    #[test]
+    fn an_unpaid_upload_counts_only_when_there_was_time_to_pay_it() {
+        let paid = |bytes: u64, spent: u64, elsewhere: bool| {
+            let out = run_with(
+                Signals::default(),
+                up(&[
+                    ("bytes", Value::from(bytes)),
+                    ("ms", Value::from(5)),
+                    ("up_asked", Value::from(1_000_000)),
+                    ("up_spent_ms", Value::from(spent)),
+                    ("up_budget_ms", Value::from(6000)),
+                    ("up_elsewhere", Value::Boolean(elsewhere)),
+                ]),
+            );
+            out.ev
+                .iter()
+                .filter(|e| e.feed == Feed::Bot)
+                .map(|e| e.str)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(paid(0, 0, false), [SKIPPED_STR], "nothing sent at all");
+        assert_eq!(paid(32_768, 40, false), [SKIPPED_STR], "one token chunk");
+        assert!(paid(500_000, 40, false).is_empty(), "half of it arrived");
+        assert!(paid(32_768, 3000, false).is_empty(), "a slow line");
+        assert_eq!(paid(1_000_000, 900, true), [ELSEWHERE_STR]);
     }
 
     #[test]

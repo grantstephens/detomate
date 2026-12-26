@@ -38,7 +38,17 @@ const SCHEMA: &[(&str, &[&str], &[&str])] = &[
         "upload_vs_network",
         &[],
         &[
-            "bytes", "ms", "chunks", "cli_ms", "ms_adj", "rtt_ms", "detail",
+            "bytes",
+            "ms",
+            "chunks",
+            "cli_ms",
+            "ms_adj",
+            "rtt_ms",
+            "detail",
+            "up_asked",
+            "up_spent_ms",
+            "up_budget_ms",
+            "up_elsewhere",
         ],
     ),
 ];

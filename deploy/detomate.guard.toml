@@ -113,11 +113,18 @@ label_key_env = "DETOMATE_LABEL_KEY"
 [guard]
 noscript = "refuse"
 
-# [stage2] and [heavy] keep their defaults. The thresholds are explicit: `low` is 0.4 and `high` is 0.52
+# A visit that looks proxied is asked to upload 3 MiB instead of the default 512 KiB during the heavy
+# stage: residential proxies charge by the byte. Not sending it only adds to the score.
+[heavy]
+upload_proxied_bytes = 3145728
+
+# [stage2] keeps its defaults. The thresholds are explicit: `low` is 0.4 and `high` is 0.64
 # instead of 0.8. From the probe on, a visitor whose bot evidence is small (`probe_pass_bot_nats`,
-# default 0.15) passes; above `high` it is refused right after the probe, without being offered the
-# heavy puzzle: this page blocks, it does not charge. Between the two the heavy stage still gives a
-# borderline visitor a last chance.
+# default 0.15) passes; at `high` or above it is refused. Between the two it gets the heavy puzzle and
+# then passes with low trust.
+#
+# `high` is the dial. A datacentre address alone scores 0.616; one robot tell at full weight (0.6
+# nats, see the weights below) scores 0.646; a datacentre address with no graphics card 0.68.
 #
 # `min_stage_to_skip_to_gate = "passive"` lets a refusal happen on the very first request too: a plain
 # 403 page, no JavaScript needed. The library default needs two modules to agree
@@ -125,7 +132,7 @@ noscript = "refuse"
 # page sets it to 1, so one hard finding on the first request is enough. A real deployment should keep
 # the default of 2.
 [engine]
-threshold = { explicit = { low = 0.4, high = 0.52 } }
+threshold = { explicit = { low = 0.4, high = 0.64 } }
 min_stage_to_skip_to_gate = "passive"
 passive_refuse_min_modules = 1
 
@@ -134,6 +141,8 @@ passive_refuse_min_modules = 1
 mode = "on"
 [engine.modules.tls_ua_coherence]
 mode = "on"
+w = 1.0
+cap = 0.6
 [engine.modules.resource_fetch_coherence]
 mode = "on"
 [engine.modules.hash_rate_vs_device]
@@ -146,10 +155,14 @@ mode = "on"
 mode = "on"
 [engine.modules.hardware_probes]
 mode = "on"
+w = 0.6
+cap = 0.6
 # render_consistency: page against a dedicated worker. Measured on a software-only machine against
 # two stealth plugins; not yet seen on a real GPU, so the record of the prod instance is the check.
 [engine.modules.render_consistency]
 mode = "on"
+w = 1.0
+cap = 0.6
 # gl_signature: 8 random WebGL readings per visit (3 of them from the anchor set, see
 # docs/contracts/randomness.md) against a software renderer's table. "on" since real-GPU data (a phone's
 # Mali-G715, a desktop's Radeon 780M, via the /physics/ page) showed neither can match every asked limit.
@@ -164,6 +177,7 @@ mode = "on"
 # still unverified on real visitors.
 [engine.modules.latency_probe]
 mode = "on"
-# Record only: the upload test's bands are not verified yet.
+# The upload: not sending what was asked, or sending it from another network, counts a little. The
+# upload rate itself earns nothing.
 [engine.modules.upload_vs_network]
-mode = "record"
+mode = "on"

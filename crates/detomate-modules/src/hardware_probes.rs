@@ -1,9 +1,9 @@
 //! `hardware_probes`: does the hardware the client measured fit the device its user agent claims?
 //! The client's probes (`cli["hardware_probes"]`: the sign byte of a computed NaN, the WebGL
 //! renderer, a pointer-chase timing) are judged only against the claim, never against a fixed
-//! speed. The NaN byte is read only for Chromium-family user agents. Two rules are hard evidence
-//! besides the automation flag: a reading the claimed browser cannot give, and no graphics card on a
-//! datacentre network. Rules: docs/contracts/hardware-probes.md, section 3; docs/contracts/modules.md, section 11.
+//! speed. The NaN byte is read only for Chromium-family user agents. Hard evidence: the automation
+//! flag and a reading the claimed browser cannot give. The network is scored by `asn_geo_rdns`,
+//! not here. Rules: docs/contracts/hardware-probes.md, section 3; docs/contracts/modules.md, section 11.
 //!
 //! The evidence always carries the measurements in `val`, so every load is a datapoint. The timings
 //! and core count are recorded for later and take no part in any rule; the touch points take part in
@@ -14,8 +14,8 @@
 
 use detomate_core::Module;
 use detomate_proto::{
-    AsnClass, Direction, Evidence, Feed, ModuleDecl, ModuleInput, ModuleOutput, Need, NoOpinion,
-    Silence, Stage, Value,
+    Direction, Evidence, Feed, ModuleDecl, ModuleInput, ModuleOutput, Need, NoOpinion, Silence,
+    Stage, Value,
 };
 
 use crate::ua::{self, Device, Family, Os};
@@ -28,8 +28,6 @@ const STR_AUTOMATION: f32 = 1.0;
 /// `deviceMemory` behind a user agent whose browser does not have it (anything on iOS, Firefox,
 /// Safari): the claim is false.
 const STR_IMPOSSIBLE: f32 = 1.0;
-/// A Chromium engine drawing without a graphics card from a datacentre.
-const STR_DATACENTRE_NO_GPU: f32 = 0.7;
 const STR_MOBILE_DESKTOP_GPU: f32 = 0.7;
 const STR_MOBILE_X86: f32 = 0.5;
 const STR_SOFTWARE: f32 = 0.5;
@@ -50,8 +48,6 @@ const SOFTWARE: &[&str] = &[
     "basic render",
     "microsoft basic",
 ];
-/// Windows' own software renderer, what a cloud or remote desktop shows a real person.
-const WINDOWS_SOFTWARE: &[&str] = &["basic render", "microsoft basic"];
 const DESKTOP_GPU: &[&str] = &[
     "nvidia", "geforce", "quadro", "radeon", "amd ", "rtx", "gtx", "iris", "uhd", "intel(r)",
     "arc ",
@@ -183,9 +179,6 @@ impl Module for HardwareProbes {
             && parsed.is_some_and(|u| {
                 u.os == Os::Ios || matches!(u.family, Family::Firefox | Family::Safari)
             });
-        let datacentre_no_gpu = chromium_engine
-            && input.sig.asn_class == Some(AsnClass::Hosting)
-            && (gl_null || (software && !matches(r, WINDOWS_SOFTWARE)));
 
         // Strongest applicable bot rule (first of equals, in contract order), else the human rule.
         // The last field marks hard evidence.
@@ -195,12 +188,6 @@ impl Module for HardwareProbes {
                 impossible,
                 STR_IMPOSSIBLE,
                 "a browser engine the claimed device cannot run",
-                true,
-            ),
-            (
-                datacentre_no_gpu,
-                STR_DATACENTRE_NO_GPU,
-                "no graphics card on a datacentre network",
                 true,
             ),
             (
@@ -220,6 +207,13 @@ impl Module for HardwareProbes {
                 desktop_ua && mobile_gpu && !desktop_gpu && !apple,
                 STR_DESKTOP_MOBILE_GPU,
                 "desktop agent with a mobile GPU",
+                false,
+            ),
+            // Chromium draws in software when it has no card, so no WebGL at all is as telling.
+            (
+                gl_null && chromium_engine,
+                STR_SOFTWARE,
+                "no graphics card",
                 false,
             ),
             (gl_null && claims_browser, STR_NO_WEBGL, "no WebGL", false),
@@ -401,8 +395,8 @@ mod tests {
         }
     }
 
-    /// The one item for a client on `class` reporting `deviceMemory` (when `mem`) and `gl`.
-    fn on_network(ua: &str, class: AsnClass, mem: bool, gl: Value) -> Evidence {
+    /// The one item for a client reporting `deviceMemory` (when `mem`) and `gl`.
+    fn item(ua: &str, mem: bool, gl: Value) -> Evidence {
         let mut p = vec![(Value::from("gl"), gl)];
         if mem {
             p.push((Value::from("mem"), Value::from(8)));
@@ -413,7 +407,6 @@ mod tests {
             0,
             Signals {
                 ua: Some(ua.to_owned()),
-                asn_class: Some(class),
                 ..Signals::default()
             },
         );
@@ -427,39 +420,27 @@ mod tests {
     fn device_memory_behind_a_browser_without_it_is_hard() {
         let firefox = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
         for ua in [IPHONE, MAC_INTEL, firefox] {
-            let e = on_network(ua, AsnClass::Residential, true, gl(APPLE));
+            let e = item(ua, true, gl(APPLE));
             assert_eq!((e.str, e.hard), (1.0, true), "{ua}");
-            assert!(!on_network(ua, AsnClass::Residential, false, gl(APPLE)).hard);
+            assert!(!item(ua, false, gl(APPLE)).hard);
         }
         for ua in [WIN, PIXEL] {
-            assert!(!on_network(ua, AsnClass::Residential, true, gl(ADRENO)).hard);
+            assert!(!item(ua, true, gl(ADRENO)).hard);
         }
     }
 
     #[test]
-    fn no_graphics_card_is_hard_only_for_chromium_in_a_datacentre() {
+    fn a_chromium_engine_without_a_graphics_card_counts_as_software_rendering() {
         let shapbot =
             "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ShapBot/0.1.0";
-        for g in [
-            Value::Nil,
-            gl(SWIFT),
-            gl("llvmpipe (LLVM 15.0.7, 256 bits)"),
-        ] {
-            for ua in [WIN, shapbot] {
-                let e = on_network(ua, AsnClass::Hosting, true, g.clone());
-                assert_eq!((e.str, e.hard), (0.7, true), "{ua} {g}");
+        for ua in [WIN, shapbot] {
+            for g in [Value::Nil, gl(SWIFT)] {
+                let e = item(ua, true, g);
+                assert_eq!((e.str, e.hard), (0.5, false), "{ua}");
             }
-            // At home, or in a browser without deviceMemory (Tor exits are datacentres).
-            assert!(!on_network(WIN, AsnClass::Residential, true, g.clone()).hard);
-            assert!(!on_network(WIN, AsnClass::Hosting, false, g).hard);
         }
-        // A cloud desktop draws with Windows' own renderer; a real card is a real card.
-        for r in [
-            "ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0, D3D11)",
-            NVIDIA,
-        ] {
-            assert!(!on_network(WIN, AsnClass::Hosting, true, gl(r)).hard, "{r}");
-        }
+        // Without deviceMemory (Firefox or Safari with WebGL switched off) it stays faint.
+        assert_eq!(item(WIN, false, Value::Nil).str, 0.2);
     }
 
     #[test]

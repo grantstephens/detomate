@@ -47,7 +47,7 @@ auto    = sigma(L_auto)
 ```
 Defaults: `k = 0.5`, `b0 = 0.5`. Unknown bot evidence (`L_bot = 0`) gives `gate = 0.38`; with credited human evidence (`L_bot = -1.2`, only possible from a human-credit module) `gate = 0.15`; two corroborating bot items (`L_bot = 1.2`) give `gate = 0.67`. A datacenter ASN is expressed as direct bot-feed evidence by its module, not through `k`. Human-like proxy evidence never lowers the automation score.
 
-A VPN or relay alone (`vpn` class: proxy item `0.8 * 0.6 = 0.48`, `L_bot = 0`) scores `sigma(0.5 * 0.48 * 0.378) = 0.5227`: under every preset's `high` (0.70 to 0.90), but above an explicit `high` of 0.52 such as the guard's. A VPN is not bot evidence, so it must never be refused on that score: at the passive stage no bot module corroborates it (so it is challenged), and after the probe `L_bot_pos = 0` passes it. Pinned for every preset and the guard's thresholds by `crates/detomate-modules/tests/hardening.rs`.
+A VPN or relay alone (`vpn` class: proxy item `0.8 * 0.6 = 0.48`, `L_bot = 0`) scores `sigma(0.5 * 0.48 * 0.378) = 0.5227`: under every preset's `high` (0.70 to 0.90) and the guard's 0.64, but above an explicit `high` of 0.52. A VPN is not bot evidence, so it must never be refused on that score: at the passive stage no bot module corroborates it (so it is challenged), and after the probe `L_bot_pos = 0` passes it. Pinned for every preset and the guard's thresholds by `crates/detomate-modules/tests/hardening.rs`.
 
 ## Invariants (core tests must enforce)
 1. **Bounded:** `|eff| <= cap` per item, and a module returns at most one item per feed (validation rejects duplicates, `MAX_EVIDENCE = 2`), so `cap` bounds a module's total contribution to each score; `cap` is further clamped to a global `MAX_CAP` (default 1.5) so a custom module cannot declare itself unbounded.
@@ -72,12 +72,13 @@ The score itself is not consulted for the pass: a client that paid the probe and
 ## Corroboration at the passive stage
 At `Stage::Passive` a score at or above `high` leaves the funnel (a gate or, with none configured, a refusal) only when at least `passive_refuse_min_modules` (default 2) **distinct modules** contributed positive `eff` on the bot feed. Otherwise the visitor is challenged (probe) as if it had scored below `high`; the refusal can still come after the probe. A bot-direction item whose `why` is one of `detomate_core::TOOL_UA_REASONS` ("self-declared HTTP library", "headless browser user agent", both from `tls_ua_coherence`) counts as one extra module of its own, so `curl` and its kin are refused on a single request. `0` and `1` disable the rule. Proxy-feed evidence, items with `eff = 0` and a second item of the same module do not count. `min_stage_to_skip_to_gate` keeps its meaning (which stage may reach a gate at all), and clients that cannot run script are not held to corroboration.
 
+## What refuses
+**Findings add up; the score against `high` decides.** For a script-capable client the funnel returns `Gate` or `Block` only when `auto >= high`. A client that does not pass and is under `high` goes on up the funnel (passive to probe, probe to heavy) and after the heavy stage passes with `Trust::Low`. `high` is the owner's dial: lowering it refuses on less evidence. A client that cannot run script is unaffected: the no-script policy is the owner's explicit choice.
+
 ## Hard evidence
-**Soft evidence may raise the price; only hard evidence may refuse.** The product cannot measure its false-refusal rate on strangers, so refusing must not depend on it.
+An owner who wants more than a score may set `refuse_needs_hard` (Config, default `false`): then `Gate` or `Block` also needs some reason with `hard`, `feed = bot` and `eff > 0` (a hard item of a record-mode module has `eff = 0` and does not count).
 
 `Evidence.hard` (default `false`, omitted on the wire when false) is copied to `Reason.hard`; it changes no score. Hard means a real person's unmodified browser cannot produce the finding; anything an honest unusual setup can produce is soft, and in doubt it is soft.
-
-With `refuse_needs_hard` (Config, default `true`) the funnel returns `Gate` or `Block` for a script-capable client only if some reason has `hard`, `feed = bot` and `eff > 0` (a hard item of a record-mode module has `eff = 0` and does not count). Without one, a client that does not pass goes on up the funnel (passive to probe, probe to heavy) and after the heavy stage passes with `Trust::Low`. With one, everything above applies unchanged. A client that cannot run script is unaffected: the no-script policy is the owner's explicit choice.
 
 The complete list of hard items:
 
@@ -86,7 +87,6 @@ The complete list of hard items:
 | `tls_ua_coherence` | self-declared HTTP library | No browser names itself `curl` or `python-requests`. |
 | `tls_ua_coherence` | headless browser user agent | Only a headless build says `HeadlessChrome`; nobody browses with one. |
 | `hardware_probes` | a browser engine the claimed device cannot run | Only Chromium has `deviceMemory`; a user agent for iOS, Firefox or Safari that has it is lying. |
-| `hardware_probes` | no graphics card on a datacentre network | Two independent facts. Not certain: a Linux cloud desktop without a GPU produces it too. |
 | `hardware_probes` | automation flag | `navigator.webdriver` is `true` only when the browser is under remote control. |
 | `render_consistency` | WebGL renderer differs between the page and a worker | One browser has one graphics stack; only rewriting the page's globals splits it. |
 | `render_consistency` | WebGL vendor differs between the page and a worker | As above. |
@@ -95,7 +95,7 @@ The complete list of hard items:
 | `gl_signature` | WebGL readings differ between the page and a worker (a context parameter) | A driver limit read twice is the same number unless one reading was faked. |
 | `heavy_rate_vs_device` | heavy solve faster than any browser tab can hash | A rate no tab reaches, timed by the server over a solve of seconds; a stall only lowers it. |
 
-Soft on purpose, though they look damning: a software or virtual renderer away from a datacentre and every other `hardware_probes` rule (virtual machines, remote desktops); `hash_rate_vs_device` even above its impossible line (the stage-2 solve is so short that a late hidden-URL fetch can shrink its measured time to almost nothing); every clock check (clock steps, suspend, custom timer settings); hidden-URL, latency and resource-fetch timing; a difference in `hardwareConcurrency`, language or user agent between page and worker, and a difference in shader scene hashes alone (privacy modes spoof or add noise in one realm); silence.
+Soft on purpose, though they look damning: a missing or software renderer and every other `hardware_probes` rule (virtual machines, remote desktops); `hash_rate_vs_device` even above its impossible line (the stage-2 solve is so short that a late hidden-URL fetch can shrink its measured time to almost nothing); every clock check (clock steps, suspend, custom timer settings); hidden-URL, latency and resource-fetch timing; a difference in `hardwareConcurrency`, language or user agent between page and worker, and a difference in shader scene hashes alone (privacy modes spoof or add noise in one realm); silence.
 
 The `render_consistency` and `gl_signature` items can also come from a fingerprint-spoofing extension, which modifies the browser; they are unverified on real hardware.
 

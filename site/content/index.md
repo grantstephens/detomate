@@ -64,7 +64,7 @@ Solving the puzzle is allowed; it just costs more the more automated the client 
 
 On the [test page](/block-test/), where {{name}} enforces, one run of 16 automated clients from a home connection (24 December 2026, version 0.6.0) went like this: `curl`, plain headless browsers, a driven browser with its user agent disguised and the common stealth plugins were **refused**; five **got in**, the ones that hide both the automation flag and the headless name (patched drivers such as `patchright` and `rebrowser`, and a faked phone). A script with a borrowed browser name and no JavaScript never got past the check page.
 
-That is fewer than before. Earlier versions refused every one of these, by also refusing on circumstantial signs; since we cannot measure how often that would turn away a real person, {{name}} now [refuses only on hard evidence](/block-test/#only-hard-evidence-refuses). This is a small test, not a benchmark. The [field notes](/field-notes/) keep the dated record, including what did not work.
+The rules have changed since that run: every finding now [adds to one score](/block-test/#what-gets-refused), and the owner picks where the line is. This is a small test, not a benchmark. The [field notes](/field-notes/) keep the dated record, including what did not work.
 
 ## What it looks at
 

@@ -91,16 +91,17 @@ impl Funnel {
     }
 
     /// Whether this client may be gated or blocked at all. A client that cannot run script always
-    /// may (the owner's explicit no-script policy); otherwise, with `refuse_needs_hard`, some
-    /// `hard` reason must count against it on the bot feed (a record-mode item has `eff = 0` and
-    /// does not).
+    /// may (the owner's explicit no-script policy). Otherwise its score must have reached `high`,
+    /// and with `refuse_needs_hard` some `hard` reason must also count against it on the bot feed
+    /// (a record-mode item has `eff = 0` and does not).
     pub fn may_refuse(&self, scores: &Scores, script_capable: bool) -> bool {
         !script_capable
-            || !self.refuse_needs_hard
-            || scores
-                .reasons
-                .iter()
-                .any(|r| r.hard && r.feed == Feed::Bot && r.eff > 0.0)
+            || scores.auto >= self.high
+                && (!self.refuse_needs_hard
+                    || scores
+                        .reasons
+                        .iter()
+                        .any(|r| r.hard && r.feed == Feed::Bot && r.eff > 0.0))
     }
 
     /// Decide for a client whose scores were computed at `stage`. A client passes below `low`
@@ -155,10 +156,8 @@ impl Funnel {
                 Stage::Heavy => Decision::Pass { trust: Trust::Low },
             };
         }
+        // From here a script-capable client is at or above `high`.
         let early = |stage_next: Decision| {
-            if s < self.high {
-                return stage_next;
-            }
             if stage == Stage::Passive && corroboration(scores) < self.passive_refuse_min_modules {
                 return stage_next;
             }

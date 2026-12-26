@@ -54,7 +54,11 @@ pub const COOKIE_NAME: &str = "detomate_pass";
 /// Lifetime of the pass note handed to a gate.
 pub const GATE_TOKEN_TTL_SECS: u64 = 300;
 /// Keys only the server may put into a module payload.
-const RESERVED_KEYS: [&str; 13] = [
+const RESERVED_KEYS: [&str; 17] = [
+    "up_asked",
+    "up_spent_ms",
+    "up_budget_ms",
+    "up_elsewhere",
     "hps",
     "hashes",
     "srv_dt_ms",
@@ -79,6 +83,9 @@ const MAX_RTTS: usize = 16;
 const UP_RTT_ROUNDS: f64 = 4.0;
 /// The upload budget never grows past this (when the configured one is smaller), in ms.
 const UP_BUDGET_MAX_MS: f64 = 6_000.0;
+/// Proxy log-odds from which a visit is asked for `heavy.upload_proxied_bytes`: a hosting or VPN
+/// address, a long hop past the edge or a relayed connection each reach it.
+const UPLOAD_PROXIED_NATS: f64 = 0.2;
 /// Largest client-measured duration accepted (`rtts` entries, `up_ms`), in ms.
 const MAX_CLIENT_MS: f64 = 600_000.0;
 /// Largest accepted `nonces` array (the puzzle never asks for more).
@@ -973,6 +980,16 @@ impl Flow {
         if let Some(ms) = req.up_ms {
             up.insert("cli_ms".into(), json!(ms));
         }
+        if attach.up_asked > 0 {
+            let u = attach.up.as_ref();
+            let spent = u
+                .and_then(|u| u.list.last())
+                .map_or(0, |&(_, _, end)| end.saturating_sub(attach.issued_ms));
+            up.insert("up_asked".into(), json!(attach.up_asked));
+            up.insert("up_spent_ms".into(), json!(spent));
+            up.insert("up_budget_ms".into(), json!(attach.up_budget_ms));
+            up.insert("up_elsewhere".into(), json!(u.is_some_and(|u| u.elsewhere)));
+        }
         if !up.is_empty() {
             payload.insert("upload_vs_network".into(), up);
         }
@@ -1022,10 +1039,10 @@ impl Flow {
     /// bytes still allowed). `unknown_load` unless the load carries a heavy attachment and
     /// uploads are on, `replayed` once the chunk count is spent.
     pub fn upload_limit(&self, load: &str, now_ms: u64) -> Result<usize, ApiError> {
-        let total = self.config.heavy.upload_bytes as usize;
         let attach = self.loads.get(load, now_ms).and_then(|o| o.heavy);
         match attach {
-            Some(h) if total > 0 => {
+            Some(h) if h.up_asked > 0 => {
+                let total = h.up_asked as usize;
                 let (chunks, got) = h.up.as_ref().map_or((0, 0), |u| (u.chunks, u.bytes));
                 if chunks >= LoadStore::UP_CHUNKS_MAX {
                     Err(ApiError::Replayed)
@@ -1038,17 +1055,24 @@ impl Flow {
         }
     }
 
-    /// Add one upload chunk of `load` (`bytes` received between `start_ms` and `end_ms`).
+    /// The network number this request comes from, when the address data knows it.
+    pub fn asn_of(&self, peer: PeerInfo, headers: &HeaderMap, now_ms: u64) -> Option<u32> {
+        self.extract(peer, headers, now_ms).asn
+    }
+
+    /// Add one upload chunk of `load` (`bytes` received between `start_ms` and `end_ms`, from
+    /// network `asn`).
     pub fn record_upload(
         &self,
         load: &str,
         bytes: u64,
         start_ms: u64,
         end_ms: u64,
+        asn: Option<u32>,
         now_ms: u64,
     ) -> Result<(), ApiError> {
         self.loads
-            .record_upload(load, bytes, start_ms, end_ms, now_ms)
+            .record_upload(load, bytes, start_ms, end_ms, asn, now_ms)
             .map_err(|e| match e {
                 UploadRefused::Unknown => ApiError::UnknownLoad,
                 UploadRefused::Replayed => ApiError::Replayed,
@@ -1461,12 +1485,22 @@ impl Flow {
         };
         // The address is not needed to score the heavy answer; do not keep it.
         sig.ip = None;
-        let up_budget_ms = up_budget_ms(h.upload_budget_ms, &payload);
+        let mut up_asked = h.upload_bytes;
+        let mut up_budget_ms = up_budget_ms(h.upload_budget_ms, &payload);
+        if up_asked > 0
+            && h.upload_proxied_bytes > up_asked
+            && proxy_nats(proxy) >= UPLOAD_PROXIED_NATS
+        {
+            up_asked = h.upload_proxied_bytes;
+            up_budget_ms = up_budget_ms.max(UP_BUDGET_MAX_MS as u32);
+        }
         let attach = HeavyAttach {
             sig,
             payload,
             issued_ms: now_ms,
             up: None,
+            up_asked,
+            up_budget_ms,
             wrong: 0,
         };
         if !self.loads.attach_heavy(load, attach, now_ms) {
@@ -1498,9 +1532,9 @@ impl Flow {
             mem: h.mem_log2,
             ttl_s: CHALLENGE_TTL_SECS,
             api: format!("{}/api/heavy", self.prefix()),
-            up: (h.upload_bytes > 0).then(|| UpInfo {
+            up: (up_asked > 0).then(|| UpInfo {
                 api: format!("{}/api/up/{load}", self.prefix()),
-                bytes: h.upload_bytes,
+                bytes: up_asked,
                 budget_ms: up_budget_ms,
             }),
         })
@@ -1960,13 +1994,17 @@ fn sizing_hps(h: &crate::config::HeavyCfg, ua_header: Option<&str>, probe_hps: f
     probe_hps.max(floor)
 }
 
+/// The positive log-odds of the proxy score: 0 for a neutral or human-looking connection.
+fn proxy_nats(proxy: f32) -> f64 {
+    let p = f64::from(proxy).clamp(1e-6, 1.0 - 1e-6);
+    (p / (1.0 - p)).ln().max(0.0)
+}
+
 /// Bits added to the heavy puzzle for a client that looks proxied: `proxy_bits_per_nat` times the
 /// positive log-odds of the proxy score, rounded, capped at `proxy_max_extra_bits`. A neutral or
 /// human-looking connection (score at or under 0.5) adds nothing.
 fn proxy_extra_bits(h: &crate::config::HeavyCfg, proxy: f32) -> u8 {
-    let p = f64::from(proxy).clamp(1e-6, 1.0 - 1e-6);
-    let nats = (p / (1.0 - p)).ln().max(0.0);
-    let bits = (h.proxy_bits_per_nat * nats).round();
+    let bits = (h.proxy_bits_per_nat * proxy_nats(proxy)).round();
     // Saturating float-to-int cast; NaN (a non-finite config is rejected at startup) maps to 0.
     (bits as u8).min(h.proxy_max_extra_bits)
 }

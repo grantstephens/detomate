@@ -165,9 +165,7 @@ impl AsnDb for LayeredDb {
     fn lookup(&self, ip: IpAddr) -> Option<AsnInfo> {
         let base = self.base.lookup(ip)?;
         let ip = ip.to_canonical();
-        let class = if CLOUD_ASNS.contains(&base.asn)
-            || self.hosting.as_ref().is_some_and(|s| s.contains(ip))
-        {
+        let class = if self.hosting.as_ref().is_some_and(|s| s.contains(ip)) {
             AsnClass::Hosting
         } else if self.vpn.as_ref().is_some_and(|s| s.contains(ip)) {
             AsnClass::Vpn
@@ -184,10 +182,6 @@ impl AsnDb for LayeredDb {
         })
     }
 }
-
-/// Cloud providers that publish no range list and that PeeringDB calls content networks (which
-/// maps to unknown): Alibaba, Tencent, a China Telecom data centre, Huawei Cloud.
-const CLOUD_ASNS: &[u32] = &[37963, 45090, 45102, 132203, 134756, 136907];
 
 // UNVERIFIED: heuristic keyword lists, tune against real data.
 const HOSTING: &[&str] = &[
@@ -402,24 +396,6 @@ garbage line without tabs\n\
         assert_eq!(classify("University Broadband"), AsnClass::Education);
         assert_eq!(classify("Telecom Corp"), AsnClass::Residential);
         assert_eq!(classify("Cloud Corp"), AsnClass::Hosting);
-    }
-
-    #[test]
-    fn a_listed_cloud_asn_is_hosting_without_a_range_list() {
-        let layered = LayeredDb {
-            base: IpToAsnTsv::parse("43.128.0.0\t43.128.0.255\t132203\tSG\tTENCENT-NET-AP-CN\n"),
-            geo: None,
-            types: AsnTypes::from_peeringdb_json(
-                r#"{"data":[{"asn":132203,"info_types":["Content"]}]}"#,
-            )
-            .ok(),
-            hosting: None,
-            vpn: None,
-        };
-        assert_eq!(
-            layered.lookup(ip("43.128.0.9")).unwrap().class,
-            AsnClass::Hosting
-        );
     }
 
     #[test]

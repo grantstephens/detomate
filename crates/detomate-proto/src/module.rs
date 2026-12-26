@@ -135,8 +135,8 @@ pub struct Evidence {
     pub str: f32,
     /// Short reason text for the reasons list.
     pub why: String,
-    /// A real person's unmodified browser cannot produce this. Only hard evidence may refuse
-    /// (`docs/contracts/scoring.md`, "Hard evidence").
+    /// A real person's unmodified browser cannot produce this. An owner may require such a
+    /// finding before anything is refused (`docs/contracts/scoring.md`, "Hard evidence").
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hard: bool,
 }
