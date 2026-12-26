@@ -107,7 +107,11 @@ export async function openStack(name, ctx) {
           // The widget fetches with credentials omitted, so the cookie never reaches it: label by header too.
           await context.setExtraHTTPHeaders({ 'X-Detomate-Label': label });
         },
-        close: () => browser.close().catch(() => {}),
+        close: async () => {
+          // A worker-script route still being fetched would otherwise reject, unhandled, on close.
+          await context.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {});
+          await browser.close().catch(() => {});
+        },
       };
     } catch (e) {
       await browser.close().catch(() => {});
