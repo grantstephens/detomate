@@ -631,8 +631,12 @@ async fn asset(
     client_file(&f, &headers, &file, content_type).await
 }
 
-/// A file of `service.assets_dir`, cacheable for five minutes. To a client that accepts gzip,
-/// `<file>.gz` beside it (written by `client/build.sh`) goes instead, if there is one.
+/// The compressed copies `client/build.sh` writes beside each file, as (coding, suffix), smallest
+/// first.
+const CODINGS: [(&str, &str); 3] = [("br", "br"), ("zstd", "zst"), ("gzip", "gz")];
+
+/// A file of `service.assets_dir`, cacheable for five minutes. The smallest compressed copy of it
+/// that exists and that the client accepts goes instead, if there is one.
 async fn client_file(
     f: &Flow,
     headers: &HeaderMap,
@@ -640,22 +644,27 @@ async fn client_file(
     content_type: &'static str,
 ) -> Response {
     let dir = &f.config.service.assets_dir;
-    let packed = if accepts_gzip(headers) {
-        tokio::fs::read(dir.join(format!("{file}.gz"))).await.ok()
-    } else {
-        None
-    };
-    let gzipped = packed.is_some();
+    let mut packed = None;
+    for (coding, suffix) in CODINGS {
+        if accepts(headers, coding)
+            && let Ok(bytes) = tokio::fs::read(dir.join(format!("{file}.{suffix}"))).await
+        {
+            packed = Some((bytes, Some(coding)));
+            break;
+        }
+    }
     let read = match packed {
-        Some(bytes) => Ok(bytes),
-        None => tokio::fs::read(dir.join(file)).await,
+        Some(found) => Ok(found),
+        None => tokio::fs::read(dir.join(file))
+            .await
+            .map(|bytes| (bytes, None)),
     };
     match read {
-        Ok(bytes) => {
+        Ok((bytes, coding)) => {
             let mut r = reply(StatusCode::OK, content_type, bytes);
-            if gzipped {
+            if let Some(coding) = coding {
                 r.headers_mut()
-                    .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                    .insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding));
             }
             r.headers_mut()
                 .insert(header::VARY, HeaderValue::from_static("accept-encoding"));
@@ -677,18 +686,18 @@ async fn api_js(State(f): State<Arc<Flow>>, headers: HeaderMap) -> Response {
     client_file(&f, &headers, "api.js", JAVASCRIPT).await
 }
 
-/// Whether `Accept-Encoding` names gzip without `q=0`.
-fn accepts_gzip(headers: &HeaderMap) -> bool {
+/// Whether `Accept-Encoding` names `coding` without `q=0`.
+fn accepts(headers: &HeaderMap, coding: &str) -> bool {
     headers
         .get_all(header::ACCEPT_ENCODING)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(','))
-        .any(|coding| {
-            let mut parts = coding.split(';').map(str::trim);
+        .any(|entry| {
+            let mut parts = entry.split(';').map(str::trim);
             parts
                 .next()
-                .is_some_and(|name| name.eq_ignore_ascii_case("gzip"))
+                .is_some_and(|name| name.eq_ignore_ascii_case(coding))
                 && !parts.any(|p| {
                     p.strip_prefix("q=")
                         .is_some_and(|q| q.parse() == Ok(0.0_f32))
