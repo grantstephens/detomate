@@ -41,6 +41,8 @@ rm -rf "$dist"
 mkdir -p "$dist"
 cp "$root"/client/src/{loader,widget,worker,glpool,api,frame}.js "$dist/"
 cp "$work/pkg/client.js" "$work/pkg/client_bg.wasm" "$dist/"
+# The service sends these to browsers that accept gzip.
+gzip -9 -n -k "$dist"/*.js "$dist"/*.wasm
 
 size() { wc -c <"$1" | tr -d ' '; }
 js_total=0
