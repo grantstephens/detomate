@@ -52,6 +52,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let gates = detomate_service::gates::build_gates(&config.gates)?;
     let built = build(config, system_clock(), gates)?;
     eprint!("{}", built.report);
+    // Installed before "listening" is logged, so a stop arriving right then is not missed.
+    let stop = stop_signal()?;
     let listener = tokio::net::TcpListener::bind(listen).await?;
     tracing::info!("listening on {listen}");
     axum::serve(
@@ -60,9 +62,23 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .router
             .into_make_service_with_connect_info::<PeerInfo>(),
     )
-    .with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
+    .with_graceful_shutdown(stop)
     .await?;
     Ok(())
+}
+
+/// Resolves on Ctrl-C or, on Unix, SIGTERM: what `docker stop` sends, and what a container's
+/// PID 1 ignores unless it has a handler.
+fn stop_signal() -> std::io::Result<impl Future<Output = ()> + Send + 'static> {
+    #[cfg(unix)]
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    Ok(async move {
+        #[cfg(unix)]
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
+    })
 }

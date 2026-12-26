@@ -1600,7 +1600,7 @@ impl Flow {
     }
 
     /// The band of the first pass cookie that verifies, was issued to this device class and
-    /// network, and still has uses left; counts the use.
+    /// network, and still has uses left; counts the use. A spent note does not hide a later one.
     fn admit_note(
         &self,
         headers: &HeaderMap,
@@ -1625,7 +1625,9 @@ impl Flow {
                 .tokens
                 .spend_pass(note, &p, self.config.service.pass_max_uses, now)
                 .map_err(token_err)?;
-            return Ok(left.then_some(p.band));
+            if left {
+                return Ok(Some(p.band));
+            }
         }
         Ok(None)
     }
