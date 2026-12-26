@@ -54,6 +54,13 @@ After both finish it posts the heavy answer with `up_ms` = the wall time from `t
 
 **Tests.** Service: store keeps ordered `(bytes, start, end)`; `record_upload` signature change callers; the heavy answer injects `ms_adj`/`rtt_ms`/`detail` for (a) an unbuffered series (gaps = rtt, `ms_adj` about `ms`), (b) a buffered series (bodies 0 ms, gaps = rtt + send time: `ms_adj` about the send time), (c) no pings (`rtt_ms` omitted, uncorrected), (d) no chunks (no keys); a client-supplied `ms_adj`/`rtt_ms`/`detail` is `bad_request`; first-chunk gap uses `issued_ms`. Module: `ms_adj` raises the rate used by the rule; `buffered` true/false cases; the rate series (first/last/min/max, skipped rows, hostile input never panics); absent new keys give exactly today's output. End to end (done by hand once, recorded in plan.md): a local buffering proxy in front of the service reads `ms` about 0 and `ms_adj` about the client's send time; without the proxy `ms` about `ms_adj`.
 
+## 5. The asked-for upload (v0.6.3)
+The upload is also a price: proxies charge by the byte. Nothing is gated on it; what is not paid only adds to the score.
+- `[heavy] upload_proxied_bytes = 0` (`0` or `4096..=4194304`). When it is above `upload_bytes > 0` and the proxy score's positive log-odds is at least `0.2`, `up.bytes` is `upload_proxied_bytes` and `up.budget_ms` is at least 6000. The load keeps what it was asked (`up_asked`, `up_budget_ms`); the upload endpoint's byte limit is that figure.
+- Each chunk request's `asn` (extracted like any request's) is compared with the visit's; two known, different numbers set `elsewhere` on the load. Addresses are not kept.
+- At the heavy answer, when `up_asked > 0`, the service injects `up_asked`, `up_budget_ms`, `up_spent_ms` (end of the last accepted chunk minus `issued_ms`; 0 without one) and `up_elsewhere` into `cli["upload_vs_network"]`. All four are reserved keys.
+- Scoring is in `modules.md` section 10. The client is unchanged.
+
 ## 3. Report, docs, records
 `demo/harness/report.mjs`: a table of the new measurements per label (median [p10..p90]): `srv_min`, `srv_jit`, `cli_min`, `upload mbps` (server timing), `cli_mbps`, over the probe lines (latency) and heavy lines (upload), and both modules added to its module table. `docs/contracts/modules.md` gets sections 9 (`latency_probe`) and 10 (`upload_vs_network`) in the existing style; `docs/contracts/service-protocol.md` gets the new endpoints/fields.
 

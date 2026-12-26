@@ -80,6 +80,10 @@ That projection is circular in one place: the bands for latency and upload were 
 
 Five headless Chromium stacks on x86. Four of five read a software-rendered graphics renderer; the stealth stack overrides the renderer string and earned the "hardware matches" credit. Two bugs showed up only on a real browser: a memory-timing value 100 times too small, and the service rejecting every real load because a key name collided with another module's.
 
+## A bug in the bot harness
+
+Found on 26 December 2026: the stealth plugin our harness uses adds a setting that hides the browser's automation flag to a list every browser was launched from. Each browser started after the first stealth client was therefore better disguised than its name said. Earlier runs overstated what got through: the "faked phone" that got in on 24 December was wearing the stealth plugin's disguise, and is refused without it. The runs on the home page are from after the fix.
+
 ## Caveats
 
 - Very few humans, mostly one person on a few devices. Rates mean nothing yet.

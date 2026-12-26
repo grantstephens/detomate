@@ -52,6 +52,8 @@ The upload test measures how fast chunks arrive at the service, by timing the re
 
 Proxies in front of that one may buffer as well. Nginx Proxy Manager and Cloudflare each sit in front of your web server and each may buffer uploads. The effect is on the quality of one measurement, which feeds a record-only module by default; it does not break the check. If you do not need the test at all, set `heavy.upload_bytes = 0`.
 
+With the module `on`, a chunk that never reaches the service counts against the visitor, and so does one that arrives with a different client address than the rest of the visit: make sure the proxy passes uploads through and forwards the same client address for them.
+
 Request bodies are small. A 300 KiB limit (`client_max_body_size 300k` in nginx) covers the largest, a 256 KiB upload chunk.
 
 ## Storage

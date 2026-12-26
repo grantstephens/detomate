@@ -490,6 +490,7 @@ async fn ping(State(f): State<Arc<Flow>>, Path(load): Path<String>) -> Response 
 /// timing only from that read would count its bytes for free.
 async fn upload(
     State(f): State<Arc<Flow>>,
+    ConnectInfo(peer): ConnectInfo<PeerInfo>,
     Path(load): Path<String>,
     headers: HeaderMap,
     mut body: Body,
@@ -523,7 +524,9 @@ async fn upload(
             }
             last = now;
         }
-        f.record_upload(&load, bytes as u64, start, last, f.now_ms())
+        let now = f.now_ms();
+        let asn = f.asn_of(peer, &headers, now);
+        f.record_upload(&load, bytes as u64, start, last, asn, now)
     };
     match run.await {
         Ok(()) => reply(

@@ -263,14 +263,14 @@ where
     ranges.sort_unstable_by_key(|&(s, e, _)| (s, e));
     let mut out: Ranges<T> = Vec::with_capacity(ranges.len());
     for (mut s, e, cc) in ranges {
-        if let Some(&(_, prev_end, _)) = out.last() {
-            if s <= prev_end {
-                if e <= prev_end {
-                    continue;
-                }
-                // prev_end < e <= MAX, so the successor exists.
-                s = prev_end.succ();
+        if let Some(&(_, prev_end, _)) = out.last()
+            && s <= prev_end
+        {
+            if e <= prev_end {
+                continue;
             }
+            // prev_end < e <= MAX, so the successor exists.
+            s = prev_end.succ();
         }
         out.push((s, e, cc));
     }

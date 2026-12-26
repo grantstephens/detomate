@@ -124,7 +124,7 @@ shadow = true
 
 # Same engine as the guard; see that file for why each module is on or recording.
 [engine]
-threshold = { explicit = { low = 0.4, high = 0.52 } }
+threshold = { explicit = { low = 0.4, high = 0.64 } }
 min_stage_to_skip_to_gate = "passive"
 passive_refuse_min_modules = 1
 
@@ -133,6 +133,8 @@ passive_refuse_min_modules = 1
 mode = "on"
 [engine.modules.tls_ua_coherence]
 mode = "on"
+w = 1.0
+cap = 0.6
 [engine.modules.resource_fetch_coherence]
 mode = "on"
 [engine.modules.hash_rate_vs_device]
@@ -145,10 +147,14 @@ mode = "on"
 mode = "on"
 [engine.modules.hardware_probes]
 mode = "on"
+w = 0.6
+cap = 0.6
 # render_consistency: page against a dedicated worker. Measured on a software-only machine against
 # two stealth plugins; not yet seen on a real GPU, so the record of the prod instance is the check.
 [engine.modules.render_consistency]
 mode = "on"
+w = 1.0
+cap = 0.6
 # gl_signature: 8 random WebGL readings per visit (3 of them from the anchor set, see
 # docs/contracts/randomness.md) against a software renderer's table. "on" since real-GPU data (a phone's
 # Mali-G715, a desktop's Radeon 780M, via the /physics/ page) showed neither can match every asked limit.

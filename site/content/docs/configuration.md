@@ -50,7 +50,7 @@ Anything you leave out takes its default. The sections are `[service]`, `[net]`,
 
 ### Network data layers
 
-All four data sources are optional and independent. When more than one is present, the first match wins in this order: the ASN is one of a few cloud providers built into the service or the address is in a `hosting_dir` range (class `hosting`), then in a `vpn_dir` range (`vpn`), then the PeeringDB type of its ASN, then a keyword match on the ASN's description. The ASN number always comes from `asn_tsv`, and the country only from `geo_dir`. The files are not part of the service: you download them yourself, and `demo/data/fetch.sh` in the repository shows how. DB-IP Lite is licensed CC BY 4.0, so credit "IP Geolocation by DB-IP" wherever you ship it.
+All four data sources are optional and independent. When more than one is present, the first match wins in this order: the address is in a `hosting_dir` range (class `hosting`), then in a `vpn_dir` range (`vpn`), then the PeeringDB type of its ASN (its "Content" networks, the clouds, CDNs and platforms, count as `hosting`), then a keyword match on the ASN's description. The ASN number always comes from `asn_tsv`, and the country only from `geo_dir`. The files are not part of the service: you download them yourself, and `demo/data/fetch.sh` in the repository shows how. DB-IP Lite is licensed CC BY 4.0, so credit "IP Geolocation by DB-IP" wherever you ship it.
 
 ## `[stage2]`
 
@@ -79,6 +79,7 @@ The stage-3 puzzle and the upload test. When `enabled = false`, a visitor who wo
 | `proxy_bits_per_nat` | `3.0` | Extra puzzle bits per nat of proxy log-odds, so a client that looks proxied pays more. Only positive log-odds count. `0` switches it off. |
 | `proxy_max_extra_bits` | `4` | Most bits the proxy scaling may add. At most `12`. The total still stops at `max_bits`. |
 | `upload_bytes` | `524288` | Most bytes the upload test may send in total. `0` disables the test; otherwise `4096` to `4194304`. |
+| `upload_proxied_bytes` | `0` | Bytes asked of a visit that looks proxied (a hosting or VPN address, a relayed connection, a long hop past the edge), with 6 seconds to send them. `0`, or anything not above `upload_bytes`, asks the same of everyone; otherwise `4096` to `4194304`. |
 | `upload_budget_ms` | `1500` | Time budget of the upload test, handed to the client, which stops sending chunks once it is spent. `100` to `10000`. |
 | `max_wrong_answers` | `2` | A heavy-stage load is dropped after this many wrong answers. Above zero. |
 | `verify_parallelism` | `2` | Heavy answers verified at the same time (on blocking threads); beyond it the service answers `429`. `1` to `64`. |
@@ -95,7 +96,7 @@ The scoring engine's settings: which modules count, how, and where the threshold
 | `probe_pass_bot_nats` | `0.15` | From the probe stage on, a client passes when the sum of the positive (bot-direction) contributions on the bot score is at most this many nats. Finite, not negative. It replaces the old `probe_margin`; no refusal above `high` is changed by it. |
 | `passive_refuse_min_modules` | `2` | At the passive stage a score at or above `high` refuses only if at least this many different modules contributed bot evidence; otherwise the visitor is challenged. A known command-line client's user agent counts as a module of its own, so `curl` is still refused on one request. At least `1`. |
 | `human_credit_modules` | `["hardware_probes"]` | The modules whose human-direction findings count. For every other module they are listed with a contribution of zero. |
-| `refuse_needs_hard` | `true` | Refuse (gate or block) a script-capable client only when at least one finding is hard evidence: something a real person's unmodified browser cannot produce. Without one, a suspicious client climbs to the heavy puzzle and then passes with low trust. |
+| `refuse_needs_hard` | `false` | Also require hard evidence, something a real person's unmodified browser cannot produce, before refusing (gate or block) a script-capable client. Off, the score against `high` decides. |
 | `block` | not set | An optional score above which a visitor is blocked outright, but only on strong evidence of its own. Between `high` and `1`. See the note below. |
 | `min_stage_to_skip_to_gate` | `"probe"` | Earliest stage from which a visitor may skip to a cheap gate: `"passive"`, `"probe"` or `"heavy"`. The default keeps passive signals alone from sending anybody to a gate. |
 | `proxy.k` | `0.5` | Weight of proxy evidence in the automation score. Finite, not negative. |
@@ -113,7 +114,7 @@ The automation score runs from 0 to 1. Two thresholds, `low` and `high`, divide 
 | `balanced` (default) | 0.40 | 0.80 |
 | `strict` | 0.35 | 0.70 |
 
-A visitor whose score is below `low` passes at the passive stage. From the probe stage on, a visitor passes when the bot evidence against it is small (`probe_pass_bot_nats`). Otherwise it goes to the next stage, or, at `high` or above, to a cheap gate if one is reachable. After the heavy stage the visitor either passes or goes to a gate.
+A visitor whose score is below `low` passes at the passive stage. From the probe stage on, a visitor passes when the bot evidence against it is small (`probe_pass_bot_nats`). Otherwise it goes to the next stage, or, at `high` or above, to a cheap gate if one is reachable. Below `high` nobody is gated: after the heavy stage such a visitor passes with low trust, and at `high` or above goes to a gate.
 
 Set the preset with `threshold = { preset = "strict" }` under `[engine]`, or explicit numbers with `threshold = { explicit = { low = 0.4, high = 0.8 } }`. Explicit numbers must satisfy `0 < low < 0.5` and `low < high < 1`. The upper bound on `low` is what makes an unknown visitor (score 0.5) leave the passive stage. Presets move only the thresholds, never the module settings.
 

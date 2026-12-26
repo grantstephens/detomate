@@ -404,3 +404,23 @@ hard (`docs/contracts/scoring.md`): `deviceMemory` behind an iOS, Firefox or Saf
 graphics card on a datacentre network. A rule on the bot's own name was rejected: trivial to avoid. Tencent, Alibaba,
 Huawei and one China Telecom data centre ASN are classed as hosting (PeeringDB calls them content networks).
 PageSpeed and Lighthouse are now refused where enforcing. Still passes: a disguised bot with a real GPU on a home line.
+
+## The score refuses (0.6.3, 26 Dec)
+Hard-only refusal and lists of cloud ASNs were both dropped: one let obvious datacentre bots through, the other was
+endless upkeep. Every finding now adds up and `high` is the dial (0.64 on guard and shadow); `refuse_needs_hard` is
+opt-in. PeeringDB "Content" networks count as hosting. Replaying the shadow records at 0.64 refuses all 362 Meta probes
+and 87 of 104 datacentre probes, and nobody at home, on mobile or at work except our own automated tests. No longer
+refused on their own: a leaked wrapper and a `gl_signature` realm mismatch.
+
+Also in 0.6.3: the connect/TLS timing rule (a relayed connection, proxy and a little bot evidence) and the upload as a
+price: a proxied-looking visit on guard is asked for 3 MiB, and not sending it, or sending it from another network, adds
+to the score. A "no bytes, no pass" toll was rejected: everything is a score contributor. Neither is verified on real
+visitors.
+
+Matrix on 0.6.3 (26 Dec, 16 cells x 3): home, only `rebrowser-spoofed-ua`, `patchright-spoofed-ua` (software GPU alone,
+0.57) and `patchright-both-realms` (limit quiz alone, 0.53) get in, 3/3 each; GitHub runner (AS8075, now classed
+hosting), 0/48. **Harness bug, fixed:** puppeteer-extra's stealth plugin pushed `--disable-blink-features=
+AutomationControlled` into the launch args array every stack shared, so every browser launched after a stealth one had
+`navigator.webdriver` hidden. Earlier matrix results for stacks that came later in the order (phone claims above all)
+were too good for the bot. The first 0.6.3 run, still contaminated, also had `patchright-both-realms` (unaffected by the
+bug) in from the runner once in three, when the random limit profile missed it: datacentre alone is 0.585.

@@ -4,8 +4,8 @@ Normative. Four pieces; each has one owner when built in parallel.
 
 ## 1. Hard evidence (core, modules, proto)
 
-**Rule: soft evidence may raise the price; only hard evidence may refuse.** The product cannot measure its false-refusal
-rate on strangers, so refusing must not depend on it.
+**Rule: findings add up, and the score against `high` decides** (`docs/contracts/scoring.md`, "What refuses").
+`hard` marks findings an owner may additionally require.
 
 - `Evidence` gains `hard: bool` (serde default `false`, omitted when false).
 - **Hard** = a real person's unmodified browser cannot produce it: a self-declared HTTP library or headless user agent,
@@ -13,13 +13,13 @@ rate on strangers, so refusing must not depend on it.
   produces. **Soft** = anything an honest unusual setup can produce: network class, VPN/proxy/hosting, latency,
   time zone, software or virtual graphics, slow or fast hardware, missing features, timing bands, silence.
   When in doubt it is soft.
-- `[engine] refuse_needs_hard` (bool, default `true`). When true, the funnel returns `Gate`/`Block` for a
-  script-capable client only if at least one reason with `hard`, `feed = bot`, `eff > 0` exists (a hard item from a
-  `record`-mode module has `eff = 0` and does not count). Otherwise the visitor goes on up the funnel
-  (passive to probe, probe to heavy) and after the heavy stage passes with `Trust::Low`.
+- The funnel returns `Gate`/`Block` for a script-capable client only at `auto >= high`. Below it the visitor goes
+  on up the funnel (passive to probe, probe to heavy) and after the heavy stage passes with `Trust::Low`.
+- `[engine] refuse_needs_hard` (bool, default `false`). When true, refusing also needs at least one reason with
+  `hard`, `feed = bot`, `eff > 0` (a hard item from a `record`-mode module has `eff = 0` and does not count).
 - `Reason` carries the same `hard` flag so records show it.
 - A client that cannot run script is unchanged (`guard.noscript` is the owner's explicit policy).
-- `docs/contracts/scoring.md` documents the rule and lists every hard item.
+- `docs/contracts/scoring.md` lists every hard item.
 
 ## 2. Turnstile compatibility (service, token)
 

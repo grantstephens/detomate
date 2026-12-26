@@ -236,6 +236,9 @@ pub struct HeavyCfg {
     /// Size of the upload test that runs next to the heavy solve (`POST P/api/up/<load>`), in
     /// bytes. 0 disables it; otherwise 4096..=4194304.
     pub upload_bytes: u32,
+    /// Bytes asked of a visit that looks proxied instead, with 6 s to send them. 0 or anything not
+    /// above `upload_bytes` asks the same of everyone.
+    pub upload_proxied_bytes: u32,
     /// Time budget of the upload test in ms, handed to the client (`up.budget_ms`); the client
     /// stops sending chunks once it is spent. 100..=10000.
     pub upload_budget_ms: u32,
@@ -261,6 +264,7 @@ impl Default for HeavyCfg {
             proxy_bits_per_nat: 3.0,
             proxy_max_extra_bits: 4,
             upload_bytes: 524_288,
+            upload_proxied_bytes: 0,
             upload_budget_ms: 1500,
             max_wrong_answers: 2,
             verify_parallelism: 2,
@@ -396,6 +400,9 @@ impl Config {
         }
         if h.upload_bytes != 0 && !(4096..=4_194_304).contains(&h.upload_bytes) {
             return bad("heavy.upload_bytes must be 0 or 4096..=4194304");
+        }
+        if h.upload_proxied_bytes != 0 && !(4096..=4_194_304).contains(&h.upload_proxied_bytes) {
+            return bad("heavy.upload_proxied_bytes must be 0 or 4096..=4194304");
         }
         if !(100..=10_000).contains(&h.upload_budget_ms) {
             return bad("heavy.upload_budget_ms must be 100..=10000");

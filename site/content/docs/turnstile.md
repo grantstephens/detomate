@@ -53,6 +53,6 @@ curl https://bots.example.org/__detomate/turnstile/v0/outcome \
 
 ## What is different
 
-- Refusal needs [hard evidence](/block-test/#only-hard-evidence-refuses), so a well-disguised automated browser gets through. Turnstile is a commercial service with far more data; do not expect the same catch rate.
+- Refusal needs [enough evidence](/block-test/#what-gets-refused), so a well-disguised automated browser gets through. Turnstile is a commercial service with far more data; do not expect the same catch rate.
 - No multipart `siteverify` bodies, no `remoteip` use, no dashboard.
 - Used tokens are remembered in memory: after a restart a token from the last five minutes could be accepted again.

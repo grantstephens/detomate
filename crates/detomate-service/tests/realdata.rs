@@ -103,10 +103,9 @@ fn addresses_we_have_seen_read_correctly() {
             assert_eq!(r.class, AsnClass::Hosting, "{file}: {ip} (AS{})", r.asn);
         }
     }
-    // PeeringDB calls Cloudflare a Content network, which fronts real people on relays: outside the
-    // published ranges that is no evidence either way.
+    // PeeringDB calls Cloudflare a Content network: not a home line, outside the published ranges too.
     let resolver = look("1.0.0.1");
-    assert_eq!((resolver.asn, resolver.class), (13335, AsnClass::Unknown));
+    assert_eq!((resolver.asn, resolver.class), (13335, AsnClass::Hosting));
     // A VPN provider's range is its own class: proxy evidence, not bot evidence.
     let vpn_ip = std::fs::read_to_string(d.join("vpn/x4bnet-vpn.txt"))
         .ok()

@@ -30,7 +30,7 @@ Inputs: `cli` = the payload above (the module's own payload, not nested), `sig.u
 - Rules, one evidence item (the strongest applicable bot rule; else the human rule; else a zero-strength datapoint), all feed `Bot`:
   0. `wd == true` -> bot `str 1.0` "automation flag", hard (`docs/contracts/scoring.md`, "Hard evidence"); enough on its own, even with no usable hardware field. `val` also carries `wd` (bool).
   - `mem` present (only Chromium has `deviceMemory`) and the UA is iOS, Firefox or Safari -> bot `str 1.0` "a browser engine the claimed device cannot run", hard.
-  - `mem` present, `sig.asn_class == Hosting`, and `gl == null` or `software` with a renderer that does not match `basic render|microsoft basic` (Windows' own, which cloud desktops show real people) -> bot `str 0.7` "no graphics card on a datacentre network", hard. Browsers without `deviceMemory` are left out, so a Tor user behind a datacentre exit is not caught by this.
+  - `mem` present and `gl == null` -> bot `str 0.5` "no graphics card" (Chromium draws in software when it has no card, so no WebGL at all is as telling; the network is scored by `asn_geo_rdns`, not here).
   1. `mobile_ua && desktop_gpu && !mobile_gpu` -> bot `str 0.7` "mobile agent with a desktop GPU".
   2. `mobile_ua && x86 (nan present)` -> bot `str 0.5` "mobile agent on x86 floating point". (Android-x86 emulators and desktops spoofing a mobile UA; an ARM phone reads 127.)
   3. `software` -> bot `str 0.5` "software-rendered GPU".

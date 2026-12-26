@@ -165,9 +165,7 @@ impl AsnDb for LayeredDb {
     fn lookup(&self, ip: IpAddr) -> Option<AsnInfo> {
         let base = self.base.lookup(ip)?;
         let ip = ip.to_canonical();
-        let class = if CLOUD_ASNS.contains(&base.asn)
-            || self.hosting.as_ref().is_some_and(|s| s.contains(ip))
-        {
+        let class = if self.hosting.as_ref().is_some_and(|s| s.contains(ip)) {
             AsnClass::Hosting
         } else if self.vpn.as_ref().is_some_and(|s| s.contains(ip)) {
             AsnClass::Vpn
@@ -184,10 +182,6 @@ impl AsnDb for LayeredDb {
         })
     }
 }
-
-/// Cloud providers that publish no range list and that PeeringDB calls content networks (which
-/// maps to unknown): Alibaba, Tencent, a China Telecom data centre, Huawei Cloud.
-const CLOUD_ASNS: &[u32] = &[37963, 45090, 45102, 132203, 134756, 136907];
 
 // UNVERIFIED: heuristic keyword lists, tune against real data.
 const HOSTING: &[&str] = &[
@@ -214,6 +208,12 @@ const HOSTING: &[&str] = &[
     "alibaba",
     "tencent",
 ];
+
+/// Words that start with "colo" and have nothing to do with colocation: Colombia, Colorado,
+/// Cologne, Colonial, "cable color".
+const NOT_COLO: &[&str] = &[
+    "colomb", "colomsat", "color", "colour", "colon", "cologne", "cologua",
+];
 const MOBILE: &[&str] = &["mobile", "wireless", "cellular", "lte", "gsm"];
 const EDUCATION: &[&str] = &["university", "college", "school", "edu"];
 const RESIDENTIAL: &[&str] = &[
@@ -227,12 +227,31 @@ const RESIDENTIAL: &[&str] = &[
 ];
 const BUSINESS: &[&str] = &["corp", "inc", "ltd", "llc", "gmbh"];
 
-/// Heuristic class from an AS description: case-insensitive substring match,
-/// first hit in the order Hosting, Mobile, Education, Residential, Business wins.
+/// Whether a lowercase AS description names a hosting network. Most keywords count anywhere
+/// ("BlueVPS", "eServer"); four short ones also sit inside ordinary names, so they need more.
+fn names_hosting(d: &str) -> bool {
+    let letter = |c: char| c.is_ascii_alphabetic();
+    HOSTING.iter().any(|w| {
+        d.match_indices(w).any(|(i, _)| {
+            let starts = !d[..i].ends_with(letter);
+            let ends = !d[i + w.len()..].starts_with(letter);
+            match *w {
+                "aws" | "ovh" => starts && ends,
+                "amazon" => ends,
+                "colo" => !NOT_COLO.iter().any(|n| d[i..].starts_with(n)),
+                _ => true,
+            }
+        })
+    })
+}
+
+/// Heuristic class from an AS description: case-insensitive substring match (with the limits
+/// of [`names_hosting`]), first hit in the order Hosting, Mobile, Education, Residential,
+/// Business wins.
 pub fn classify(description: &str) -> AsnClass {
     let d = description.to_lowercase();
     let hit = |words: &[&str]| words.iter().any(|w| d.contains(w));
-    if hit(HOSTING) {
+    if names_hosting(&d) {
         AsnClass::Hosting
     } else if hit(MOBILE) {
         AsnClass::Mobile
@@ -396,30 +415,47 @@ garbage line without tabs\n\
     }
 
     #[test]
+    fn short_hosting_keywords_do_not_match_inside_ordinary_names() {
+        // Real iptoasn descriptions that contain "colo", "aws", "ovh" or "amazon" by accident.
+        for desc in [
+            "AS3816 - COLOMBIA TELECOMUNICACIONES S.A. ESP BIC",
+            "AS10620 - Telmex Colombia S.A.",
+            "AS271825 - BANCO AGRARIO DE COLOMBIA S.A.",
+            "BANCOLOMBIA S.A",
+            "UCH-CENTRAL - University of Colorado Hospital",
+            "AS52388 - Video Cable Color S.A.",
+            "COLONIALNET-IU20 - Colonial IU 20",
+            "Cologne-Frankfurt FactSet GmbH",
+            "PSM-AS Pulawska Spoldzielnia Mieszkaniowa",
+            "LAWSON-SOFTWARE - Lawson Software",
+            "COVH-AS-AP - CITY OF VICTOR HARBOR",
+            "AS267242 - AMAZONIA TELECOMUNICACOES LTDA",
+        ] {
+            assert_ne!(classify(desc), AsnClass::Hosting, "{desc}");
+        }
+        for desc in [
+            "AS-COLOCROSSING - HostPapa",
+            "DE-FIRSTCOLO firstcolo GmbH",
+            "COLOGIX - Cologix, Inc",
+            "COLOUP - ColoUp",
+            "DATABANK-ZCOLO - zColo",
+            "AMAZON-02 - Amazon.com, Inc.",
+            "AWS-EXAMPLE",
+            "OVH SAS",
+            "AdminVPS AdminVPS OOO",
+            "ESERVER-AS-AP - eServer",
+        ] {
+            assert_eq!(classify(desc), AsnClass::Hosting, "{desc}");
+        }
+    }
+
+    #[test]
     fn classify_precedence() {
         assert_eq!(classify("Mobile Cloud Hosting"), AsnClass::Hosting);
         assert_eq!(classify("University Mobile"), AsnClass::Mobile);
         assert_eq!(classify("University Broadband"), AsnClass::Education);
         assert_eq!(classify("Telecom Corp"), AsnClass::Residential);
         assert_eq!(classify("Cloud Corp"), AsnClass::Hosting);
-    }
-
-    #[test]
-    fn a_listed_cloud_asn_is_hosting_without_a_range_list() {
-        let layered = LayeredDb {
-            base: IpToAsnTsv::parse("43.128.0.0\t43.128.0.255\t132203\tSG\tTENCENT-NET-AP-CN\n"),
-            geo: None,
-            types: AsnTypes::from_peeringdb_json(
-                r#"{"data":[{"asn":132203,"info_types":["Content"]}]}"#,
-            )
-            .ok(),
-            hosting: None,
-            vpn: None,
-        };
-        assert_eq!(
-            layered.lookup(ip("43.128.0.9")).unwrap().class,
-            AsnClass::Hosting
-        );
     }
 
     #[test]

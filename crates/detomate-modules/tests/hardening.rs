@@ -11,7 +11,7 @@ use detomate_core::{
 use detomate_proto::{AsnClass, Direction, Feed, Mode, Scores, Signals, Stage, Value};
 
 /// The guard's configuration: nine modules on, the two unverified ones record-only, `low` 0.4
-/// and `high` 0.52, passive signals allowed to refuse.
+/// and `high` 0.64, the robot-tell weights, passive signals allowed to refuse.
 fn guard() -> Config {
     let mut c = Config::default();
     for n in [
@@ -25,18 +25,23 @@ fn guard() -> Config {
         "hardware_probes",
         "render_consistency",
     ] {
+        let (w, cap) = match n {
+            "tls_ua_coherence" | "render_consistency" => (Some(1.0), Some(0.6)),
+            "hardware_probes" => (Some(0.6), Some(0.6)),
+            _ => (None, None),
+        };
         c.modules.insert(
             n.into(),
             ModuleCfg {
                 mode: Mode::On,
-                w: None,
-                cap: None,
+                w,
+                cap,
             },
         );
     }
     c.threshold = Threshold::Explicit {
         low: 0.4,
-        high: 0.52,
+        high: 0.64,
     };
     c.min_stage_to_skip_to_gate = Stage::Passive;
     c
@@ -97,7 +102,7 @@ fn is_gate(d: Decision) -> bool {
 }
 
 #[test]
-fn a_lighthouse_load_is_refused_after_the_probe_for_having_no_graphics_card() {
+fn a_datacentre_load_with_no_graphics_card_adds_up_to_a_refusal() {
     let cfg = guard();
     for name in ["lighthouse_phone_probe", "lighthouse_desktop_probe"] {
         let r = record(name);
@@ -106,10 +111,7 @@ fn a_lighthouse_load_is_refused_after_the_probe_for_having_no_graphics_card() {
         // The recorded v0.1.14 scores were 0.548 to 0.576: below the passive 0.616, the browser
         // checks it passed took the datacenter evidence back.
         assert!(s.auto >= cfg.high(), "{name}: {}", s.auto);
-        // A datacenter address alone is soft; with no graphics card behind it, it is hard.
-        let hard: Vec<_> = s.reasons.iter().filter(|r| r.hard).collect();
-        assert_eq!(hard.len(), 1, "{name}: {s:?}");
-        assert_eq!(hard[0].m, "hardware_probes", "{name}");
+        assert!(s.reasons.iter().all(|r| !r.hard), "{name}: {s:?}");
         assert!(is_gate(d), "{name}: {d:?}");
         // Everything it passed earned nothing.
         for r in s.reasons.iter().filter(|r| r.dir == Direction::Human) {
@@ -123,11 +125,40 @@ fn a_lighthouse_load_is_refused_after_the_probe_for_having_no_graphics_card() {
                 .any(|r| r.m == "hardware_probes" && r.eff > 0.0),
             "{name}: the software renderer is the tell"
         );
-        // One module (the network) is not enough for a refusal on the first request.
+        // A datacentre address alone is under the line.
         let (s, d) = run(&cfg, Stage::Passive, &r.sig, &BTreeMap::new());
-        assert!(s.auto >= cfg.high(), "{name}: {}", s.auto);
+        assert!(s.auto < cfg.high(), "{name}: {}", s.auto);
         assert_eq!(d, Decision::Probe, "{name}");
     }
+}
+
+#[test]
+fn at_the_guards_high_a_clear_robot_tell_refuses_alone_and_a_weak_sign_does_not() {
+    let cfg = guard();
+    let home = record("home_phone_probe");
+    assert_eq!(home.sig.asn_class, Some(AsnClass::Residential));
+    let decide = |ua: &str, probe: &str| {
+        let mut sig = home.sig.clone();
+        sig.ua = Some(ua.into());
+        let mut cli = home.cli.clone();
+        cli.insert(
+            "hardware_probes".into(),
+            serde_json::from_str(probe).unwrap(),
+        );
+        run(&cfg, Stage::Probe, &sig, &cli)
+    };
+    let phone = home.sig.ua.clone().unwrap();
+    let real = r#"{"mem":8,"gl":{"renderer":"ANGLE (ARM, Mali-G715, OpenGL ES 3.2)","vendor":"Google Inc. (ARM)"}}"#;
+
+    let (s, d) = decide("curl/8.24.0", real);
+    assert!(is_gate(d), "a command-line client: {} {d:?}", s.auto);
+    let (s, d) = decide(&phone, r#"{"wd":true}"#);
+    assert!(is_gate(d), "the automation flag: {} {d:?}", s.auto);
+
+    let (s, d) = decide(&phone, real);
+    assert!(!is_gate(d), "a real phone: {} {d:?}", s.auto);
+    let (s, d) = decide(&phone, r#"{"mem":8,"gl":null}"#);
+    assert!(!is_gate(d), "no graphics card at home: {} {d:?}", s.auto);
 }
 
 /// `gl_signature` payload as the client sends it: `r` is the claimed renderer, `limits` the answered

@@ -22,6 +22,8 @@ pub struct UploadObs {
     /// The accepted chunks in order: `(bytes, start_ms, end_ms)` on the service clock (handler
     /// start, last body byte).
     pub list: Vec<(u64, u64, u64)>,
+    /// A chunk came from another network (ASN) than the visit's.
+    pub elsewhere: bool,
 }
 
 /// Why [`LoadStore::record_upload`] did not record.
@@ -44,6 +46,9 @@ pub struct HeavyAttach {
     pub issued_ms: u64,
     /// The upload test so far; chunks accumulate.
     pub up: Option<UploadObs>,
+    /// Bytes this visit was asked to upload, 0 when none, and the time it was given for them.
+    pub up_asked: u32,
+    pub up_budget_ms: u32,
     /// Wrong heavy answers so far.
     pub wrong: u8,
 }
@@ -378,14 +383,16 @@ impl LoadStore {
         true
     }
 
-    /// Add one upload chunk (`bytes` received between `start_ms` and `end_ms`, the body transfer)
-    /// to a load with a heavy attachment; at most [`Self::UP_CHUNKS_MAX`] per load.
+    /// Add one upload chunk (`bytes` received between `start_ms` and `end_ms`, the body transfer,
+    /// sent from network `asn`) to a load with a heavy attachment; at most
+    /// [`Self::UP_CHUNKS_MAX`] per load.
     pub fn record_upload(
         &self,
         load: &str,
         bytes: u64,
         start_ms: u64,
         end_ms: u64,
+        asn: Option<u32>,
         now_ms: u64,
     ) -> Result<(), UploadRefused> {
         let mut inner = self.lock();
@@ -398,7 +405,9 @@ impl LoadStore {
         {
             return Err(UploadRefused::Replayed);
         }
+        let visit_asn = heavy.sig.asn;
         let up = Arc::make_mut(heavy).up.get_or_insert_with(Default::default);
+        up.elsewhere |= visit_asn.zip(asn).is_some_and(|(a, b)| a != b);
         up.bytes += bytes;
         up.ms += end_ms.saturating_sub(start_ms);
         up.chunks += 1;
@@ -674,6 +683,8 @@ mod tests {
             payload: BTreeMap::new(),
             issued_ms,
             up: None,
+            up_asked: 0,
+            up_budget_ms: 0,
             wrong: 0,
         }
     }
@@ -847,7 +858,7 @@ mod tests {
         let s = LoadStore::new(10);
         let id = s.create(0);
         assert_eq!(
-            s.record_upload(&id, 1, 1, 2, 5),
+            s.record_upload(&id, 1, 1, 2, None, 5),
             Err(UploadRefused::Unknown)
         );
         assert!(s.attach_heavy(&id, attach(5), 5));
@@ -858,13 +869,14 @@ mod tests {
                     7,
                     10 * u64::from(i),
                     10 * u64::from(i) + 3,
+                    None,
                     6 + u64::from(i)
                 ),
                 Ok(())
             );
         }
         assert_eq!(
-            s.record_upload(&id, 9, 9, 18, 30),
+            s.record_upload(&id, 9, 9, 18, None, 30),
             Err(UploadRefused::Replayed)
         );
         let n = u64::from(LoadStore::UP_CHUNKS_MAX);
@@ -875,12 +887,30 @@ mod tests {
                 ms: 3 * n,
                 chunks: LoadStore::UP_CHUNKS_MAX,
                 list: (0..n).map(|i| (7, 10 * i, 10 * i + 3)).collect(),
+                elsewhere: false,
             })
         );
         assert_eq!(
-            s.record_upload("nope", 1, 1, 2, 0),
+            s.record_upload("nope", 1, 1, 2, None, 0),
             Err(UploadRefused::Unknown)
         );
+    }
+
+    #[test]
+    fn a_chunk_from_another_network_is_remembered() {
+        let s = LoadStore::new(10);
+        let id = s.create(0);
+        let mut heavy = attach(5);
+        heavy.sig.asn = Some(64_500);
+        assert!(s.attach_heavy(&id, heavy, 5));
+        let elsewhere = |s: &LoadStore| s.get(&id, 9).unwrap().heavy.unwrap().up.clone().unwrap();
+        // An unknown network is not evidence.
+        s.record_upload(&id, 1, 6, 7, None, 7).unwrap();
+        s.record_upload(&id, 1, 7, 8, Some(64_500), 8).unwrap();
+        assert!(!elsewhere(&s).elsewhere);
+        s.record_upload(&id, 1, 8, 9, Some(64_501), 9).unwrap();
+        s.record_upload(&id, 1, 9, 9, Some(64_500), 9).unwrap();
+        assert!(elsewhere(&s).elsewhere);
     }
 
     fn pending(run: &str, reached: Stage) -> Pending {
