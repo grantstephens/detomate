@@ -24,7 +24,7 @@ The browser also loads some files and calls some endpoints on the service itself
 
 ## 2. Build and run the service
 
-You need a Rust toolchain. The browser client is built separately; it needs `wasm-pack` and the `wasm32-unknown-unknown` target.
+You need a Rust toolchain. The browser client is built separately; it needs `wasm-pack`, the `wasm32-unknown-unknown` target, and the `brotli` and `zstd` commands.
 
 ```sh
 bash client/build.sh                          # writes client/dist/

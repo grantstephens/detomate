@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the browser client into client/dist: loader.js widget.js worker.js glpool.js api.js frame.js client.js
 # client_bg.wasm.
-# Fails when the size budgets are exceeded. Needs wasm-pack; uses wasm-opt when available.
+# Fails when the size budgets are exceeded. Needs wasm-pack, brotli and zstd; uses wasm-opt when
+# available.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -41,8 +42,12 @@ rm -rf "$dist"
 mkdir -p "$dist"
 cp "$root"/client/src/{loader,widget,worker,glpool,api,frame}.js "$dist/"
 cp "$work/pkg/client.js" "$work/pkg/client_bg.wasm" "$dist/"
-# The service sends these to browsers that accept gzip.
-gzip -9 -n -k "$dist"/*.js "$dist"/*.wasm
+# The service sends the smallest of these that the browser accepts.
+for f in "$dist"/*.js "$dist"/*.wasm; do
+    brotli -q 11 -k "$f"
+    zstd -q -19 -k "$f"
+    gzip -9 -n -k "$f"
+done
 
 size() { wc -c <"$1" | tr -d ' '; }
 js_total=0

@@ -7,6 +7,8 @@
 FROM rust:1-bookworm AS client
 # binaryen is pinned (not apt): Debian's v111 breaks the wasm-bindgen externref table, see
 # client/install-binaryen.sh.
+RUN apt-get update && apt-get install -y --no-install-recommends brotli zstd \
+    && rm -rf /var/lib/apt/lists/*
 COPY client/install-binaryen.sh /usr/local/bin/install-binaryen.sh
 RUN install-binaryen.sh /opt/binaryen
 ENV PATH=/opt/binaryen/bin:$PATH

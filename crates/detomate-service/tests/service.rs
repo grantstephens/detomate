@@ -2138,20 +2138,25 @@ async fn pass_notes_survive_a_restart_and_die_with_the_secret() {
 async fn a_compressed_asset_goes_to_clients_that_accept_it() {
     let env = Env::new(HOSTING);
     let assets = env.dir.path().join("assets");
-    std::fs::write(assets.join("loader.js"), "plain").unwrap();
-    std::fs::write(assets.join("loader.js.gz"), "packed").unwrap();
-    std::fs::write(assets.join("worker.js"), "plain").unwrap();
+    for (file, body) in [
+        ("loader.js", "plain"),
+        ("loader.js.br", "br"),
+        ("loader.js.zst", "zstd"),
+        ("loader.js.gz", "gzip"),
+        ("client.js", "plain"),
+        ("client.js.gz", "gzip"),
+        ("worker.js", "plain"),
+    ] {
+        std::fs::write(assets.join(file), body).unwrap();
+    }
     for (file, accept, body, encoding) in [
-        (
-            "loader.js",
-            "gzip, deflate, br, zstd",
-            "packed",
-            Some("gzip"),
-        ),
-        ("loader.js", "br;q=1.0, GZIP;q=0.8", "packed", Some("gzip")),
-        ("loader.js", "gzip;q=0, br", "plain", None),
-        ("loader.js", "br", "plain", None),
-        ("worker.js", "gzip", "plain", None),
+        ("loader.js", "gzip, deflate, br, zstd", "br", Some("br")),
+        ("loader.js", "gzip, ZSTD;q=0.8", "zstd", Some("zstd")),
+        ("loader.js", "br;q=0, zstd;q=0, gzip", "gzip", Some("gzip")),
+        ("loader.js", "br;q=0, deflate", "plain", None),
+        // No smaller copy was built: the next one the client accepts.
+        ("client.js", "br, zstd, gzip", "gzip", Some("gzip")),
+        ("worker.js", "br, zstd, gzip", "plain", None),
     ] {
         let r = env
             .get(
@@ -2169,9 +2174,13 @@ async fn a_compressed_asset_goes_to_clients_that_accept_it() {
             Some("text/javascript; charset=utf-8")
         );
     }
-    // The compressed file is not a second way to ask for an asset.
-    let r = env.get("/__detomate/a/loader.js.gz", BROWSER, &[]).await;
-    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    // A compressed file is not a second way to ask for an asset.
+    for file in ["loader.js.br", "loader.js.zst", "loader.js.gz"] {
+        let r = env
+            .get(&format!("/__detomate/a/{file}"), BROWSER, &[])
+            .await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{file}");
+    }
 }
 
 #[tokio::test]

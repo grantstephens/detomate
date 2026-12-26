@@ -32,7 +32,7 @@ No signal is foolproof, and a determined attacker can get round any of them. Det
 ## Run it
 
 ```sh
-bash client/build.sh                          # the browser client -> client/dist/ (needs wasm-pack)
+bash client/build.sh                          # the browser client -> client/dist/ (needs wasm-pack, brotli, zstd)
 cargo build --release -p detomate-service     # the service -> target/release/detomate-service
 ./target/release/detomate-service --print-default-config > detomate.toml
 ```
