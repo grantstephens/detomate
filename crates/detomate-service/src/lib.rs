@@ -12,6 +12,7 @@ pub mod observe;
 pub mod payload;
 pub mod prefixes;
 pub mod record;
+pub mod replay;
 pub mod signals;
 pub mod storage;
 pub mod turnstile;

@@ -123,4 +123,6 @@ Nothing ships scored until it has been counted on real traffic.
 3. Run a live site in record mode, where false positives show up.
 4. Turn signals on one at a time, weakest evidence last.
 
+A rule change can be tried before it ships. The record keeps what each check was given, not only what it concluded, so `detomate-service replay` runs the engine again over past visits with the new weights or threshold and lists who would now be refused or let in, and why. It can only judge what was recorded: a visitor who was let through early has no later measurements.
+
 We are between steps 1 and 3. This website is the live site: see [help tune Detomate](/calibrate/). The honest limits of this approach are in [field notes](/field-notes/).
