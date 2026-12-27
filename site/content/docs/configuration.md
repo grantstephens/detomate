@@ -50,7 +50,7 @@ Anything you leave out takes its default. The sections are `[service]`, `[net]`,
 
 ### Network data layers
 
-All four data sources are optional and independent. When more than one is present, the first match wins in this order: the address is in a `hosting_dir` range (class `hosting`), then in a `vpn_dir` range (`vpn`), then the PeeringDB type of its ASN (its "Content" networks, the clouds, CDNs and platforms, count as `hosting`), then a keyword match on the ASN's description. The ASN number always comes from `asn_tsv`, and the country only from `geo_dir`. The files are not part of the service: you download them yourself, and `demo/data/fetch.sh` in the repository shows how. DB-IP Lite is licensed CC BY 4.0, so credit "IP Geolocation by DB-IP" wherever you ship it.
+All four data sources are optional and independent. When more than one is present, the first match wins in this order: the address is in a `hosting_dir` range (class `hosting`), then in a `vpn_dir` range (`vpn`), then the PeeringDB type of its ASN (its "Content" networks, the clouds, CDNs and platforms, count as `hosting`), then a keyword match on the ASN's description. The ASN number always comes from `asn_tsv`, and the country only from `geo_dir`. The files are not part of the service: you download them yourself, and `demo/data/fetch.sh` in the repository shows how. It also collects the exits of two browser VPNs for `vpn_dir`, iCloud Private Relay and Firefox's built-in VPN, so their users are not taken for data centre traffic. The published images carry these lists and are rebuilt weekly when they change. DB-IP Lite is licensed CC BY 4.0, so credit "IP Geolocation by DB-IP" wherever you ship it.
 
 ## `[stage2]`
 
