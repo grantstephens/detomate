@@ -1,0 +1,47 @@
+name: Address lists
+
+# The cloud and VPN address lists are baked into the service image. Once a week, fetch them; if any
+# range changed since the last run, bump the patch version, tag it and start a release, which
+# downloads fresh data. The release ships whatever is on main.
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: address-lists
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the version bump and its tag
+      actions: write # start release.yml: a tag pushed with the workflow's token does not trigger it
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Fetch the lists
+        run: FETCH_STRICT=1 ./demo/data/fetch.sh --lists-only
+      - name: Compare them with the last release
+        run: ./demo/data/digest.sh
+      - name: Release if they changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet -- demo/data/lists.sha256; then
+            echo "Address lists unchanged."
+            exit 0
+          fi
+          git diff -- demo/data/lists.sha256
+          old=$(jq -r .version site/site.json)
+          new="${old%.*}.$((${old##*.} + 1))"
+          sed -i "s/\"version\": \"$old\"/\"version\": \"$new\"/" site/site.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "$new: refresh the address lists" demo/data/lists.sha256 site/site.json
+          git tag "v$new"
+          git push --atomic origin HEAD:main "v$new"
+          gh workflow run release.yml --ref "v$new"

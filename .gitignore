@@ -12,3 +12,5 @@ demo/detomate.secret
 demo/harness/node_modules/
 demo/data/*
 !demo/data/fetch.sh
+!demo/data/digest.sh
+!demo/data/lists.sha256

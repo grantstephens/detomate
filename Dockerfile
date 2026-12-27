@@ -34,13 +34,16 @@ RUN --mount=type=cache,id=service-registry,target=/usr/local/cargo/registry \
     && cp target/release/detomate-service /detomate-service
 
 # Stage 3: network data (iptoasn, DB-IP, RIR files, PeeringDB, AWS/GCP/Azure/Oracle/DigitalOcean/Linode/GitHub Actions/Cloudflare ranges).
-# No X4BNet lists: they carry no licence. The vpn directory holds only an empty list file (fetch.sh's
-# closing `wc` fails under pipefail when vpn/*.txt matches nothing).
+# The vpn directory holds the Apple Private Relay and Firefox VPN ranges. No X4BNet lists: they carry
+# no licence. The empty list file is for fetch.sh's closing `wc`, which fails under pipefail when
+# vpn/*.txt matches nothing.
 FROM debian:bookworm-slim AS netdata
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates jq \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app/net
 COPY demo/data/fetch.sh ./fetch.sh
+# Set by release builds: a missing provider list fails the build instead of shipping without it.
+ARG FETCH_STRICT
 RUN mkdir -p vpn && : > vpn/empty.txt && ./fetch.sh && rm fetch.sh
 # /data is created here so the nonroot user owns it when a named volume is first mounted over it.
 RUN mkdir -p /data/record
