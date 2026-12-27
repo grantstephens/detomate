@@ -3,8 +3,8 @@
 # gitignored. Usage: demo/data/fetch.sh [--with-x4bnet | --lists-only]
 # --lists-only skips the country and ASN data and fetches just the address lists.
 # With FETCH_STRICT set, a provider list that cannot be fetched fails the run instead of being left out.
-# GITHUB_TOKEN, if set, is sent to api.github.com: without it the limit is per address, and shared
-# build runners often have none left.
+# GITHUB_TOKEN and PEERINGDB_API_KEY, if set, are sent to their own service: without them the limits
+# are per address, and shared build runners often have none left.
 # The address lists (hosting/ and vpn/) are watched by .github/workflows/lists.yml: see digest.sh.
 #   iptoasn.com            ASN ranges (public domain)
 #   DB-IP Lite country     country per range (CC BY 4.0: credit "IP Geolocation by DB-IP" in anything you ship)
@@ -60,7 +60,9 @@ network_data() {
   done
 
   echo "PeeringDB"
-  curl -fsSL "https://www.peeringdb.com/api/net?depth=0&fields=asn,name,info_type,info_types" -o peeringdb-net.json
+  local auth=()
+  [ -z "${PEERINGDB_API_KEY:-}" ] || auth=(-H "Authorization: Api-Key $PEERINGDB_API_KEY")
+  curl -fsSL "${auth[@]}" "https://www.peeringdb.com/api/net?depth=0&fields=asn,name,info_type,info_types" -o peeringdb-net.json
 }
 [ "${1:-}" = "--lists-only" ] || network_data
 
