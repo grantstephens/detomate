@@ -3,6 +3,8 @@
 # gitignored. Usage: demo/data/fetch.sh [--with-x4bnet | --lists-only]
 # --lists-only skips the country and ASN data and fetches just the address lists.
 # With FETCH_STRICT set, a provider list that cannot be fetched fails the run instead of being left out.
+# GITHUB_TOKEN, if set, is sent to api.github.com: without it the limit is per address, and shared
+# build runners often have none left.
 # The address lists (hosting/ and vpn/) are watched by .github/workflows/lists.yml: see digest.sh.
 #   iptoasn.com            ASN ranges (public domain)
 #   DB-IP Lite country     country per range (CC BY 4.0: credit "IP Geolocation by DB-IP" in anything you ship)
@@ -25,11 +27,18 @@ curl() {
   local a to_file=0 t rc
   local retry=(--retry 4 --retry-delay 3 --retry-all-errors --retry-max-time 300) # or a long Retry-After hangs the run
   for a in "$@"; do [ "$a" = -o ] && to_file=1; done
-  if [ "$to_file" = 1 ]; then command curl "${retry[@]}" "$@"; return; fi
-  t=$(mktemp)
-  command curl "${retry[@]}" -o "$t" "$@"; rc=$?
-  [ "$rc" = 0 ] && cat "$t"
-  rm -f "$t"
+  rc=0 # collected with `||`: under `set -e` a bare failure would leave before the message
+  if [ "$to_file" = 1 ]; then
+    command curl "${retry[@]}" "$@" || rc=$?
+  else
+    t=$(mktemp)
+    command curl "${retry[@]}" -o "$t" "$@" || rc=$?
+    [ "$rc" != 0 ] || cat "$t"
+    rm -f "$t"
+  fi
+  if [ "$rc" != 0 ]; then # curl's own error names no address. Only URLs are echoed: a header may hold a token.
+    for a in "$@"; do if [[ $a == http* ]]; then echo "fetch failed: $a" >&2; fi; done
+  fi
   return "$rc"
 }
 
@@ -65,7 +74,7 @@ curl -fsSL https://www.gstatic.com/ipranges/cloud.json \
 # ranges, so it is a warning here (unless FETCH_STRICT), and the summary at the end lists any that are empty.
 optional() { # optional NAME OUTFILE COMMAND...: run COMMAND into OUTFILE; warn and drop the file on failure
   local name=$1 out=$2; shift 2
-  if ! "$@" > "$out" 2>/dev/null || [ ! -s "$out" ]; then
+  if ! "$@" > "$out" || [ ! -s "$out" ]; then
     echo "warning: $name ranges not fetched" >&2; rm -f "$out"
     [ -z "${FETCH_STRICT:-}" ] || exit 1
   fi
@@ -81,7 +90,12 @@ optional Azure hosting/azure.txt azure
 optional "Oracle Cloud" hosting/oracle.txt sh -c "curl -fsSL https://docs.oracle.com/iaas/tools/public_ip_ranges.json | jq -r '.regions[].cidrs[].cidr' | sort -u"
 optional DigitalOcean hosting/digitalocean.csv curl -fsSL https://digitalocean.com/geo/google.csv
 optional Linode hosting/linode.csv curl -fsSL https://geoip.linode.com/
-optional "GitHub Actions" hosting/github-actions.txt sh -c "curl -fsSL https://api.github.com/meta | jq -r '.actions[]' | sort -u"
+github_actions() {
+  local auth=()
+  [ -z "${GITHUB_TOKEN:-}" ] || auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+  curl -fsSL "${auth[@]}" https://api.github.com/meta | jq -r '.actions[]' | sort -u
+}
+optional "GitHub Actions" hosting/github-actions.txt github_actions
 # The VPN feed is proxy evidence, never bot evidence. Apple publishes its iCloud Private Relay egress
 # ranges for exactly this use.
 optional "Apple Private Relay" vpn/apple-egress.csv curl -fsSL https://mask-api.icloud.com/egress-ip-ranges.csv

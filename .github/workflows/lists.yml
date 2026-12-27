@@ -24,6 +24,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Fetch the lists
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: FETCH_STRICT=1 ./demo/data/fetch.sh --lists-only
       - name: Compare them with the last release
         run: ./demo/data/digest.sh

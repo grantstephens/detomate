@@ -63,5 +63,6 @@ jobs:
           # The network data stage downloads; cached, it would ship the data of an earlier release.
           no-cache-filters: netdata
           build-args: FETCH_STRICT=1
+          secrets: github_token=${{ github.token }} # for api.github.com in that stage
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
