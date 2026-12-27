@@ -45,6 +45,7 @@ COPY demo/data/fetch.sh ./fetch.sh
 # Set by release builds: a missing provider list fails the build instead of shipping without it.
 ARG FETCH_STRICT
 RUN --mount=type=secret,id=github_token,env=GITHUB_TOKEN \
+    --mount=type=secret,id=peeringdb_key,env=PEERINGDB_API_KEY \
     mkdir -p vpn && : > vpn/empty.txt && ./fetch.sh && rm fetch.sh
 # /data is created here so the nonroot user owns it when a named volume is first mounted over it.
 RUN mkdir -p /data/record

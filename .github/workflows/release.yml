@@ -14,6 +14,8 @@ permissions:
 jobs:
   test:
     uses: ./.github/workflows/ci.yml
+    secrets:
+      PEERINGDB_API_KEY: ${{ secrets.PEERINGDB_API_KEY }}
 
   publish:
     needs: test
@@ -51,6 +53,8 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          PEERINGDB_API_KEY: ${{ secrets.PEERINGDB_API_KEY }}
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
@@ -63,6 +67,8 @@ jobs:
           # The network data stage downloads; cached, it would ship the data of an earlier release.
           no-cache-filters: netdata
           build-args: FETCH_STRICT=1
-          secrets: github_token=${{ github.token }} # for api.github.com in that stage
+          # For api.github.com and PeeringDB in that stage.
+          secrets: github_token=${{ github.token }}
+          secret-envs: peeringdb_key=PEERINGDB_API_KEY
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
