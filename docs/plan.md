@@ -440,7 +440,12 @@ more than uploaded ones, while they cost us egress on every challenge. The uploa
   should be about as slow as upload, against several times faster on an asymmetric home line. Cloudflare has the
   download side (`cf.edge.l4.delivery_rate`, one Transform Rule header, recorded via `net.header_allowlist`); the upload
   side is already timed. Symmetric fibre and VPNs look the same as proxies, so proxy feed at most.
-- Coalesced pointer events: input injected over the DevTools protocol has none, real mice do. Record only; needs people
-  moving a pointer on the calibration page first.
+- Coalesced pointer events: input injected over the DevTools protocol has none, real mice do. Behavioural signals are
+  out of scope today, so this needs that decision revisited, then record-only data from the calibration page.
+
+Replaying the public site's records under the guard rules refuses 285 of 2364 visits: scripted HTTP clients, headless
+Chrome, our own harness runs and the 23 Dec proxy test posing as iPhones, as far as their user agents, networks and
+dates show. No labelled person is among them, but only 27 of 340 labelled visits went past the first stage, so this
+says little about false refusals yet. Calibration runs that finish the heavy puzzle would.
 - CSS `ActiveText` as an operating-system claim check: red on headless Chromium on Linux (measured). The value on a
   real Windows desktop is not measured; without it there is no rule.
