@@ -115,6 +115,28 @@ services:
       - com.centurylinklabs.watchtower.enable=true
       - com.centurylinklabs.watchtower.scope=hourly
 
+  # Deletes raw record lines once they are 90 days old, as the privacy pages say.
+  prune:
+    image: alpine:3
+    restart: unless-stopped
+    network_mode: none
+    command:
+      - /bin/sh
+      - -c
+      - while true; do find /volumes -name 'record-*.jsonl*' -mtime +89 -delete; sleep 86400; done
+    volumes:
+      - detomate-data:/volumes/site
+      - guard-data:/volumes/guard
+      - shadow-data:/volumes/shadow
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]   # the record files belong to the service's user
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+      - com.centurylinklabs.watchtower.scope=hourly
+
 volumes:
   detomate-data:
   guard-data:

@@ -16,7 +16,7 @@ This site runs Detomate in record mode on its own visitors, to collect the data 
 - Your **IP address is never written**. The service uses it to look up the network it belongs to (its ASN and country) and then drops it before the line is written.
 - A line holds your browser's user agent string, the network and country, some timings and hardware facts your browser reported, and the scores the system gave. Nothing in it names you.
 - A line carries a random number for the visit (`run`), so the lines of one visit can be joined. It carries no name and no cookie id, but it is **not anonymous**: see [what the lines can be linked by](#linkability) below.
-- Raw lines are kept for 90 days. The owner deletes older ones by hand; nothing does it automatically yet.
+- Raw lines are kept for 90 days. Older files are deleted automatically, once a day.
 
 ## When a line is written
 
@@ -151,7 +151,7 @@ Everything above describes the measurement lines. This site also counts visits w
 
 ## How long it is kept
 
-Raw lines are kept for 90 days, so that the parameters of the system can be re-tuned against recent data when the rules change. The owner deletes older files **by hand** (there is no automatic deletion yet), may compress files in the meantime, and deletes all of them if the project stops or on a valid request. Summary numbers (counts, medians) with no individual line in them may be kept longer.
+Raw lines are kept for 90 days, so that the parameters of the system can be re-tuned against recent data when the rules change. Older files are deleted automatically, once a day. The owner may compress files in the meantime, and deletes all of them if the project stops or on a valid request. Summary numbers (counts, medians) with no individual line in them may be kept longer.
 
 ## Who can see it
 

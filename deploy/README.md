@@ -68,14 +68,9 @@ Old days compress well. A weekly cron on the Docker host that gzips files older 
 find /var/lib/docker/volumes/<stack>_detomate-data/_data/record -name 'record-*.jsonl' -mtime +7 -exec gzip {} +
 ```
 
-**Retention: 90 days, by hand.** The privacy pages promise that raw lines are kept for 90 days and that the operator deletes older ones by hand. Do it, and put it in your calendar until it is automated (the service only appends to today's file). There are three record volumes: the site's, the guard's and the shadow instance's (other websites' visitors):
+**Retention: 90 days.** The privacy pages promise that raw lines are kept for 90 days. The stack's `prune` service deletes older record files from all three record volumes (the site's, the guard's and the shadow instance's, which holds other websites' visitors) once a day; keep it running.
 
-```
-find /var/lib/docker/volumes/<stack>_detomate-data/_data/record /var/lib/docker/volumes/<stack>_guard-data/_data/record \
-  /var/lib/docker/volumes/<stack>_shadow-data/_data/record -name 'record-*.jsonl*' -mtime +90 -delete
-```
-
-Do not delete record files you still need for analysis without keeping a derived summary first: the summary numbers (counts, medians) may be kept longer than 90 days, individual lines may not.
+Do not rely on a record file for analysis beyond that without keeping a derived summary first: the summary numbers (counts, medians) may be kept longer than 90 days, individual lines may not.
 
 **Delete everything:** stop the stack, `docker volume rm <stack>_detomate-data <stack>_guard-data <stack>_shadow-data`, start it again. This also resets each instance's `/data/secret`, so passes issued before then stop verifying, which only matters for visitors holding one. The privacy page says raw lines are kept 90 days; keep that true.
 

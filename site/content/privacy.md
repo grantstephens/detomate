@@ -113,9 +113,9 @@ All four are small text values, limited to this site and sent over HTTPS only. `
 
 ## How long it is kept
 
-Raw measurement lines are kept for **90 days**. The owner deletes older ones **by hand** (nothing deletes them automatically yet, so in practice a file may outlive 90 days by a little, until the next time the owner clears them out). What may be kept longer is summary numbers (counts, medians) that carry no individual line. The owner also deletes lines on a valid request or if the project ends.
+Raw measurement lines are kept for **90 days**. Older files are deleted automatically, once a day. What may be kept longer is summary numbers (counts, medians) that carry no individual line. The owner also deletes lines on a valid request or if the project ends.
 
-Umami statistics are not deleted automatically: they are kept while they are useful for seeing how the site is used, and deleted on a valid request or if the project ends. Server logs are kept only as long as needed to run and secure the server. Emails are kept as long as needed to deal with them.
+Umami statistics are deleted automatically after 24 months, and sooner on a valid request or if the project ends. Server logs are kept only as long as needed to run and secure the server. Emails are kept as long as needed to deal with them.
 
 ## Your rights
 
