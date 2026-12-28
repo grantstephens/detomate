@@ -4,6 +4,9 @@
 //! Only the interstitial page carries the sub-resource links, so the service sends `html_age_ms`
 //! for interstitial loads only (a widget load answers `CouldNotAsk`).
 //!
+//! An answer is judged however young the page is: a browser requests the stylesheet and images
+//! while it parses the HTML, before any script on it can solve a puzzle.
+//!
 //! Known limit: this catches plain HTTP-library scrapers only; headless
 //! browsers fetch everything.
 
@@ -19,10 +22,7 @@ use crate::util;
 /// Only fetches at or before this many ms after the HTML count.
 const WINDOW_MS: u32 = 10_000;
 // UNVERIFIED: recalibrate from record-mode data (M5)
-/// Below this HTML age it is too early to judge.
-const MIN_AGE_MS: f64 = 3_000.0;
-// UNVERIFIED: recalibrate from record-mode data (M5)
-/// Strength: nothing fetched at all (mild: warm caches fetch nothing).
+/// Strength: nothing fetched at all (mild: one client's habit, not proof).
 const STR_NO_FETCHES: f32 = 0.4;
 // UNVERIFIED: recalibrate from record-mode data (M5)
 /// Strength: images or fonts without CSS or script.
@@ -85,10 +85,6 @@ impl Module for ResourceFetchCoherence {
         else {
             return ModuleOutput::no_opinion(NoOpinion::CouldNotAsk);
         };
-        if age < MIN_AGE_MS {
-            return ModuleOutput::no_opinion(NoOpinion::Neutral);
-        }
-
         let mut seen = 0u8;
         for f in &input.sig.fetches {
             if f.dt_ms <= WINDOW_MS {
@@ -167,10 +163,8 @@ mod tests {
     }
 
     #[test]
-    fn too_early_is_neutral_boundary() {
-        let o = run(&input(Some(Value::from(2_999)), vec![]));
-        assert_eq!(o.no, Some(NoOpinion::Neutral));
-        let o = run(&input(Some(Value::from(3_000)), vec![]));
+    fn a_fast_answer_without_fetches_is_flagged() {
+        let o = run(&input(Some(Value::from(100)), vec![]));
         assert_eq!(only(&o).str, STR_NO_FETCHES);
     }
 

@@ -67,9 +67,9 @@ A note on stages: the passive stage sees only the request. The probe stage adds 
 
 ## `resource_fetch_coherence` (probe)
 
-**Measures** which of the check page's per-visit sub-resources (stylesheet, script, images, favicon) the client fetched, within ten seconds. It is only judged once the page is at least three seconds old.
+**Measures** which of the check page's per-visit sub-resources (stylesheet, script, images, favicon) the client fetched, within ten seconds. It is judged when the puzzle is answered, however quickly: a browser asks for these files while reading the page, before it can start solving.
 
-**Concludes:** nothing fetched at all, bot 0.4 (deliberately mild, since a warm cache can look the same); images but no stylesheet or script, bot 0.3; a stylesheet or script and at least two kinds in all, human 0.25. It catches plain HTTP-library scrapers. Headless browsers fetch everything, so they pass this.
+**Concludes:** nothing fetched at all, bot 0.4 (deliberately mild: the links are new on every visit, so a cache cannot explain it, but one habit is not proof); images but no stylesheet or script, bot 0.3; a stylesheet or script and at least two kinds in all, human 0.25. It catches scripts that solve the puzzle without loading the page. Headless browsers fetch everything, so they pass this.
 
 ## `hash_rate_vs_device` (probe)
 
