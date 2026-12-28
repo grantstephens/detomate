@@ -424,3 +424,28 @@ AutomationControlled` into the launch args array every stack shared, so every br
 `navigator.webdriver` hidden. Earlier matrix results for stacks that came later in the order (phone claims above all)
 were too good for the bot. The first 0.6.3 run, still contaminated, also had `patchright-both-realms` (unaffected by the
 bug) in from the runner once in three, when the random limit profile missed it: datacentre alone is 0.585.
+
+## Replay, and a night of looking for an edge (27 Dec)
+**Built: `detomate-service replay`** (`service-protocol.md`, "Replay"). Record lines keep `sig` and `cli`, so the whole
+engine runs again over past visits under another configuration. On the three live records, the current release's lines
+replayed to the same score on every one (10,767 lines). First answers: tripling `gl_signature` (w 1.2, cap 1.8) newly
+refuses 6 datacentre-like business visits on shadow and 27 visits on guard, and no labelled person; `high` 0.55 refuses
+every datacentre visit but also 22 residential guard visits that passed and one labelled person.
+
+**Rejected: a download toll.** Residential proxy providers bill both directions, so downloaded bytes cost an attacker no
+more than uploaded ones, while they cost us egress on every challenge. The upload toll stays.
+
+**Untested ideas, strongest first.**
+- Rate ratio: a relaying home device sends everything twice over its uplink, so through a residential proxy download
+  should be about as slow as upload, against several times faster on an asymmetric home line. Cloudflare has the
+  download side (`cf.edge.l4.delivery_rate`, one Transform Rule header, recorded via `net.header_allowlist`); the upload
+  side is already timed. Symmetric fibre and VPNs look the same as proxies, so proxy feed at most.
+- Coalesced pointer events: input injected over the DevTools protocol has none, real mice do. Behavioural signals are
+  out of scope today, so this needs that decision revisited, then record-only data from the calibration page.
+
+Replaying the public site's records under the guard rules refuses 285 of 2364 visits: scripted HTTP clients, headless
+Chrome, our own harness runs and the 23 Dec proxy test posing as iPhones, as far as their user agents, networks and
+dates show. No labelled person is among them, but only 27 of 340 labelled visits went past the first stage, so this
+says little about false refusals yet. Calibration runs that finish the heavy puzzle would.
+- CSS `ActiveText` as an operating-system claim check: red on headless Chromium on Linux (measured). The value on a
+  real Windows desktop is not measured; without it there is no rule.

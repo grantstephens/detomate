@@ -128,6 +128,21 @@ pub struct PeerInfo {
     pub rtt_us: Option<u32>,
 }
 
+/// The engine a configuration describes. `engine_cfg` is `config.engine`, with what the
+/// deployment provides filled in by a caller that reports on it.
+pub(crate) fn build_engine(
+    config: &Config,
+    engine_cfg: detomate_core::Config,
+) -> Result<Engine, EngineError> {
+    Engine::new(
+        engine_cfg,
+        detomate_modules::all_with(detomate_modules::OriginRtt {
+            default_ms: config.net.origin_rtt_ms,
+            by_colo: config.net.origin_rtt_by_colo.clone(),
+        }),
+    )
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
     #[error(transparent)]
@@ -443,13 +458,7 @@ impl Flow {
         engine_cfg.caps.edge =
             config.net.mode == signals::NetModeCfg::Cdn && edge.edge_key.is_some();
         engine_cfg.caps.direct = config.net.mode == signals::NetModeCfg::Direct;
-        let engine = Engine::new(
-            engine_cfg,
-            detomate_modules::all_with(detomate_modules::OriginRtt {
-                default_ms: config.net.origin_rtt_ms,
-                by_colo: config.net.origin_rtt_by_colo.clone(),
-            }),
-        )?;
+        let engine = build_engine(&config, engine_cfg)?;
         let net = &config.net;
         let asn: Arc<dyn AsnDb> = match &net.asn_tsv {
             Some(p) => Arc::new(LayeredDb {

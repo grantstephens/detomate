@@ -39,6 +39,19 @@ cargo build --release -p detomate-service     # the service -> target/release/de
 
 The full set-up (behind nginx or Caddy, the widget on a form, Cloudflare) is in the [quickstart](https://detomate.hub13.xyz/docs/quickstart/) and [deployment guide](https://detomate.hub13.xyz/docs/deployment/). Container images are published to `ghcr.io/grantstephens/detomate` and `ghcr.io/grantstephens/detomate-site`.
 
+## Try a rule change before you ship it
+
+In record mode each line holds the inputs of an evaluation, not only the verdict, so the engine can be run again over your own past traffic under different rules:
+
+```sh
+./target/release/detomate-service replay --config detomate.toml \
+  --set engine.modules.gl_signature.w=1.2 --set engine.modules.gl_signature.cap=1.8 record/
+```
+
+It reports how many visits would pass, be refused or be asked for more, before and after, split by network class (and by the labels and outcomes you reported), then lists who changes and why. `--base other.toml` compares two files, and with neither `--set` nor `--base` the comparison is with what the record says happened, which shows what a new release would do to old traffic. It only reads, and the same configuration and version reproduce the recorded scores.
+
+The outcomes are what the rules decide: a record-only instance or a shadow site lets everyone in whatever they say. A replay cannot know more than was recorded: a visit that was let through early has no later measurements, and network classes are not looked up again. Record mode stores what it measures (see [Privacy](#privacy)), so turn it on for as long as you need the evidence.
+
 ## Licence
 
 [GNU Affero General Public License v3.0 only](LICENSE), with the additional permission in [LICENSE-EXCEPTION.md](LICENSE-EXCEPTION.md). You can run Detomate unmodified for your own site without publishing anything. If you modify it and let other people use your version over a network, the AGPL asks you to offer them your source. Plugins, wrappers and separate modules that talk to Detomate only through its published interface can be under any licence, closed ones included; the exception's text has not been reviewed by a lawyer. This is a summary, not legal advice; read the licence and the exception.
