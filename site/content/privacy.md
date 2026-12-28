@@ -8,11 +8,13 @@ order: 20
 
 # Privacy notice
 
+Last updated: 28 December 2026.
+
 This site is a documentation and demonstration site for {{name}}, a bot-detection system. It also runs that system on its own visitors, to collect the data needed to tune it. This notice explains that in plain language. [What is stored](/data/) gives the technical detail, field by field.
 
 ## Who is responsible
 
-The person who runs this site is the controller of the measurement data. Contact: [{{contact}}](mailto:{{contact}}).
+Grant Stephens, a sole trader trading as hub13, runs this site and is the controller of the data described here. Contact: [{{contact}}](mailto:{{contact}}). The general privacy notice for hub13 projects is at [hub13.xyz/privacy](https://hub13.xyz/privacy/).
 
 ## What this is for
 
@@ -38,6 +40,15 @@ There are two separate rules, and they ask different questions. Neither of the a
 - **The honest limits.** The lines are **not** unlinkable, and the data is **not** anonymous. The time of a visit, your user agent, your network, your full time zone name, your graphics renderer, your processor count and the graphics limits and test-drawing hashes (a different random selection on each visit) together can tie one device's lines to each other, and a random per-visit number ties the lines of one visit together. A self-label carries the number of its run for 24 hours, so the lines of a labelled browser share it. The site's [Umami statistics](#visitor-statistics-umami), on the same server, hold the page address and the time of each page view, so the page a given line was for could be found by comparing times. Nothing is built to link lines on purpose, and the files are private, but a request to find your lines (below) is itself a way of linking them. That is why the address is dropped, the files are kept private, they are deleted after a stated time, and you can opt out.
 
 If you disagree with this balance, you can object (see below) or opt out.
+
+Legitimate interests is also the legal basis for the other things done with data here:
+
+- **Visitor statistics:** knowing which pages are read.
+- **The block test:** running the check you asked to see when you open that page, and keeping its record so it can be tuned.
+- **Calibration and labels:** knowing which lines came from someone who says they are a person.
+- **Delivery, security and logs:** keeping the site running and protecting it from abuse.
+- **Your opt-out:** remembering and respecting your choice.
+- **Email you send:** reading and answering it.
 
 **2. Access to your device: UK PECR regulation 6 and ePrivacy Article 5(3).** This is a different rule. It covers storing information on, or reading information from, a visitor's device (cookies, `localStorage`, and scripts that ask your browser for hardware or timing details), **whether or not the information is personal data**. Legitimate interests is not an exception to it: the rule asks for consent unless an exception applies. The background check on this site does read such details (processor count, graphics renderer, time zone, timers) and keeps two small values in your browser's `localStorage` (see Cookies below).
 
@@ -94,23 +105,30 @@ All four are small text values, limited to this site and sent over HTTPS only. `
 
 ## Who else is involved
 
-- **Cloudflare** sits in front of this site and delivers pages. It necessarily sees your IP address and requests, under its own terms.
-- **The hosting** is the owner's own server, which also runs the Umami statistics server. There is no other processor, and no data is sent to advertisers, analytics companies or other third parties.
+- **Cloudflare** sits in front of this site and delivers pages. It necessarily sees your IP address and requests, under its own terms. It also forwards email sent to the address above.
+- **The hosting** is the owner's own server, which also runs the Umami statistics server. No data is sent to advertisers, analytics companies or other third parties.
 - The owner's web server and proxy may also write ordinary operational logs, which can contain IP addresses. These are not used for the measurement and are not joined to the stored lines.
+
+**Outside the UK.** Cloudflare is a US company with servers around the world, so what passes through it may be processed outside the UK. It relies on the safeguards in its data processing terms, such as the UK extension to the EU-US Data Privacy Framework and standard contractual clauses.
 
 ## How long it is kept
 
 Raw measurement lines are kept for **90 days**. The owner deletes older ones **by hand** (nothing deletes them automatically yet, so in practice a file may outlive 90 days by a little, until the next time the owner clears them out). What may be kept longer is summary numbers (counts, medians) that carry no individual line. The owner also deletes lines on a valid request or if the project ends.
 
+Umami statistics are not deleted automatically: they are kept while they are useful for seeing how the site is used, and deleted on a valid request or if the project ends. Server logs are kept only as long as needed to run and secure the server. Emails are kept as long as needed to deal with them.
+
 ## Your rights
 
 You can ask the owner to:
 
-- **tell you** what is held about you (access);
+- **tell you** what is held about you and give you a copy (access);
+- **correct** it, if it is wrong (rectification);
 - **delete** it (erasure);
-- **stop** using it, for this or future visits (objection). Opting out above does this for future visits.
+- **limit** how it is used (restriction);
+- **stop** using it, for this or future visits (objection). Opting out above does this for future visits;
+- **give it to you in a portable form** (portability), where the law gives that right. It applies to data used with consent or under a contract, so it is unlikely to apply here.
 
-You can also ask about correction or restriction, though neither is likely to matter for this kind of data. If you are not satisfied with the answer you can complain to your data protection authority.
+If you are not satisfied with the answer you can complain to the Information Commissioner's Office at [ico.org.uk/make-a-complaint](https://ico.org.uk/make-a-complaint/), or, outside the UK, to your own data protection authority.
 
 **How to ask:** write to [{{contact}}](mailto:{{contact}}).
 
