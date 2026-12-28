@@ -229,7 +229,7 @@ pub struct HeavyCfg {
     pub floor_hps_mobile: f64,
     /// Extra puzzle bits per nat of proxy log-odds (`ln(proxy / (1 - proxy))`, positive only), so a
     /// client that looks proxied (hosting or VPN address, timezone mismatch) pays more: each bit
-    /// doubles the work. A hosting address reads about 0.85 nats. 0 switches the scaling off.
+    /// doubles the work. A hosting address reads about 0.48 nats. 0 switches the scaling off.
     pub proxy_bits_per_nat: f64,
     /// Most bits the proxy scaling may add (the total still stops at `max_bits`).
     pub proxy_max_extra_bits: u8,

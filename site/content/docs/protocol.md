@@ -31,6 +31,8 @@ The widget flow is the same, except the page calls `P/api/start` to get its chal
 | `POST P/api/answer` | Submit the probe puzzle's solution and the client's measurements. |
 | `POST P/api/heavy` | Submit the heavy puzzle's solution. |
 | `POST P/api/verify` | Your backend checks a pass note. Keep it private. |
+| `GET P/api/pass` | `{"v":1,"ok":bool}`: whether the request carries a valid `detomate_pass` cookie. The check page asks before it reloads. Records nothing. |
+| `GET P/turnstile/v0/api.js`, `frame`; `POST P/turnstile/v0/siteverify`, `outcome` | The [Turnstile-compatible API](/docs/turnstile/). Only with `[turnstile]` sites configured. |
 | `POST P/api/up/<load>` | One chunk of the upload test. `204`, no body. |
 | `GET P/h/<load>` | Script-variant hidden URL. `204`, no body. |
 | `GET P/hi/<load>` | Image-variant hidden URL. `200`, a 1x1 transparent GIF. |
@@ -43,7 +45,7 @@ The widget flow is the same, except the page calls `P/api/start` to get its chal
 
 Any other path under `P` is `404`; other methods on listed paths are `405`. A load is the identifier of one visit's check; it is 22 characters of base64url. An unknown load still gets the normal answer on the hidden and sub-resource URLs, and nothing is recorded.
 
-The paths your proxy must expose to browsers are `P/a/*`, `P/api/start`, `P/api/answer`, `P/api/heavy`, `P/api/up/*`, `P/h/*`, `P/hi/*`, `P/ping/*`, `P/r/*` and `P/continue`. Do not expose `P/check`, `P/api/verify` or `P/admin/*`. See [Deployment](/docs/deployment/).
+The paths your proxy must expose to browsers are `P/a/*`, `P/api/start`, `P/api/answer`, `P/api/heavy`, `P/api/pass`, `P/api/up/*`, `P/h/*`, `P/hi/*`, `P/ping/*`, `P/r/*` and `P/continue`, plus the four `P/turnstile/v0/` paths if you use them. Do not expose `P/check`, `P/api/verify` or `P/admin/*`. See [Deployment](/docs/deployment/).
 
 ## `P/check`
 
@@ -53,8 +55,12 @@ The request headers describe the original request. They are believed only when t
 |---|---|
 | `X-Forwarded-For` | Client address: the rightmost entry not in `trusted_proxies`. |
 | `X-Forwarded-Uri` | Original path and query. A path inside `P/` is answered `200` immediately. |
-| `X-Forwarded-Host`, `-Proto`, `-Method` | Original host, scheme and method. |
 | `Cookie` | Carries `detomate_pass`. |
+| `X-Detomate-Label` | The visitor's signed label (from the `dlabel` cookie), written on the record line. |
+| `X-Detomate-Render` | `1` on the proxy's second fetch of the same check page: it is not recorded again. |
+| `X-Detomate-No-Record` | `1` for an opted-out visitor: evaluate, but write no record line. |
+
+The proxy must overwrite or remove the `X-Detomate-*` request headers on every request, so a client cannot send them. `X-Forwarded-Host`, `-Proto` and `-Method` are not read.
 
 Answers, in order:
 
@@ -100,9 +106,9 @@ The request body is at most 16 KiB:
 - `nonces` are the puzzle solutions, each below 2^53.
 - `s0` holds the client's measurements taken before solving, as base64url (no padding) of a JSON object keyed by module name. The puzzle is bound to the SHA-256 of those exact bytes, so the measurements cannot be changed after solving.
 - `s1` holds end-of-run values, as plain JSON of the same shape. It is not hashed. A key present in both `s0` and `s1` for the same module is `bad_request`.
-- Keys the server injects itself (`hps`, `srv_dt_ms`, `html_age_ms`, `probe_hps`, `heavy_hps`, `srv_rtts`, `bytes`, `ms`, `cli_ms`, `chunks`) are `bad_request` if the client sends them, anywhere in the payload. The one exception is `ms` at the top of `hardware_probes` and of `render_consistency`, the wall time of those probes. Unknown module names are dropped. The client's own `latency_probe.rtts` must be an array of at most 16 numbers in 0 to 600000.
+- Keys the server injects itself (`hps`, `hashes`, `srv_dt_ms`, `html_age_ms`, `probe_hps`, `heavy_hps`, `srv_rtts`, `bytes`, `ms`, `cli_ms`, `chunks`) are `bad_request` if the client sends them, anywhere in the payload. The one exception is `ms` at the top of `hardware_probes` and of `render_consistency`, the wall time of those probes. Unknown module names are dropped. The client's own `latency_probe.rtts` must be an array of at most 16 numbers in 0 to 600000.
 
-The service injects the hash rate it measured, the server-side elapsed time, the page's age and the gaps between ping arrivals. If the funnel then decides on the heavy stage, and the heavy stage is enabled and a hash rate was measured, the reply is `heavy`; otherwise it is `pass`, `gate` or `refuse`. In `interstitial` mode, a `pass` also sets:
+The service injects the hash rate it measured (from issuing the challenge to receiving the answer, so it reads low rather than high), the server-side elapsed time, the page's age and the gaps between ping arrivals. If the funnel then decides on the heavy stage, and the heavy stage is enabled, the reply is `heavy`; otherwise it is `pass`, `gate` or `refuse`. In `interstitial` mode, a `pass` also sets:
 
 ```
 Set-Cookie: detomate_pass=<note>; Path=/; Max-Age=<pass_ttl_secs>; HttpOnly; SameSite=Lax[; Secure]
@@ -128,7 +134,7 @@ The heavy puzzle is memory-hard: it fills `2^mem` blocks of 32 bytes with a hash
 
 ## Pass notes
 
-A pass note is a signed, expiring proof of admission. It carries a band from 0 to 3 (0 below `low`, 1 up to the middle of `low` to `high`, 2 up to `high`, 3 above), an expiry from `pass_ttl_secs`, and a coarse hash of the device and operating system classes and a hash of the client's network. `P/check` accepts a note only from a request whose device class and network match, and for at most `pass_max_uses` (default 300) requests. `POST P/api/verify` with `{"v":1,"pass":"<note>"}` returns `{"v":1,"ok":true,"band":1,"exp":1767225600}` or `{"v":1,"ok":false}`, and never says why. A note proves admission only to the site that issued it. A gate token is a pass note with a 300 second lifetime, appended to a redirect gate's URL as `detomate_token`.
+A pass note is a signed, expiring proof of admission. It carries a band from 0 to 3 (0 below `low`, 1 up to the middle of `low` to `high`, 2 up to `high`, 3 above), an expiry from `pass_ttl_secs`, and a coarse hash of the device and operating system classes and a hash of the client's network. `P/check` accepts a note only from a request whose device class and network match, and for at most `pass_max_uses` (default 300) requests. `POST P/api/verify` with `{"v":1,"pass":"<note>"}` returns `{"v":1,"ok":true,"band":1,"exp":1767225600}` or `{"v":1,"ok":false}`, and never says why. A note proves admission only to the site that issued it. A gate token is a different kind of token, with a 300 second lifetime, appended to a redirect gate's URL as `detomate_token`. It is not a pass: `P/check` and the cookie reject it, and `P/api/verify` answers `{"v":1,"ok":false,"gate":true,"band":1,"exp":1767225600}` for a genuine, unexpired one.
 
 ## Errors
 

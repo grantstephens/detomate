@@ -351,7 +351,7 @@ fn bot_pos(o: &detomate_core::Outcome) -> f64 {
 /// The weight and cap of `render_consistency`, proven against the guard's pass line (0.15 nats of
 /// bot evidence after the probe): a renderer mismatch, a platform mismatch or a wrapped function
 /// alone stops an otherwise clean client from passing; a difference in `hc`, `lang` or `ua` alone
-/// does not. "Otherwise clean" carries the faint item the matrix runs showed from
+/// does not (at the declared weight here, or the guard's). "Otherwise clean" carries the faint item the matrix runs showed from
 /// `hardware_probes` (a null WebGL context: 0.2 * 0.4 = 0.08 nats).
 #[test]
 fn render_consistency_weight_and_cap_against_the_pass_line() {
@@ -428,19 +428,19 @@ fn render_consistency_weight_and_cap_against_the_pass_line() {
         (
             "hc",
             render_cli(&[("hc", Value::from(4))], false),
-            0.06,
+            0.02,
             true,
         ),
         (
             "lang",
             render_cli(&[("lang", Value::from("de"))], false),
-            0.06,
+            0.02,
             true,
         ),
         (
             "ua",
             render_cli(&[("ua", Value::from("UA/2"))], false),
-            0.06,
+            0.02,
             true,
         ),
     ];

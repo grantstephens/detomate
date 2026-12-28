@@ -90,12 +90,12 @@ The complete list of hard items:
 | `hardware_probes` | automation flag | `navigator.webdriver` is `true` only when the browser is under remote control. |
 | `render_consistency` | WebGL renderer differs between the page and a worker | One browser has one graphics stack; only rewriting the page's globals splits it. |
 | `render_consistency` | WebGL vendor differs between the page and a worker | As above. |
-| `render_consistency` | navigator.platform differs between the page and a worker | One browser has one platform (the one real iPadOS pair is excused by the module). |
+| `render_consistency` | navigator.platform differs between the page and a worker | One browser has one platform (WebKit's desktop-class `MacIntel` with `iPad` or `iPhone` pairs are excused by the module). |
 | `render_consistency` | WebGL function is wrapped | A native function does not show a script wrapper in its stack. |
 | `gl_signature` | WebGL readings differ between the page and a worker (a context parameter) | A driver limit read twice is the same number unless one reading was faked. |
 | `heavy_rate_vs_device` | heavy solve faster than any browser tab can hash | A rate no tab reaches, timed by the server over a solve of seconds; a stall only lowers it. |
 
-Soft on purpose, though they look damning: a missing or software renderer and every other `hardware_probes` rule (virtual machines, remote desktops); `hash_rate_vs_device` even above its impossible line (the stage-2 solve is so short that a late hidden-URL fetch can shrink its measured time to almost nothing); every clock check (clock steps, suspend, custom timer settings); hidden-URL, latency and resource-fetch timing; a difference in `hardwareConcurrency`, language or user agent between page and worker, and a difference in shader scene hashes alone (privacy modes spoof or add noise in one realm); silence.
+Soft on purpose, though they look damning: a missing or software renderer and every other `hardware_probes` rule (virtual machines, remote desktops); `hash_rate_vs_device` even above its impossible line (the stage-2 solve is short and its bands are unverified); every clock check (clock steps, suspend, custom timer settings); hidden-URL, latency and resource-fetch timing; a difference in `hardwareConcurrency`, language or user agent between page and worker (privacy modes spoof these in one realm); silence. Shader scene hashes are recorded and never scored.
 
 The `render_consistency` and `gl_signature` items can also come from a fingerprint-spoofing extension, which modifies the browser; they are unverified on real hardware.
 

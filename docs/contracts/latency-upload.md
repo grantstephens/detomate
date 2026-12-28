@@ -60,6 +60,7 @@ The upload is also a price: proxies charge by the byte. Nothing is gated on it; 
 - Each chunk request's `asn` (extracted like any request's) is compared with the visit's; two known, different numbers set `elsewhere` on the load. Addresses are not kept.
 - At the heavy answer, when `up_asked > 0`, the service injects `up_asked`, `up_budget_ms`, `up_spent_ms` (end of the last accepted chunk minus `issued_ms`; 0 without one) and `up_elsewhere` into `cli["upload_vs_network"]`. All four are reserved keys.
 - Scoring is in `modules.md` section 10. The client is unchanged.
+- A slow line usually spends its budget and owes nothing more, but not always: a chunk the client aborts at the budget never reaches the service through a buffering proxy, so a very slow or stalled uplink (below about 140 kbit/s for the first 32 KiB at a 1.5 s budget) records nothing sent and nothing spent, and is charged.
 
 ## 3. Report, docs, records
 `demo/harness/report.mjs`: a table of the new measurements per label (median [p10..p90]): `srv_min`, `srv_jit`, `cli_min`, `upload mbps` (server timing), `cli_mbps`, over the probe lines (latency) and heavy lines (upload), and both modules added to its module table. `docs/contracts/modules.md` gets sections 9 (`latency_probe`) and 10 (`upload_vs_network`) in the existing style; `docs/contracts/service-protocol.md` gets the new endpoints/fields.

@@ -197,7 +197,7 @@ export function probe(overrides = {}) {
  * Mock `fetch`. `start` is the body returned by /api/start; `answers` is a queue of
  * `[httpStatus, body]` for /api/answer (the last one repeats); `heavies` likewise for /api/heavy.
  */
-export function mockFetch({ start = probe(), answers = [[200, passBody()]], heavies = [[200, passBody()]], pingDelay = 0, pingStatus = 204, upDelay = 0, upByteDelay = 0, upHang = Infinity, upStatus = 204 } = {}) {
+export function mockFetch({ start = probe(), answers = [[200, passBody()]], heavies = [[200, passBody()]], kept = true, pingDelay = 0, pingStatus = 204, upDelay = 0, upByteDelay = 0, upHang = Infinity, upStatus = 204 } = {}) {
   const log = [];
   let i = 0;
   let j = 0;
@@ -226,6 +226,7 @@ export function mockFetch({ start = probe(), answers = [[200, passBody()]], heav
       return reply(status, body);
     }
     if (u.pathname.startsWith(`${P}/h/`)) return reply(204);
+    if (u.pathname === `${P}/api/pass`) return reply(200, { v: 1, ok: kept });
     if (u.pathname.startsWith(`${P}/ping/`)) {
       await new Promise((r) => setTimeout(r, pingDelay));
       if (pingStatus === 0) throw new TypeError('network down');
@@ -346,7 +347,11 @@ export function makeEnv(overrides = {}) {
     dateNow: () => Date.now(),
     perfNow: () => performance.now(),
     timeZone: () => 'Europe/London',
-    setTimeout: (f, ms) => setTimeout(f, ms),
+    setTimeout: (f, ms) => {
+      const t = setTimeout(f, ms);
+      if (ms >= 60000) t.unref(); // a widget's renewal must not hold the test process open
+      return t;
+    },
     clearTimeout: (t) => clearTimeout(t),
     createWorker: () => {
       const w = new (overrides.Worker || RealWorker)(overrides.scope);

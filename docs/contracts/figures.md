@@ -26,13 +26,13 @@ Left: a cluster of three visitors (a person at a laptop or phone, a phone, a scr
 
 ### `flow` (home and how-it-works; the three stages; schematic)
 Vertical funnel, top to bottom: "Visit" then three stage boxes then outcomes.
-1. "1. Passive" — "What the server sees for free: network, headers, TLS, how files are fetched". Side note: "Most visits end here".
+1. "1. Passive" — "What the server sees for free: network, headers, TLS, how files are fetched". Side note: "If already clear" (with the default settings no first visit is).
 2. "2. Probe + small puzzle" — "A script runs cheap checks; a tiny puzzle that is itself a measurement". Side note: "A fraction of a second".
 3. "3. Heavy puzzle + upload" — "Only if it still looks off: a bigger memory-hard puzzle and a short upload test". Side note: "Price follows the evidence".
 Between boxes an arrow labelled "still looks off". From each stage a side arrow "let in" (ok colour) to the right. Bottom: "Refused or sent to a gate" (bad colour). A client leaves the funnel as soon as its score is low enough and never moves backwards.
 
 ### `price` (how-it-works; real defaults)
-A line chart. x: automation score 0 to 1 (axis labels 0, 0.4, 0.8, 1 only). y: leading zero bits of the stage-2 puzzle, labels 12 and 20 only. Default preset "balanced": `low` 0.40, `high` 0.80. Below 0.40 the visitor passes with no puzzle (label "let in"); from 0.40 to 0.80 the difficulty rises in a straight line from 12 bits to 20 bits (draw it); at 0.80 and above the visitor goes to a gate (label "gate or refuse"). Annotate "each extra bit doubles the work" and "12 to 20 bits is 256 times the work". Mark the two thresholds with dashed vertical lines labelled `low 0.40` and `high 0.80`. Title: "The price rises with the automation score".
+A line chart. x: automation score 0 to 1 (axis labels 0, 0.3, 0.5, 0.9, 1 only). y: leading zero bits of the stage-2 puzzle, labels 12 and 20 only. The difficulty is 12 bits up to 0.3, rises in a straight line to 20 bits at 0.9 and stays there (`detomate-pow` `SCORE_LOW`/`SCORE_HIGH`; the preset thresholds do not move it). Mark 0.5 with a dashed vertical line labelled "a first visit starts here": with the default settings no first score is lower. Annotate "each extra bit doubles the work" and "12 to 20 bits is 256 times the work". Title: "The price rises with the automation score".
 
 ### `signals` (how-it-works; real module list; schematic)
 Three rows (stages) of chips, one chip per module, human wording, in this grouping:

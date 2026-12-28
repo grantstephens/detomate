@@ -97,8 +97,9 @@ matter:
   number. If the origin can be reached without the CDN, use the signed edge header (`[net] mode = "cdn"`
   and `edge_key_file`, see `docs/contracts/service-protocol.md`) instead; it carries `rtt_us` and is
   checked with a key.
-- A wrong or forged value can only move one evidence item (the gap rule of `latency_probe`, which ships in
-  `record` mode and feeds the proxy score, never the bot score).
+- A wrong or forged value moves only the gap rule of `latency_probe`, which ships in `record` mode. Where
+  that module is `on` (this repository's guard and shadow configs) a large gap counts as bot evidence
+  too, so a visitor who can forge a high value here hides that evidence.
 
 ## What the number means (and `origin_rtt_ms`)
 

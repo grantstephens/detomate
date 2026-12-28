@@ -43,7 +43,7 @@ Delivery: source on GitHub plus a ghcr.io container image, with a quickstart gui
 
 ## Data and privacy
 
-What the site records about its own visitors, field by field: {{url}}/data/. Privacy notice: {{url}}/privacy/. Opt-out: the "Don't measure me" button, Global Privacy Control (always honoured). The IP address is never stored.
+What the site records about its own visitors, field by field: {{url}}/data/. Privacy notice: {{url}}/privacy/. Opt-out: the "Don't measure me" button, Global Privacy Control. (Pressing "Start calibration" pauses an opt-out for that run, and the block test page checks every visitor but records nothing about an opted-out one.) The IP address is never stored.
 
 ## Machine-readable
 

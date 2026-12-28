@@ -2,7 +2,7 @@
 # Build context is this directory:  docker build -f site/Dockerfile site/
 # (from the repository root).
 
-FROM node:22-bookworm-slim AS build
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS build
 # Local testing only: BUILD_ARGS=--include-placeholders CHECK_ARGS=--allow-missing
 ARG BUILD_ARGS=""
 ARG CHECK_ARGS=""
@@ -15,7 +15,7 @@ COPY content ./content
 # The build fails on a broken link, so a broken page never becomes an image.
 RUN node build.mjs ${BUILD_ARGS} && node check.mjs ${CHECK_ARGS}
 
-FROM nginxinc/nginx-unprivileged:stable-alpine
+FROM nginxinc/nginx-unprivileged:stable-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
 COPY nginx/site.conf /etc/nginx/conf.d/default.conf
 COPY nginx/headers.conf nginx/proxy-headers.conf nginx/upstream.conf nginx/trusted-proxies.conf /etc/nginx/detomate/
 COPY --from=build /site/dist /usr/share/nginx/html

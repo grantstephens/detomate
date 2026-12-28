@@ -1,6 +1,6 @@
 <svg viewBox="0 0 640 568" role="img" aria-labelledby="flow-t flow-d" xmlns="http://www.w3.org/2000/svg">
-  <title id="flow-t">Three stages, and most visits stop at the first</title>
-  <desc id="flow-d">Schematic, no measured data. A visit enters at the top and passes down through three stages. Stage 1, passive: what the server sees for free, which is the network, headers, TLS and how files are fetched; most visits end here. Stage 2, probe plus small puzzle: a script runs cheap checks and a tiny puzzle that is itself a measurement; this takes a fraction of a second. Stage 3, heavy puzzle plus upload: only if the visit still looks off, a bigger memory-hard puzzle and a short upload test; the price follows the evidence. From each stage a client that looks fine is let in, to the right. A client that still looks off moves down to the next stage, and after stage 3 it is refused or sent to a gate. A client leaves the funnel as soon as its score is low enough and never moves backwards.</desc>
+  <title id="flow-t">Three stages, each able to let a visit in</title>
+  <desc id="flow-d">Schematic, no measured data. A visit enters at the top and passes down through three stages. Stage 1, passive: what the server sees for free, which is the network, headers, TLS and how files are fetched; with the default settings a new visitor always goes on from here. Stage 2, probe plus small puzzle: a script runs cheap checks and a tiny puzzle that is itself a measurement; this takes a fraction of a second. Stage 3, heavy puzzle plus upload: only if the visit still looks off, a bigger memory-hard puzzle and a short upload test; the price follows the evidence. From each stage a client that looks fine is let in, to the right. A client that still looks off moves down to the next stage, and after stage 3 it is refused or sent to a gate. A client leaves the funnel as soon as its score is low enough and never moves backwards.</desc>
   <defs>
     <marker id="flow-ok" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse">
       <path d="M1 1 L9 5 L1 9 Z" class="f-ok s-none"/>
@@ -23,7 +23,7 @@
   <text x="32" y="159" font-size="16" class="f-text">how files are fetched</text>
   <line x1="360" y1="100" x2="622" y2="100" stroke-width="3" class="s-ok" marker-end="url(#flow-ok)"/>
   <text x="376" y="90" font-size="16" font-weight="700" class="f-ok">let in</text>
-  <text x="376" y="128" font-size="16" class="f-muted">Most visits end here</text>
+  <text x="376" y="128" font-size="16" class="f-muted">If already clear</text>
 
   <line x1="186" y1="176" x2="186" y2="214" stroke-width="2" class="s-muted" marker-end="url(#flow-mut)"/>
   <text x="202" y="201" font-size="16" class="f-text">still looks off</text>

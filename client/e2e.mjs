@@ -40,14 +40,16 @@ try {
   for (const p of [`r/${challenge.load}/s.css`, `r/${challenge.load}/b.js`, `r/${challenge.load}/i.gif`, `r/${challenge.load}/f.ico`, `hi/${challenge.load}`]) {
     assert.equal((await fetch(`${base}/__detomate/${p}`, { headers: { 'user-agent': UA } })).status, 200, p);
   }
-  await new Promise((r) => setTimeout(r, 3200)); // resource coherence waits >= 3 s
 
   const seen = [];
+  let jar = ''; // the pass cookie, as a browser would keep it: the loader asks api/pass whether it did
   const live = async (url, init = {}) => {
     const u = new URL(url);
-    const res = await fetch(`${base}${u.pathname}${u.search}`, { ...init, headers: { ...(init.headers || {}), 'user-agent': UA } });
+    const res = await fetch(`${base}${u.pathname}${u.search}`, { ...init, headers: { ...(init.headers || {}), 'user-agent': UA, cookie: jar } });
     const text = await res.text();
-    seen.push({ path: u.pathname, status: res.status, body: text, cookie: res.headers.get('set-cookie') });
+    const set = res.headers.get('set-cookie');
+    if (set) jar = set.split(';')[0];
+    seen.push({ path: u.pathname, status: res.status, body: text, cookie: set });
     return { ok: res.ok, status: res.status, json: async () => JSON.parse(text) };
   };
   const document = interstitialDoc(challenge);

@@ -61,7 +61,7 @@ The `next` value is what the engine would do; the token records it.
 
 **Token:** opaque, <= 2048 chars, MAC'd with a key derived from the deployment secret (its own domain separation),
 holding sitekey, host, action, cdata, run, issue time, would (`pass`\|`refuse`; `gate` counts as `refuse`).
-Valid 300 s for siteverify, single use.
+Valid 300 s for siteverify, single use. A token of an opted-out visit is marked quiet: siteverify writes no `verify` line for it and returns no `detomate.run`.
 
 **siteverify reply:**
 
@@ -94,7 +94,7 @@ is its own `src` minus `/turnstile/v0/api.js`. It never runs the checks itself: 
 `…/turnstile/v0/frame` and talks by `postMessage`, accepting a message only when `event.origin` is the service's
 origin **and** `event.source` is that iframe's window.
 
-Frame to parent: `{detomate: 1, id, type: "token", token, would}` or `{detomate: 1, id, type: "error", code}`.
+Frame to parent: `{detomate: 1, id, type: "ready"}` once it has started, then `{detomate: 1, id, type: "token", token, would}` or `{detomate: 1, id, type: "error", code}`. A frame that says nothing for 30 s makes the parent call `error-callback("load_timeout")`.
 `postMessage` target origin is the embedding origin (`document.referrer` / `ancestorOrigins`, else `"*"`; the token is
 single-use and bound to the hostname).
 
@@ -105,7 +105,7 @@ Modes, from the script's query string:
   implicit render of `.cf-turnstile`. Params / data attributes: `sitekey`, `callback`, `error-callback`,
   `expired-callback`, `action`, `cdata`, `size` (`normal`\|`flexible`\|`compact`\|`invisible`), `theme`,
   `response-field` (default true), `response-field-name` (default `cf-turnstile-response`). The hidden input goes in the
-  widget's container. A token older than 290 s expires: clear it, call `expired-callback`, reload the frame.
+  widget's container. A token older than 290 s expires: clear it, call `expired-callback`, reload the frame. Age is also checked when the page returns from the back/forward cache or from sleep.
 - **`?mode=alongside`**: next to the real Turnstile. Global `window.detomate`, never touches `window.turnstile`;
   renders `.detomate` elements invisibly; field name `detomate-response`.
 - **`?mode=page&sitekey=…`**: whole-site shadow. No element needed: after load and idle, one invisible frame per full

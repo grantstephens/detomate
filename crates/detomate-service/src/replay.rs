@@ -93,13 +93,6 @@ impl Rules {
             Some(g) if g.name() == "redirect" => Outcome::Open,
             _ => Outcome::Refused,
         };
-        // As in the service: the heavy puzzle is sized from the solve rate, so without one the
-        // visit is decided at once.
-        let rate = line
-            .cli
-            .get("hash_rate_vs_device")
-            .and_then(Value::as_map)
-            .is_some_and(|m| m.iter().any(|(k, _)| k.as_str() == Some("hps")));
         let outcome = if !script_capable && self.refuse_without_script {
             Outcome::Refused
         } else {
@@ -108,7 +101,8 @@ impl Rules {
                 Decision::Block => Outcome::Refused,
                 Decision::Gate(i) => gate(Some(i)),
                 Decision::Probe => Outcome::Open,
-                Decision::Heavy if self.heavy && rate => Outcome::Open,
+                // Past the heavy stage there is no further one to ask for.
+                Decision::Heavy if self.heavy && line.stage != Stage::Heavy => Outcome::Open,
                 Decision::Heavy if !self.funnel.may_refuse(&out.scores, script_capable) => {
                     Outcome::Passed
                 }
@@ -508,33 +502,6 @@ mod tests {
         assert_eq!(
             (change.run.as_str(), change.from, change.to),
             ("tool", Outcome::Refused, Outcome::Open)
-        );
-    }
-
-    #[test]
-    fn the_heavy_puzzle_needs_a_measured_solve_rate() {
-        let probe = |run: &str, cli: serde_json::Value| {
-            let mut v: serde_json::Value =
-                serde_json::from_str(&line(run, "curl/8.5.0", "pass", "")).unwrap();
-            v["stage"] = "probe".into();
-            v["cli"] = cli;
-            v.to_string()
-        };
-        let record = [
-            probe("unmeasured", serde_json::json!({})),
-            probe(
-                "measured",
-                serde_json::json!({ "hash_rate_vs_device": { "hps": 1.0e6 } }),
-            ),
-        ];
-        // Under the line but with evidence against it: the heavy stage is all that is left.
-        let report = replay(&guard(0.9), None, &record).unwrap();
-        let [change] = &report.changes[..] else {
-            panic!("one visit changes: {:?}", report.changes);
-        };
-        assert_eq!(
-            (change.run.as_str(), change.to),
-            ("measured", Outcome::Open)
         );
     }
 

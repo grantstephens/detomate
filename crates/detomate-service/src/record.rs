@@ -277,8 +277,13 @@ impl Recorder {
             );
             return Ok(());
         }
+        let len = st.bytes;
         let f = st.file.as_mut().expect("opened above");
-        f.write_all(bytes)?;
+        if let Err(e) = f.write_all(bytes) {
+            // Cut off a partial line (full disk), or the next one would be glued to it.
+            let _ = f.set_len(len);
+            return Err(e);
+        }
         st.bytes += bytes.len() as u64;
         Ok(())
     }

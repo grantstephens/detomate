@@ -4,7 +4,7 @@
 # and two stages sharing one cargo registry or target cache corrupt it ("failed to unpack package").
 
 # Stage 1: the browser client (client/dist), built with wasm-pack and binaryen via client/build.sh.
-FROM rust:1-bookworm AS client
+FROM rust:1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS client
 # binaryen is pinned (not apt): Debian's v111 breaks the wasm-bindgen externref table, see
 # client/install-binaryen.sh.
 RUN apt-get update && apt-get install -y --no-install-recommends brotli zstd \
@@ -14,7 +14,7 @@ RUN install-binaryen.sh /opt/binaryen
 ENV PATH=/opt/binaryen/bin:$PATH
 RUN rustup target add wasm32-unknown-unknown
 RUN --mount=type=cache,id=client-registry,target=/usr/local/cargo/registry \
-    cargo install wasm-pack --locked
+    cargo install wasm-pack --version 0.15.2 --locked
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
@@ -24,7 +24,9 @@ RUN --mount=type=cache,id=client-registry,target=/usr/local/cargo/registry \
     ./client/build.sh
 
 # Stage 2: the service binary.
-FROM rust:1-bookworm AS service
+FROM rust:1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS service
+# The release version written into record lines (`rel`). Unset (a local build), the crate version is used.
+ARG DETOMATE_RELEASE
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
@@ -37,7 +39,7 @@ RUN --mount=type=cache,id=service-registry,target=/usr/local/cargo/registry \
 # The vpn directory holds the Apple Private Relay and Firefox VPN ranges. No X4BNet lists: they carry
 # no licence. The empty list file is for fetch.sh's closing `wc`, which fails under pipefail when
 # vpn/*.txt matches nothing.
-FROM debian:bookworm-slim AS netdata
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS netdata
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates jq \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app/net
@@ -50,7 +52,7 @@ RUN --mount=type=secret,id=github_token,env=GITHUB_TOKEN \
 # /data is created here so the nonroot user owns it when a named volume is first mounted over it.
 RUN mkdir -p /data/record
 
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 COPY --from=service /detomate-service /app/detomate-service
 COPY --from=client /src/client/dist /app/client/dist
 COPY --from=netdata /app/net /app/net

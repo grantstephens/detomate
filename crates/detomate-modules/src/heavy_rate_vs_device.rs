@@ -28,8 +28,6 @@ const ABOVE_BASE: f32 = 0.4;
 // UNVERIFIED: recalibrate from record-mode data (M5)
 const ABOVE_SLOPE: f64 = 0.6;
 // UNVERIFIED: recalibrate from record-mode data (M5)
-const BELOW_STR: f32 = 0.2;
-// UNVERIFIED: recalibrate from record-mode data (M5)
 const HUMAN_STR: f32 = 0.15;
 
 pub struct HeavyRateVsDevice {
@@ -122,7 +120,9 @@ impl Module for HeavyRateVsDevice {
             let s = (f64::from(ABOVE_BASE) + ABOVE_SLOPE * (hps / upper).log10()).min(1.0);
             bot(s as f32, "heavy solve faster than claimed device")
         } else if hps < lower {
-            bot(BELOW_STR, "heavy solve slower than claimed device")
+            // Slow is no evidence: the time runs from issue to answer, so a suspended tab or a
+            // network stall reads as a slow device.
+            ModuleOutput::no_opinion(NoOpinion::Neutral)
         } else {
             ModuleOutput::evidence(vec![util::ev(
                 val(),
@@ -247,9 +247,10 @@ mod tests {
     }
 
     #[test]
-    fn below_the_band_is_weak_bot_evidence() {
-        assert_eq!(bot_str(DESKTOP, 1.0e5), BELOW_STR);
-        assert_eq!(bot_str(PHONE, 1.0e4), BELOW_STR);
+    fn below_the_band_is_no_evidence() {
+        for (ua, hps) in [(DESKTOP, 1.0e5), (PHONE, 1.0e4)] {
+            assert_eq!(with_hps(Some(ua), hps).no, Some(NoOpinion::Neutral));
+        }
     }
 
     #[test]

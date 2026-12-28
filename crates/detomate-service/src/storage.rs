@@ -10,7 +10,6 @@ use detomate_token::{MemoryStorage, Secret, Storage, StorageError};
 
 /// [`Storage`] persisting the secret to `path` (mode 0600, written atomically).
 pub struct FileSecretStorage {
-    path: PathBuf,
     secret: Mutex<Secret>,
     replay: MemoryStorage,
 }
@@ -27,7 +26,7 @@ impl FileSecretStorage {
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let s = Secret::generate().map_err(to_io)?;
-                match write_atomic(&path, &s, true) {
+                match write_atomic(&path, &s) {
                     Ok(()) => s,
                     // Another instance published its secret first: use theirs.
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => parse(&fs::read(&path)?)?,
@@ -37,7 +36,6 @@ impl FileSecretStorage {
             Err(e) => return Err(e),
         };
         Ok(Self {
-            path,
             secret: Mutex::new(secret),
             replay: MemoryStorage::new(),
         })
@@ -51,15 +49,6 @@ impl Storage for FileSecretStorage {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone())
-    }
-
-    fn rotate_secret(&self) -> Result<(), StorageError> {
-        let fresh = Secret::generate()?;
-        let mut cur = self.secret.lock().unwrap_or_else(PoisonError::into_inner);
-        write_atomic(&self.path, &fresh, false)
-            .map_err(|e| StorageError::Backend(format!("secret file: {e}")))?;
-        *cur = fresh;
-        Ok(())
     }
 
     fn insert_if_absent(
@@ -138,10 +127,10 @@ fn warn_if_shared(path: &Path) {
     let _ = path;
 }
 
-/// Write to a sibling temp file created 0600 and flush it to disk, then publish it at `path`.
-/// `exclusive` publishes with a hard link, which fails with `AlreadyExists` instead of replacing a
-/// file another instance created first; otherwise the file is renamed over `path` (rotation).
-fn write_atomic(path: &Path, secret: &Secret, exclusive: bool) -> io::Result<()> {
+/// Write to a sibling temp file created 0600 and flush it to disk, then publish it at `path` with a
+/// hard link, which fails with `AlreadyExists` instead of replacing a file another instance created
+/// first.
+fn write_atomic(path: &Path, secret: &Secret) -> io::Result<()> {
     // A name no other writer (thread or process) shares, so concurrent starts cannot delete
     // each other's temp file. `create_new` below refuses anything already there, symlinks included.
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -160,13 +149,8 @@ fn write_atomic(path: &Path, secret: &Secret, exclusive: bool) -> io::Result<()>
         let mut f = opts.open(&tmp)?;
         f.write_all(to_hex(secret.as_bytes()).as_bytes())?;
         f.sync_all()?;
-        if exclusive {
-            fs::hard_link(&tmp, path)
-        } else {
-            fs::rename(&tmp, path)
-        }
+        fs::hard_link(&tmp, path)
     })();
-    // After a rename the temp file is gone; after a hard link or an error it is not.
     let _ = fs::remove_file(&tmp);
     result
 }
@@ -176,7 +160,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn secret_survives_restart_and_rotation_is_persisted() {
+    fn secret_survives_restart() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s");
         let a = FileSecretStorage::open(&path).unwrap();
@@ -188,17 +172,6 @@ mod tests {
                 .unwrap()
                 .as_bytes(),
             first
-        );
-        a.rotate_secret().unwrap();
-        let rotated = *a.get_or_create_secret().unwrap().as_bytes();
-        assert_ne!(rotated, first);
-        assert_eq!(
-            *FileSecretStorage::open(&path)
-                .unwrap()
-                .get_or_create_secret()
-                .unwrap()
-                .as_bytes(),
-            rotated
         );
     }
 

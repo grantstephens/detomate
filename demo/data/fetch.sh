@@ -49,6 +49,10 @@ network_data() {
   for m in "$(date +%Y-%m)" "$(date -d '1 month ago' +%Y-%m)"; do
     if curl -fsSL "https://download.db-ip.com/free/dbip-country-lite-$m.csv.gz" | gunzip > geo/dbip-country-lite.csv; then break; fi
   done
+  if [ ! -s geo/dbip-country-lite.csv ]; then # neither month: country lookups would fall back to the coarser RIR data
+    echo "warning: DB-IP country data not fetched" >&2; rm -f geo/dbip-country-lite.csv
+    [ -z "${FETCH_STRICT:-}" ] || exit 1
+  fi
 
   echo "RIR delegations"
   for u in ftp.ripe.net/pub/stats/ripencc/delegated-ripencc-extended-latest \

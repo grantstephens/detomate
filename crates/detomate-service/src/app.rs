@@ -89,6 +89,7 @@ pub fn build_with_env(
         .route("/api/answer", post(answer))
         .route("/api/heavy", post(heavy))
         .route("/api/verify", post(verify))
+        .route("/api/pass", get(has_pass))
         .route("/api/label", post(label))
         .route("/api/physics", post(physics))
         .route("/h/{load}", get(hidden_script))
@@ -350,6 +351,7 @@ async fn heavy(
     let now = f.now_ms();
     let run = async {
         let raw = read_body(&headers, body, MAX_HEAVY_BYTES).await?;
+        f.check_heavy(&raw, now)?;
         // Verifying a heavy answer burns CPU: it runs off the async threads, a few at a time, and
         // a request that finds every slot taken is told to come back instead of queueing.
         let permit = f
@@ -387,6 +389,14 @@ async fn verify(State(f): State<Arc<Flow>>, headers: HeaderMap, body: Body) -> R
         Ok(v) => json_reply(StatusCode::OK, &v),
         Err(e) => api_error(e),
     }
+}
+
+/// `GET P/api/pass`: whether this browser sent back a pass cookie that verifies.
+async fn has_pass(State(f): State<Arc<Flow>>, headers: HeaderMap) -> Response {
+    let ok = f.has_pass(&headers, f.now_ms());
+    let mut r = json_reply(StatusCode::OK, &serde_json::json!({"v": 1, "ok": ok}));
+    set(&mut r, header::CACHE_CONTROL, "no-store");
+    r
 }
 
 /// `POST P/api/label`: a signed development label as a cookie (record mode only).
@@ -564,7 +574,11 @@ async fn resource(
             reply(
                 StatusCode::OK,
                 "text/javascript; charset=utf-8",
-                format!("window.__detomate_load=\"{load}\";"),
+                // The watchdog: the loader is a module and may never start (blocked, failed
+                // download, old browser), which would leave "Checking" on screen for good.
+                format!(
+                    "window.__detomate_load=\"{load}\";setTimeout(function(){{if(!window.__detomate_started){{var s=document.querySelector('[role=\"status\"]');if(s)s.textContent=\"The check could not load. Reload the page to try again.\"}}}},20000);"
+                ),
             ),
         ),
         "i.gif" => (

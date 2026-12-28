@@ -18,7 +18,7 @@ asn_tsv = "/app/net/ip2asn-combined.tsv"
 geo_dir = "/app/net/geo"
 asn_types = "/app/net/peeringdb-net.json"
 hosting_dir = "/app/net/hosting"
-vpn_dir = "/app/net/vpn"   # empty in the image; may be bind-mounted with a licensed list
+vpn_dir = "/app/net/vpn"   # ships with lists; to add a licensed one, bind-mount a single file into it
 # The visitor's round trip to Cloudflare, set on every request by the zone's request-header rule
 # (deploy/cloudflare-transform-rule.md); unsigned, so it is believed only because that rule overwrites any
 # visitor-supplied copy and the origin accepts only Cloudflare. Without the rule these stay empty.
@@ -134,7 +134,7 @@ mode = "record"
 [engine.modules.gl_signature]
 mode = "record"
 
-# With every module at zero weight nobody scores low, so everybody reaches the gate; this gate
-# lets them in. Nothing is ever blocked.
+# With every module at zero weight every visitor passes at the probe and never reaches a gate; this
+# one is what would apply if they did. Nothing is ever blocked.
 [[gates]]
 kind = "allow"

@@ -10,8 +10,11 @@
 //! browser's round trip to the origin (`srv_rtts`, the whole path) compared with the round trip of
 //! the connection the edge sees (`sig.client_rtt_us`, which ends at the first hop). A long gap is a
 //! hop the edge cannot see. A real VPN or privacy relay shows the same gap, so it prices a visit as
-//! proxied and is never bot evidence. The module has one evidence item (one per feed), so a fired
-//! gap rule replaces the human-direction item.
+//! proxied; only a gap far above the data centre's leg (`GAP_BOT_MS`) also adds a second, bot-feed
+//! item. A TCP connect slower than the TLS handshake (a relayed connection) is proxy evidence only:
+//! on a direct but slow or lossy line jitter can decide it. Each feed has at most one item, so a
+//! fired gap or relay rule replaces the human-direction item. The edge's round-trip header is
+//! unsigned: a forged high value hides the gap, its bot item included.
 
 use detomate_core::Module;
 use detomate_proto::{
@@ -66,9 +69,8 @@ const GAP_WEAK_STR: f32 = 0.3;
 // UNVERIFIED on real visitors. Residential exits measured 144 ms and up to connect with a TLS
 // handshake shorter than that in 152 of 159 loads; direct loads 0 of 11 (plan.md, 23 Dec).
 const NAV_TCP_MS: f64 = 100.0;
-/// Proxy strength, and the small bot strength (0.2 nats at weight 0.4) that makes the visit pay more.
+/// Proxy strength only: never bot evidence.
 const NAV_STR: f32 = 0.6;
-const NAV_BOT_STR: f32 = 0.5;
 
 pub struct LatencyProbe {
     decl: ModuleDecl,
@@ -301,14 +303,6 @@ impl Module for LatencyProbe {
                     extra.round() as u64
                 ),
             ));
-        } else if relayed {
-            items.push(util::ev(
-                Value::Nil,
-                Direction::Bot,
-                Feed::Bot,
-                NAV_BOT_STR,
-                "the browser's connection is relayed through another machine",
-            ));
         }
         ModuleOutput::evidence(items)
     }
@@ -350,14 +344,13 @@ mod tests {
             ])))
         };
         let out = nav(&[200.0, 120.0, 130.0]);
-        assert_eq!(out.ev.len(), 2);
-        assert_eq!((out.ev[0].dir, out.ev[0].str), (Direction::Bot, NAV_STR));
+        assert_eq!(out.ev.len(), 1, "never bot evidence");
         assert_eq!(
-            (out.ev[1].dir, out.ev[1].str),
-            (Direction::Bot, NAV_BOT_STR)
+            (out.ev[0].dir, out.ev[0].feed, out.ev[0].str),
+            (Direction::Bot, Feed::Proxy, NAV_STR)
         );
         // At the line it counts; a quick connect, or a handshake as long as the connect, does not.
-        assert_eq!(nav(&[100.0, 99.0, 5.0]).ev.len(), 2);
+        assert_eq!(nav(&[100.0, 99.0, 5.0]).ev[0].str, NAV_STR);
         for direct in [&[99.0, 20.0, 5.0][..], &[200.0, 200.0, 5.0][..]] {
             let out = nav(direct);
             assert_eq!(out.ev.len(), 1, "{direct:?}");

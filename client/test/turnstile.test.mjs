@@ -183,6 +183,7 @@ test('a token expires after 290 s: field cleared, expired-callback, a fresh fram
   const id = page.params(first).get('id');
   page.token(first);
   assert.deepEqual([...page.timers.values()].map((t) => t.ms), [290000]);
+  // A frame that never says anything is reported; see the load-timeout test.
   assert.equal(page.window.turnstile.isExpired(id), false);
   page.fire(290000);
   assert.equal(expired, 1);
@@ -255,6 +256,28 @@ test('page mode does nothing under GPC, Do Not Track or the opt-out cookie', () 
   assert.equal(other.frames().length, 1);
 });
 
+test('a frame that says nothing calls error-callback; a ready one does not', () => {
+  const errors = [];
+  const page = host({ boxes: [box({ 'data-error-callback': 'bad' }), box({ 'data-error-callback': 'bad' })], window: { bad: (c) => errors.push(c) } });
+  page.flush();
+  page.message(page.frames()[0], { type: 'ready' });
+  page.fire(30000);
+  assert.deepEqual(errors, ['load_timeout']);
+});
+
+test('Back from the back-forward cache drops a token that may be spent', () => {
+  const page = host({ boxes: [box()] });
+  page.flush();
+  const first = page.frames()[0];
+  page.token(first);
+  page.events.get('pageshow')({ persisted: false });
+  assert.equal(page.window.turnstile.getResponse(), 'TOKEN');
+  page.events.get('pageshow')({ persisted: true });
+  assert.equal(page.window.turnstile.getResponse(), undefined);
+  assert.equal(field(page.boxes[0]).getAttribute('value'), '');
+  assert.notEqual(page.frames()[0], first);
+});
+
 /** The fixed frame document with a fake parent window; runs frame.js's flow against the mock service. */
 function frameRun(server, { referrer = 'https://forum.example/', ancestorOrigins } = {}) {
   const doc = new Doc();
@@ -283,6 +306,7 @@ test('frame: sends the turnstile object with start and posts the token on pass',
   });
   assert.ok(server.log.every((e) => e.init.credentials !== 'same-origin'));
   assert.deepEqual(t.posted, [
+    { data: { detomate: 1, id: 'w1', type: 'ready' }, origin: 'https://forum.example' },
     { data: { detomate: 1, id: 'w1', type: 'token', token: 'TOK', would: 'pass' }, origin: 'https://forum.example' },
   ]);
   assert.equal(statusOf(t.doc).textContent, 'Verified.');
@@ -293,7 +317,7 @@ test('frame: posts the token on refuse and on gate, as would = refuse', async ()
     const server = mockFetch({ answers: [[200, { v: 1, ...reply, response: 'NO' }]] });
     const t = frameRun(server, { ancestorOrigins: ['https://www.forum.example'] });
     assert.equal(await t.done, reply.next);
-    assert.deepEqual(t.posted, [
+    assert.deepEqual(t.posted.slice(1), [
       { data: { detomate: 1, id: 'w1', type: 'token', token: 'NO', would: 'refuse' }, origin: 'https://www.forum.example' },
     ]);
     assert.equal(t.doc.querySelector('a'), null);
@@ -305,7 +329,7 @@ test('frame: a failed flow posts the error and offers a retry that can still del
   const server = mockFetch({ start: { v: 1, error: 'bad_site' } });
   const t = frameRun(server, { referrer: '' });
   assert.equal(await t.done, 'failed');
-  assert.deepEqual(t.posted, [{ data: { detomate: 1, id: 'w1', type: 'error', code: 'bad_site' }, origin: '*' }]);
+  assert.deepEqual(t.posted.slice(1), [{ data: { detomate: 1, id: 'w1', type: 'error', code: 'bad_site' }, origin: '*' }]);
   assert.ok(t.doc.querySelector('button'));
 
   const flaky = mockFetch({ answers: [errorBody('too_large'), [200, { v: 1, next: 'refuse', response: 'LATER' }]] });

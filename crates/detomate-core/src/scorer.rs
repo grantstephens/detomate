@@ -18,7 +18,7 @@ pub const NO_CREDIT_NOTE: &str = " (no credit: not a human-credit module)";
 
 /// Proxy-context constants.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Params {
     pub k: f64,
     pub b0: f64,

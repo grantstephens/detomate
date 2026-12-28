@@ -49,10 +49,12 @@ pub const RESPONSE_TTL_MS: u64 = 300_000;
 const MAX_PAYLOAD_LEN: usize = 1024;
 const TYP_CHALLENGE: &str = "chal";
 const TYP_PASS: &str = "pass";
+const TYP_GATE: &str = "gate";
 const TYP_RESPONSE: &str = "resp";
 const DOMAIN_RESPONSE: &[u8] = b"detomate/v1/response-sign";
 const DOMAIN_CHALLENGE: &[u8] = b"detomate/v1/challenge-sign";
 const DOMAIN_PASS: &[u8] = b"detomate/v1/pass-sign";
+const DOMAIN_GATE: &[u8] = b"detomate/v1/gate-sign";
 const DOMAIN_HW: &[u8] = b"detomate/v1/hw-class";
 const DOMAIN_ASN: &[u8] = b"detomate/v1/asn-bind";
 const DOMAIN_LABEL: &[u8] = b"detomate/v1/label-sign";
@@ -147,6 +149,9 @@ pub struct ResponseClaims {
     pub iat_ms: u64,
     /// The engine would let this visitor through.
     pub pass: bool,
+    /// The visitor opted out of the record: nothing about the redemption is written down.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 impl ResponseClaims {
@@ -238,11 +243,6 @@ impl TokenService {
     pub fn with_label_secret(mut self, secret: Secret) -> Self {
         self.label_secret = Some(secret);
         self
-    }
-
-    /// Replace the secret, invalidating every outstanding challenge and pass note.
-    pub fn rotate_secret(&self) -> Result<(), StorageError> {
-        self.storage.rotate_secret()
     }
 
     fn key(&self, domain: &[u8]) -> Result<Zeroizing<[u8; 32]>, StorageError> {
@@ -384,6 +384,45 @@ impl TokenService {
         ttl_secs: u64,
         now_unix: u64,
     ) -> Result<String, TokenError> {
+        self.issue_note_of(
+            (TYP_PASS, DOMAIN_PASS),
+            band,
+            hw_class_hash,
+            asn_hash,
+            ttl_secs,
+            now_unix,
+        )
+    }
+
+    /// Issue the token a redirect gate is handed: the same fields as a pass note under its own
+    /// type and key, so it is never accepted as one.
+    pub fn issue_gate(
+        &self,
+        band: u8,
+        hw_class_hash: [u8; 16],
+        asn_hash: [u8; 16],
+        ttl_secs: u64,
+        now_unix: u64,
+    ) -> Result<String, TokenError> {
+        self.issue_note_of(
+            (TYP_GATE, DOMAIN_GATE),
+            band,
+            hw_class_hash,
+            asn_hash,
+            ttl_secs,
+            now_unix,
+        )
+    }
+
+    fn issue_note_of(
+        &self,
+        (typ, domain): (&str, &[u8]),
+        band: u8,
+        hw_class_hash: [u8; 16],
+        asn_hash: [u8; 16],
+        ttl_secs: u64,
+        now_unix: u64,
+    ) -> Result<String, TokenError> {
         if band > MAX_BAND {
             return Err(TokenError::Invalid("band"));
         }
@@ -394,7 +433,7 @@ impl TokenService {
             .checked_add(ttl_secs)
             .ok_or(TokenError::Invalid("time"))?;
         let wire = PassWire {
-            typ: TYP_PASS.into(),
+            typ: typ.into(),
             v: PROTO_VERSION,
             band,
             iat: now_unix,
@@ -402,13 +441,27 @@ impl TokenService {
             hw: hw_class_hash,
             asn: asn_hash,
         };
-        seal(&*self.key(DOMAIN_PASS)?, &wire)
+        seal(&*self.key(domain)?, &wire)
     }
 
     /// Verify a pass note's signature, type and expiry (valid up to but not including `exp`).
     pub fn verify_pass(&self, note: &str, now_unix: u64) -> Result<Pass, TokenError> {
-        let w: PassWire = unseal(&*self.key(DOMAIN_PASS)?, note)?;
-        if w.typ != TYP_PASS {
+        self.verify_note_of((TYP_PASS, DOMAIN_PASS), note, now_unix)
+    }
+
+    /// [`TokenService::verify_pass`] for a gate token ([`TokenService::issue_gate`]).
+    pub fn verify_gate(&self, token: &str, now_unix: u64) -> Result<Pass, TokenError> {
+        self.verify_note_of((TYP_GATE, DOMAIN_GATE), token, now_unix)
+    }
+
+    fn verify_note_of(
+        &self,
+        (typ, domain): (&str, &[u8]),
+        note: &str,
+        now_unix: u64,
+    ) -> Result<Pass, TokenError> {
+        let w: PassWire = unseal(&*self.key(domain)?, note)?;
+        if w.typ != typ {
             return Err(TokenError::WrongType);
         }
         if w.v != PROTO_VERSION {

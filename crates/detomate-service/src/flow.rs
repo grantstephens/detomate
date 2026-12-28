@@ -29,7 +29,7 @@ use crate::asn::{AsnDb, IpToAsnTsv, LayeredDb, NullAsnDb};
 use crate::asn_types::AsnTypes;
 use crate::config::{CheckSrc, Config, ConfigError, NoScript};
 use crate::geo::GeoDb;
-use crate::observe::{HeavyAttach, LoadStore, Pending, Profile, UploadRefused, random_id};
+use crate::observe::{HeavyAttach, LoadObs, LoadStore, Pending, Profile, UploadRefused, random_id};
 use crate::payload;
 use crate::prefixes::PrefixSet;
 use crate::record::{Dec, ExpiredLine, LabelRec, Line, PhysicsLine, Price, Recorder, Src};
@@ -53,6 +53,14 @@ pub fn system_clock() -> Clock {
 pub const COOKIE_NAME: &str = "detomate_pass";
 /// Lifetime of the pass note handed to a gate.
 pub const GATE_TOKEN_TTL_SECS: u64 = 300;
+/// The record's release: the tag the image was built for, else the crate version.
+const RELEASE: &str = match option_env!("DETOMATE_RELEASE") {
+    Some(v) if !v.is_empty() => v,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+/// Highest solve rate a heavy puzzle is sized for, hashes per second. The highest real one
+/// recorded was 3.5e6; a stalled hidden request can make any visitor read far faster.
+const SIZING_HPS_MAX: f64 = 5.0e6;
 /// Keys only the server may put into a module payload.
 const RESERVED_KEYS: [&str; 17] = [
     "up_asked",
@@ -371,12 +379,12 @@ struct AnswerBody {
     s1: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
-impl AnswerMode {
-    fn src(self) -> Src {
-        match self {
-            Self::Widget => Src::Widget,
-            Self::Interstitial => Src::Interstitial,
-        }
+/// The `src` of an answer: where the load came from, whatever the client says its mode is.
+fn answer_src(obs: &LoadObs) -> Src {
+    if obs.interstitial {
+        Src::Interstitial
+    } else {
+        Src::Widget
     }
 }
 
@@ -415,7 +423,7 @@ pub struct Flow {
     pub heavy_permits: Arc<tokio::sync::Semaphore>,
     range: DifficultyRange,
     pub(crate) recorder: Option<Recorder>,
-    /// `<crate version>/<scoring config hash>`, the record's `rel`.
+    /// `<release>/<scoring config hash>`, the record's `rel`.
     pub(crate) rel: String,
     /// The last challenge pages handed out by `P/check`: `(client key, load, ms)`, oldest first.
     render_links: Mutex<VecDeque<([u8; 32], String, u64)>>,
@@ -514,11 +522,7 @@ impl Flow {
                 report.warnings.push("net.mode is cdn but net.trusted_proxies is empty: every edge header will be ignored".into());
             }
         }
-        let rel = format!(
-            "{}/{}",
-            env!("CARGO_PKG_VERSION"),
-            config_hash(engine.config())
-        );
+        let rel = format!("{RELEASE}/{}", config_hash(engine.config()));
         let flow = Self {
             funnel: Funnel::new(engine.config()),
             heavy_permits: Arc::new(tokio::sync::Semaphore::new(config.heavy.verify_parallelism)),
@@ -602,7 +606,7 @@ impl Flow {
         let cli = BTreeMap::new();
         let (scores, decision) = self.score(Stage::Passive, now_ms, &sig, &cli, true);
         self.count(&visit, Stage::Passive, &decision);
-        let verdict = self.resolve(decision, &scores, &sig, true, now_ms)?;
+        let verdict = self.resolve(&visit, decision, &scores, &sig, true, now_ms)?;
         let eval = Eval {
             stage: Stage::Passive,
             now_ms,
@@ -613,13 +617,14 @@ impl Flow {
         Ok(match verdict {
             Verdict::Probe => {
                 // Only an enforcing check page is answered; a mirror's challenge never is.
-                let track = (src == Src::Guard && !render).then_some(src);
+                let track = (src == Src::Guard && !quiet).then_some(src);
                 let reuse = if render {
                     self.render_link(&sig, now_ms)
                 } else {
                     None
                 };
                 let probe = self.issue_probe(now_ms, scores.auto, track, reuse)?;
+                self.loads.set_interstitial(&probe.load, now_ms);
                 if !render {
                     self.link_render(&sig, &probe.load, now_ms);
                 }
@@ -664,7 +669,7 @@ impl Flow {
         let cli = BTreeMap::new();
         let (scores, decision) = self.score(Stage::Passive, now_ms, &sig, &cli, true);
         self.count(&visit, Stage::Passive, &decision);
-        let verdict = self.resolve(decision, &scores, &sig, true, now_ms)?;
+        let verdict = self.resolve(&visit, decision, &scores, &sig, true, now_ms)?;
         let eval = Eval {
             stage: Stage::Passive,
             now_ms,
@@ -674,7 +679,8 @@ impl Flow {
         };
         match verdict {
             Verdict::Probe => {
-                let probe = self.issue_probe(now_ms, scores.auto, Some(Src::Widget), None)?;
+                let track = (!visit.quiet).then_some(Src::Widget);
+                let probe = self.issue_probe(now_ms, scores.auto, track, None)?;
                 if let Some(site) = &site {
                     self.loads.set_site(&probe.load, site.clone(), now_ms);
                 }
@@ -690,7 +696,12 @@ impl Flow {
                     Verdict::Redirect(url) => NextKind::Gate { url },
                     Verdict::Probe | Verdict::Refuse => NextKind::Refuse,
                 };
-                self.terminal(kind, site.as_deref().zip(run.as_deref()), now_ms)
+                self.terminal(
+                    kind,
+                    site.as_deref().zip(run.as_deref()),
+                    visit.quiet,
+                    now_ms,
+                )
             }
         }
     }
@@ -701,6 +712,7 @@ impl Flow {
         &self,
         kind: NextKind,
         flow: Option<(&SiteVisit, &str)>,
+        quiet: bool,
         now_ms: u64,
     ) -> Result<Next, ApiError> {
         let mut next = Next::new(kind);
@@ -713,6 +725,7 @@ impl Flow {
                 run: run.to_owned(),
                 iat_ms: now_ms,
                 pass: matches!(next.kind, NextKind::Pass { .. }),
+                quiet,
             };
             next.response = Some(self.tokens.issue_response(&claims).map_err(token_err)?);
         }
@@ -758,7 +771,7 @@ impl Flow {
         {
             return Err(ApiError::BadRequest);
         }
-        let Some(obs) = self.loads.get(&req.load, now_ms) else {
+        let Some(mut obs) = self.loads.get(&req.load, now_ms) else {
             // A load that is gone while its challenge is still valid and bound to it was spent
             // by an earlier answer.
             let spent = self
@@ -771,6 +784,10 @@ impl Flow {
                 ApiError::UnknownLoad
             });
         };
+        let quiet = self.no_record(peer, headers);
+        if quiet {
+            self.loads.clear_pending(&req.load, now_ms);
+        }
         let ch = self
             .tokens
             .open_challenge(&req.chal, now_ms)
@@ -792,7 +809,7 @@ impl Flow {
         let elapsed = redeemed.elapsed_ms(now_ms);
         let mut sig = self.extract(peer, headers, now_ms);
         sig.caps.script = true;
-        sig.fetches = obs.fetches;
+        sig.fetches = std::mem::take(&mut obs.fetches);
         sig.hidden = obs.hidden_script;
         // Bracket the solve between the hidden hit (sent right before it starts) and the
         // answer: both cross the network once, so the RTT cancels. Without a hit, fall back
@@ -806,7 +823,16 @@ impl Flow {
             // No hit, or it overtook the answer (arrived during the grace): fall back.
             None => (elapsed, f64::from(sig.tcp_rtt_us.unwrap_or(0)) / 1000.0),
         };
-        let hps = detomate_pow::hash_rate(&ch.work, &req.nonces, solve_ms as f64, rtt_ms);
+        // The bracket sizes the heavy puzzle. It is not what the visit is judged by: a stalled
+        // hidden request collapses it, so the module gets the rate from issue to answer, which
+        // can only read low.
+        let bracket_hps = detomate_pow::hash_rate(&ch.work, &req.nonces, solve_ms as f64, rtt_ms);
+        let hps = detomate_pow::hash_rate(
+            &ch.work,
+            &req.nonces,
+            elapsed as f64,
+            f64::from(sig.tcp_rtt_us.unwrap_or(0)) / 1000.0,
+        );
         if let Some(hps) = hps {
             payload
                 .entry("hash_rate_vs_device".into())
@@ -836,7 +862,7 @@ impl Flow {
         // Only the interstitial page carries the per-load sub-resource links, so only there can
         // the absence of fetches mean anything. The widget has none: it would read as "no
         // sub-resources fetched" on every visitor slow enough to pass the module's 3 s floor.
-        if req.mode == AnswerMode::Interstitial {
+        if obs.interstitial {
             payload
                 .entry("resource_fetch_coherence".into())
                 .or_default()
@@ -851,9 +877,9 @@ impl Flow {
         let kept = self.config.heavy.enabled.then(|| payload.clone());
         let cli = to_cli(payload);
         let visit = Visit {
-            src: req.mode.src(),
+            src: answer_src(&obs),
             headers,
-            quiet: self.no_record(peer, headers),
+            quiet,
             site: obs.site.as_deref().map(|s| s.sitekey.as_str()),
         };
         let (scores, decision) = self.score(Stage::Probe, now_ms, &sig, &cli, true);
@@ -866,13 +892,13 @@ impl Flow {
             scores: &scores,
         };
         let paid = Some(paid_price(&ch.work, solve_ms));
-        if let (Decision::Heavy, Some(payload), Some(_)) = (decision, kept, hps) {
+        if let (Decision::Heavy, Some(payload)) = (decision, kept) {
             let info = self.issue_heavy(
                 &req.load,
                 sig.clone(),
                 payload,
-                scores.proxy,
-                obs.pending.as_ref().map(|p| p.src),
+                (bracket_hps.unwrap_or(0.0), scores.proxy),
+                obs.pending.as_ref().map(|p| p.src).filter(|_| !quiet),
                 now_ms,
             )?;
             self.record(&visit, &req.load, &eval, Dec::Challenge, paid);
@@ -882,7 +908,7 @@ impl Flow {
             });
         }
         self.loads.remove(&req.load);
-        let verdict = self.resolve(decision, &scores, &sig, true, now_ms)?;
+        let verdict = self.resolve(&visit, decision, &scores, &sig, true, now_ms)?;
         self.record_verdict(&visit, Some(&req.load), &eval, &verdict, paid);
         let (kind, note) = match verdict {
             Verdict::Pass(trust) => {
@@ -894,22 +920,18 @@ impl Flow {
         };
         let flow = obs.site.as_deref().map(|s| (s, req.load.as_str()));
         Ok(Answered {
-            next: self.terminal(kind, flow, now_ms)?,
+            next: self.terminal(kind, flow, quiet, now_ms)?,
             cookie_note: note.filter(|_| req.mode == AnswerMode::Interstitial),
         })
     }
 
-    /// Redeem a solved heavy challenge, score the heavy-stage evidence and decide for good.
-    /// Verifying the puzzle is the expensive part: the HTTP layer runs this on a blocking thread
-    /// behind [`Flow::heavy_permits`].
-    pub fn heavy(
-        &self,
-        peer: PeerInfo,
-        headers: &HeaderMap,
-        body: &[u8],
-        now_ms: u64,
-    ) -> Result<Answered, ApiError> {
-        self.flush_expired(now_ms);
+    /// The cheap part of [`Flow::heavy`]: the body, the load and the challenge. The HTTP layer
+    /// runs it first, so junk does not take a verification slot.
+    pub fn check_heavy(&self, body: &[u8], now_ms: u64) -> Result<(), ApiError> {
+        self.open_heavy(body, now_ms).map(drop)
+    }
+
+    fn open_heavy(&self, body: &[u8], now_ms: u64) -> Result<(HeavyBody, LoadObs), ApiError> {
         let req: HeavyBody = parse_body(body)?;
         if req.nonces.len() > MAX_HEAVY_NONCES
             || req.nonces.iter().any(|&n| n >= MAX_NONCE)
@@ -920,10 +942,10 @@ impl Flow {
         {
             return Err(ApiError::BadRequest);
         }
-        let (attach, site) = self
+        let obs = self
             .loads
             .get(&req.load, now_ms)
-            .and_then(|obs| obs.heavy.map(|h| (h, obs.site)))
+            .filter(|obs| obs.heavy.is_some())
             .ok_or_else(|| {
                 // A gone load whose heavy challenge is still valid and bound to it was spent by an
                 // earlier answer.
@@ -944,6 +966,30 @@ impl Flow {
         if ch.stage != Stage::Heavy || !bound_to(&ch.ctx, &req.load) {
             return Err(ApiError::BadRequest);
         }
+        Ok((req, obs))
+    }
+
+    /// Redeem a solved heavy challenge, score the heavy-stage evidence and decide for good.
+    /// Verifying the puzzle is the expensive part: the HTTP layer runs this on a blocking thread
+    /// behind [`Flow::heavy_permits`].
+    pub fn heavy(
+        &self,
+        peer: PeerInfo,
+        headers: &HeaderMap,
+        body: &[u8],
+        now_ms: u64,
+    ) -> Result<Answered, ApiError> {
+        self.flush_expired(now_ms);
+        let (req, obs) = self.open_heavy(body, now_ms)?;
+        let src = answer_src(&obs);
+        let Some(attach) = obs.heavy else {
+            return Err(ApiError::UnknownLoad);
+        };
+        let site = obs.site;
+        let quiet = self.no_record(peer, headers);
+        if quiet {
+            self.loads.clear_pending(&req.load, now_ms);
+        }
         let redeemed = match self.tokens.redeem(&req.chal, [0; 32], &req.nonces, now_ms) {
             Ok(r) => r,
             Err(e @ TokenError::Pow(_)) => {
@@ -956,7 +1002,8 @@ impl Flow {
         };
 
         let sig = attach.sig.clone();
-        let mut payload = attach.payload.clone();
+        let mut payload: ModulePayloads =
+            serde_json::from_slice(&attach.payload).map_err(|_| ApiError::Internal)?;
         let rtt_ms = f64::from(sig.tcp_rtt_us.unwrap_or(0)) / 1000.0;
         let elapsed = redeemed.elapsed_ms(now_ms);
         if let Some(r) =
@@ -1005,15 +1052,15 @@ impl Flow {
 
         let cli = to_cli(payload);
         let visit = Visit {
-            src: req.mode.src(),
+            src,
             headers,
-            quiet: self.no_record(peer, headers),
+            quiet,
             site: site.as_deref().map(|s| s.sitekey.as_str()),
         };
         let (scores, decision) = self.score(Stage::Heavy, now_ms, &sig, &cli, true);
         self.count(&visit, Stage::Heavy, &decision);
         self.loads.remove(&req.load);
-        let verdict = self.resolve(decision, &scores, &sig, true, now_ms)?;
+        let verdict = self.resolve(&visit, decision, &scores, &sig, true, now_ms)?;
         let eval = Eval {
             stage: Stage::Heavy,
             now_ms,
@@ -1039,7 +1086,7 @@ impl Flow {
         };
         let flow = site.as_deref().map(|s| (s, req.load.as_str()));
         Ok(Answered {
-            next: self.terminal(kind, flow, now_ms)?,
+            next: self.terminal(kind, flow, quiet, now_ms)?,
             cookie_note: note.filter(|_| req.mode == AnswerMode::Interstitial),
         })
     }
@@ -1137,7 +1184,7 @@ impl Flow {
             self.record(&visit, load, &eval, Dec::Refuse, None);
             return Ok(Continued::NoScript);
         }
-        let verdict = self.resolve(decision, &scores, &sig, false, now_ms)?;
+        let verdict = self.resolve(&visit, decision, &scores, &sig, false, now_ms)?;
         self.record_verdict(&visit, Some(load), &eval, &verdict, None);
         Ok(match verdict {
             Verdict::Pass(_) => {
@@ -1163,10 +1210,20 @@ impl Flow {
             pass: String,
         }
         let b: Body = parse_body(body)?;
-        Ok(match self.tokens.verify_pass(&b.pass, now_ms / 1000) {
-            Ok(p) => json!({"v": 1, "ok": true, "band": p.band, "exp": p.exp}),
+        let now = now_ms / 1000;
+        if let Ok(p) = self.tokens.verify_pass(&b.pass, now) {
+            return Ok(json!({"v": 1, "ok": true, "band": p.band, "exp": p.exp}));
+        }
+        Ok(match self.tokens.verify_gate(&b.pass, now) {
+            Ok(p) => json!({"v": 1, "ok": false, "gate": true, "band": p.band, "exp": p.exp}),
             Err(_) => json!({"v": 1, "ok": false}),
         })
+    }
+
+    /// Whether the request carries a pass cookie that verifies (`GET P/api/pass`): the check page
+    /// asks this to learn whether the browser kept it. No use is spent and nothing is recorded.
+    pub fn has_pass(&self, headers: &HeaderMap, now_ms: u64) -> bool {
+        pass_cookies(headers).any(|n| self.tokens.verify_pass(n, now_ms / 1000).is_ok())
     }
 
     fn extract(&self, peer: PeerInfo, headers: &HeaderMap, now_ms: u64) -> Signals {
@@ -1314,28 +1371,32 @@ impl Flow {
         q.push_back((Self::visit_key(sig), load.to_owned(), now_ms));
     }
 
-    /// The load of the challenge page this client was just handed, if it is still alive.
+    /// The load of the oldest challenge page this client was just handed that still waits for its
+    /// render call and is alive. Each is handed out once, so two tabs do not share a load.
     fn render_link(&self, sig: &Signals, now_ms: u64) -> Option<String> {
         let key = Self::visit_key(sig);
-        let load = {
-            let q = self
-                .render_links
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            q.iter()
-                .rev()
-                .find(|(k, _, t)| *k == key && now_ms.saturating_sub(*t) <= RENDER_LINK_MS)
-                .map(|(_, l, _)| l.clone())?
-        };
-        self.loads.get(&load, now_ms).map(|_| load)
+        let mut q = self
+            .render_links
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let i = q
+                .iter()
+                .position(|(k, _, t)| *k == key && now_ms.saturating_sub(*t) <= RENDER_LINK_MS)?;
+            let (_, load, _) = q.remove(i)?;
+            if self.loads.get(&load, now_ms).is_some() {
+                return Some(load);
+            }
+        }
     }
 
     /// Turn a funnel decision into something to act on. A `Heavy` decision that reaches this
-    /// point has no heavy stage to run (disabled, or no hash rate was measured): it goes to the
-    /// cheapest gate, unless the evidence may not refuse ([`Funnel::may_refuse`]), in which case
-    /// the client is let in with low trust.
+    /// point has no heavy stage to run (disabled, or already past it): it goes to the cheapest
+    /// gate, unless the evidence may not refuse ([`Funnel::may_refuse`]), in which case the
+    /// client is let in with low trust.
     fn resolve(
         &self,
+        visit: &Visit,
         decision: Decision,
         scores: &Scores,
         sig: &Signals,
@@ -1348,12 +1409,16 @@ impl Flow {
             Decision::Block => return Ok(Verdict::Refuse),
             Decision::Gate(i) => i,
             Decision::Heavy if !self.funnel.may_refuse(scores, script_capable) => {
-                self.mix.record(Exit::PassedProbe);
+                if !visit.quiet {
+                    self.mix.record(Exit::PassedProbe);
+                }
                 return Ok(Verdict::Pass(Trust::Low));
             }
             Decision::Heavy => {
                 tracing::info!("no heavy stage to run; using the cheapest gate");
-                self.mix.record(Exit::Gated);
+                if !visit.quiet {
+                    self.mix.record(Exit::Gated);
+                }
                 (0..)
                     .map_while(|i| self.gates.get(i).map(|g| (g.cost(), i)))
                     .min()
@@ -1363,7 +1428,16 @@ impl Flow {
         let Some(gate) = self.gates.get(index) else {
             return Ok(Verdict::Refuse);
         };
-        let (token, _) = self.issue_note(scores, sig, GATE_TOKEN_TTL_SECS, now_ms)?;
+        let token = self
+            .tokens
+            .issue_gate(
+                self.score_band(scores),
+                self.hw_hash(sig)?,
+                self.tokens.asn_hash(sig.asn).map_err(token_err)?,
+                GATE_TOKEN_TTL_SECS,
+                now_ms / 1000,
+            )
+            .map_err(token_err)?;
         let req = GateRequest {
             scores: scores.clone(),
             token,
@@ -1456,19 +1530,14 @@ impl Flow {
         &self,
         load: &str,
         mut sig: Signals,
-        payload: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
-        proxy: f32,
+        payload: ModulePayloads,
+        (probe_hps, proxy): (f64, f32),
         track: Option<Src>,
         now_ms: u64,
     ) -> Result<HeavyInfo, ApiError> {
         let h = &self.config.heavy;
-        let hps = payload
-            .get("hash_rate_vs_device")
-            .and_then(|m| m.get("hps"))
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(0.0);
         let base = detomate_pow::heavy_difficulty(
-            sizing_hps(h, sig.ua.as_deref(), hps),
+            sizing_hps(h, sig.ua.as_deref(), probe_hps),
             h.target_ms,
             h.mem_log2,
             h.count,
@@ -1503,9 +1572,10 @@ impl Flow {
             up_asked = h.upload_proxied_bytes;
             up_budget_ms = up_budget_ms.max(UP_BUDGET_MAX_MS as u32);
         }
+        // Kept as bytes: a parsed tree of small values takes many times the capped size.
         let attach = HeavyAttach {
             sig,
-            payload,
+            payload: serde_json::to_vec(&payload).map_err(|_| ApiError::Internal)?,
             issued_ms: now_ms,
             up: None,
             up_asked,
@@ -1581,13 +1651,11 @@ impl Flow {
         ttl_secs: u64,
         now_ms: u64,
     ) -> Result<(String, u64), ApiError> {
-        let cfg = self.engine.config();
-        let band = band(scores.auto, cfg.low(), cfg.high());
         let now = now_ms / 1000;
         let note = self
             .tokens
             .issue_pass(
-                band,
+                self.score_band(scores),
                 self.hw_hash(sig)?,
                 self.tokens.asn_hash(sig.asn).map_err(token_err)?,
                 ttl_secs,
@@ -1595,6 +1663,11 @@ impl Flow {
             )
             .map_err(token_err)?;
         Ok((note, now + ttl_secs))
+    }
+
+    fn score_band(&self, scores: &Scores) -> u8 {
+        let cfg = self.engine.config();
+        band(scores.auto, cfg.low(), cfg.high())
     }
 
     /// The keyed hash of the client's claimed device class, the hardware half of a note's binding.
@@ -1777,7 +1850,9 @@ impl Flow {
         if !self.label_allowed(&client, now_ms) {
             return Err(ApiError::RateLimited);
         }
+        // Behind a proxy that does not forward cookies the label arrives in its header.
         let run = label_cookies(headers)
+            .chain(header_str(headers, "x-detomate-label"))
             .find_map(|c| self.verify_label(c))
             .filter(|(label, _)| label.starts_with("calibrate-") && b.kind == "human")
             .map(|(_, run)| run);
@@ -1831,7 +1906,11 @@ impl Flow {
         if !self.label_allowed(&client, now_ms) {
             return Err(ApiError::RateLimited);
         }
-        if let Some(r) = &self.recorder {
+        if let Some(r) = self
+            .recorder
+            .as_ref()
+            .filter(|_| !self.no_record(peer, headers))
+        {
             r.write_physics(&PhysicsLine {
                 ts: now_ms,
                 stage: "physics",
@@ -1846,7 +1925,11 @@ impl Flow {
 
     /// Count one label issue for `client`; `false` when it already had its share this hour.
     fn label_allowed(&self, client: &str, now_ms: u64) -> bool {
-        let key: [u8; 32] = Sha256::digest(client.as_bytes()).into();
+        // An IPv6 host usually holds a whole /64, so that is the client.
+        let key: [u8; 32] = match client.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
+            Ok(IpAddr::V6(v6)) => Sha256::digest(&v6.octets()[..8]).into(),
+            _ => Sha256::digest(client.as_bytes()).into(),
+        };
         let mut m = self
             .label_issues
             .lock()
@@ -1930,6 +2013,9 @@ fn heavy_mem_kib(mem_log2: u8) -> u32 {
     u32::try_from((1u64 << mem_log2) * 32 / 1024).unwrap_or(u32::MAX)
 }
 
+/// Client and server keys of each module's payload.
+type ModulePayloads = BTreeMap<String, serde_json::Map<String, serde_json::Value>>;
+
 /// What one evaluation looked at, for the record.
 struct Eval<'a> {
     stage: Stage,
@@ -1994,15 +2080,16 @@ fn bound_to(ctx: &Option<Vec<u8>>, load: &str) -> bool {
 }
 
 /// Band `0..=3` of the final automation score against the funnel thresholds.
-/// The rate the heavy puzzle is sized for: the measured stage-2 rate, but never below the floor for
-/// the claimed device class (no floor for a client that claims no device).
+/// The rate the heavy puzzle is sized for: the measured stage-2 rate up to [`SIZING_HPS_MAX`], but
+/// never below the floor for the claimed device class (no floor for a client that claims no
+/// device).
 fn sizing_hps(h: &crate::config::HeavyCfg, ua_header: Option<&str>, probe_hps: f64) -> f64 {
     let floor = match ua_header.map(ua::parse).map(|u| u.device) {
         Some(ua::Device::Desktop) => h.floor_hps_desktop,
         Some(ua::Device::Phone | ua::Device::Tablet) => h.floor_hps_mobile,
         _ => 0.0,
     };
-    probe_hps.max(floor)
+    probe_hps.min(SIZING_HPS_MAX).max(floor)
 }
 
 /// The positive log-odds of the proxy score: 0 for a neutral or human-looking connection.

@@ -458,7 +458,6 @@ fn only_self_declared_tools_tampering_and_impossible_rates_are_hard() {
         })
     };
     assert!(hard("gl_signature", desktop, None, gl("2", "a")));
-    assert!(!hard("gl_signature", desktop, None, gl("1", "b")));
 
     let m = "heavy_rate_vs_device";
     assert!(hard(

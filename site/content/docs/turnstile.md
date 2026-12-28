@@ -28,6 +28,8 @@ shadow = true                        # watch first, enforce later
 <script src="https://bots.example.org/__detomate/turnstile/v0/api.js" async defer></script>
 ```
 
+If a reverse proxy sits in front of the service, expose `/__detomate/turnstile/v0/` `api.js`, `frame`, `siteverify` and `outcome` along with the widget's own paths ([quickstart](/docs/quickstart/)).
+
 `window.turnstile` (`render`, `reset`, `remove`, `getResponse`, `isExpired`, `execute`, `ready`), `?render=explicit`, `?onload=`, the `data-callback` family, `data-action`, `data-cdata`, `data-response-field-name` and `data-size="invisible"` work. The challenge runs in an iframe on your {{name}} host, so your page needs that host in `script-src` and `frame-src` and nothing else. A content security policy that allows Turnstile needs only the host swapped.
 
 ## The server
