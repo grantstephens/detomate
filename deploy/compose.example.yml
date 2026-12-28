@@ -5,12 +5,13 @@
 # calibration label, so the guard can tell which of its visits were labelled people. Keep it out of the repo.
 #
 # Containers on a private network:
-#   site      nginx + the static pages; the ONLY one with a published port. It mirrors every page
-#             view to `detomate` (fire and forget) and proxies the widget's allow-listed endpoints.
+#   site      nginx + the static pages. It mirrors every page view to `detomate` (fire and forget) and
+#             proxies the widget's allow-listed endpoints. It and `shadow` publish a port; the others none.
 #   detomate  the Rust service in record mode. Writes visit records to the detomate-data volume.
 #             Publishes nothing, so /__detomate/admin/* is unreachable from outside the stack.
 #   guard     the same image with detomate.guard.toml: enforces on /block-test/ only (the test page),
 #             under /__guard/. Its own secret and record, on the guard-data volume. Publishes nothing.
+#   shadow    the same image with detomate.shadow.toml: watches other sites (see below). Publishes a port.
 #
 # Request path: browser -> Cloudflare -> Nginx Proxy Manager -> http://${SITE_BIND}:${SITE_PORT} (site).
 # See deploy/README.md for the NPM host settings.
@@ -50,9 +51,9 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    # Optional: licensed or extra network lists, mounted read-only over the empty defaults.
-    # volumes:
-    #   - ${DETOMATE_VPN_DIR}:/app/net/vpn:ro
+      # Optional: a licensed or extra VPN list. Mount single files, not the directory: /app/net/vpn already
+      # holds the Apple Private Relay and Firefox VPN ranges. Uncomment as one more entry of this list:
+      # - ${DETOMATE_VPN_LIST}:/app/net/vpn/extra.txt:ro
     labels:
       - com.centurylinklabs.watchtower.enable=true
       - com.centurylinklabs.watchtower.scope=hourly
@@ -83,7 +84,9 @@ services:
       - com.centurylinklabs.watchtower.scope=hourly
 
   # Watches other sites, never blocks (deploy/detomate.shadow.toml, prefix /__shadow). Published on the LAN
-  # address so a reverse proxy can mirror page views to it; `site` also proxies its public paths.
+  # address so a reverse proxy can mirror page views to it; `site` also proxies its public paths. That port
+  # also answers /__shadow/check and /__shadow/api/verify, and the config trusts every private range, so a
+  # LAN host can forge client addresses: firewall the port to the reverse proxy's host.
   # SHADOW_SECRET_PKCF (required, >= 32 characters): the siteverify secret of the `pkcf` site.
   shadow:
     image: ghcr.io/grantstephens/detomate:latest         # pin the same version tag as `site`

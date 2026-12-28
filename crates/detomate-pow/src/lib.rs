@@ -208,11 +208,6 @@ pub fn difficulty(auto_score: f64, range: DifficultyRange) -> u8 {
     (bits.round() as u8).clamp(lo, hi)
 }
 
-/// Expected number of hashes a client needs: `count * 2^bits`.
-pub fn expected_hashes(puzzle: &Puzzle) -> f64 {
-    f64::from(puzzle.count) * f64::from(puzzle.bits).exp2()
-}
-
 /// A memory-hard puzzle (`sha256-romix`): `m = 2^mem_log2` blocks of 32 bytes are filled
 /// by a hash chain seeded from `prefix || signals_hash || nonce`, then read back in a
 /// data-dependent order. Fields are validated on construction.
@@ -436,20 +431,10 @@ impl Work {
             Self::Heavy(p) => heavy_hashes(p, nonces),
         }
     }
-
-    /// Expected hashes to solve: `count * 2^bits` for hash-cash, times `2m` for heavy.
-    pub fn expected_hashes(&self) -> f64 {
-        match self {
-            Self::Hashcash(p) => expected_hashes(p),
-            Self::Heavy(p) => {
-                f64::from(p.count) * f64::from(p.bits).exp2() * p.compressions_per_eval()
-            }
-        }
-    }
 }
 
 /// Hashes per second: the work a solver scanning from 0 did to reach `nonces`
-/// ([`Work::hashes`], not the luck-dependent [`Work::expected_hashes`]) over the client's total
+/// ([`Work::hashes`], not the luck-dependent expected count) over the client's total
 /// solve time minus the network round trip. `None` for an empty `nonces`, or when no time is left
 /// after removing `rtt_ms` (or the inputs are not finite).
 pub fn hash_rate(work: &Work, nonces: &[u64], elapsed_ms: f64, rtt_ms: f64) -> Option<f64> {
@@ -952,8 +937,6 @@ mod tests {
         let hv = Work::Heavy(heavy(3, 2, 10));
         assert_eq!((hc.bits(), hc.count(), hc.prefix()), (8, 4, &PREFIX));
         assert_eq!((hv.bits(), hv.count(), hv.prefix()), (3, 2, &PREFIX));
-        assert_eq!(hc.expected_hashes(), 4.0 * 256.0);
-        assert_eq!(hv.expected_hashes(), 2.0 * 8.0 * 2048.0);
         let n = solve(&puzzle(8, 4), SIG);
         assert_eq!(hc.verify(SIG, &n), Ok(()));
         let m = solve_heavy(&heavy(3, 2, 10), SIG);

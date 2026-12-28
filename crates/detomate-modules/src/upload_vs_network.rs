@@ -169,8 +169,9 @@ impl Module for UploadVsNetwork {
 }
 
 /// Bot evidence from how the asked-for upload was paid: `up_elsewhere`, or less than half of
-/// `up_asked` with the client done in under half of `up_budget_ms`. A slow line spends its budget,
-/// so it is not held against anyone.
+/// `up_asked` with the client done in under half of `up_budget_ms`. A slow line usually spends its
+/// budget and is not charged, but a very slow or stalled one can be: a chunk the client aborts at
+/// the budget never arrives through a buffering proxy, so it counts as neither sent nor spent.
 fn toll(up: &Value) -> Option<Evidence> {
     let (str, why) = if util::get(up, "up_elsewhere") == Some(&Value::Boolean(true)) {
         (

@@ -40,8 +40,8 @@ pub enum UploadRefused {
 pub struct HeavyAttach {
     /// The signals the probe was scored on (without the client address).
     pub sig: Signals,
-    /// The merged module payload of the probe, server keys included.
-    pub payload: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+    /// The merged module payload of the probe, server keys included, as JSON.
+    pub payload: Vec<u8>,
     /// When the heavy challenge was issued, unix ms.
     pub issued_ms: u64,
     /// The upload test so far; chunks accumulate.
@@ -164,6 +164,9 @@ pub struct Expired {
 /// Most expired entries waiting to be written; more are dropped.
 const EXPIRED_KEEP: usize = 4096;
 
+/// How long a load without activity is left alone by eviction.
+const IDLE_GRACE_MS: u64 = 10_000;
+
 /// What was observed for one load.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LoadObs {
@@ -185,6 +188,8 @@ pub struct LoadObs {
     pub profile: Option<Profile>,
     /// The Turnstile-style widget this load belongs to, if it is one.
     pub site: Option<Arc<SiteVisit>>,
+    /// The load was served as a check page (`P/check`), not started by a widget.
+    pub interstitial: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,18 +249,32 @@ impl Inner {
         }
     }
 
-    /// Evict one entry: the oldest idle one if there is any, else the oldest.
+    /// Evict one entry: the oldest idle one that is past [`IDLE_GRACE_MS`], else the oldest. A
+    /// load that was just served has had no time to show activity, so it is not preferred.
     fn evict_one(&mut self, now_ms: u64) -> bool {
-        let key = match self
-            .idle
-            .first_key_value()
-            .or_else(|| self.order.first_key_value())
-        {
+        let stale_idle = self.idle.first_key_value().filter(|(_, key)| {
+            self.entries
+                .get(*key)
+                .is_some_and(|e| now_ms.saturating_sub(e.obs.created_ms) >= IDLE_GRACE_MS)
+        });
+        let key = match stale_idle.or_else(|| self.order.first_key_value()) {
             Some((_, key)) => *key,
             None => return false,
         };
         self.remove_as(&key, Some((Gone::Evicted, now_ms)));
         true
+    }
+
+    /// Move an entry to the young end of the order, when its lifetime starts again. The sweep
+    /// relies on `order` following the lifetimes.
+    fn requeue(&mut self, key: &Key) {
+        if let Some(e) = self.entries.get_mut(key) {
+            let old = std::mem::replace(&mut e.seq, self.next_seq);
+            self.order.remove(&old);
+            self.idle.remove(&old);
+            self.order.insert(self.next_seq, *key);
+            self.next_seq += 1;
+        }
     }
 
     /// Drop every expired entry (oldest first; stops at the first live one).
@@ -447,7 +466,24 @@ impl LoadStore {
             return false;
         };
         obs.heavy = Some(Arc::new(heavy));
-        inner.touch(&key_of(load));
+        inner.requeue(&key_of(load));
+        true
+    }
+
+    /// Forget the challenge `load` is waiting to have answered: nothing is to be written about it.
+    pub fn clear_pending(&self, load: &str, now_ms: u64) {
+        if let Some(obs) = self.lock().live_mut(load, now_ms) {
+            obs.pending = None;
+        }
+    }
+
+    /// Mark `load` as one served as a check page. `false` if the load is unknown or expired.
+    pub fn set_interstitial(&self, load: &str, now_ms: u64) -> bool {
+        let mut inner = self.lock();
+        let Some(obs) = inner.live_mut(load, now_ms) else {
+            return false;
+        };
+        obs.interstitial = true;
         true
     }
 
@@ -680,7 +716,7 @@ mod tests {
     fn attach(issued_ms: u64) -> HeavyAttach {
         HeavyAttach {
             sig: Signals::default(),
-            payload: BTreeMap::new(),
+            payload: Vec::new(),
             issued_ms,
             up: None,
             up_asked: 0,
@@ -720,13 +756,25 @@ mod tests {
         let a = s.create(0);
         assert!(s.attach_heavy(&a, attach(1), 1));
         let b = s.create(2);
-        let c = s.create(3);
+        let later = 2 + IDLE_GRACE_MS;
+        let c = s.create(later);
         assert_eq!(s.len(), 2);
-        assert_eq!(s.get(&b, 4), None, "the bare load went first");
-        assert!(s.get(&a, 4).is_some_and(|o| o.heavy.is_some()));
-        assert!(s.get(&c, 4).is_some());
+        assert_eq!(s.get(&b, later), None, "the bare load went first");
+        assert!(s.get(&a, later).is_some_and(|o| o.heavy.is_some()));
+        assert!(s.get(&c, later).is_some());
         s.remove(&a);
-        assert_eq!(s.get(&a, 5), None);
+        assert_eq!(s.get(&a, later), None);
+    }
+
+    #[test]
+    fn a_heavy_load_does_not_hold_back_the_sweep_of_younger_loads() {
+        let s = LoadStore::new(10);
+        let a = s.create(0);
+        let b = s.create(1);
+        let issued = LoadStore::TTL_MS - 1;
+        assert!(s.attach_heavy(&a, attach(issued), issued));
+        assert!(s.get(&a, LoadStore::TTL_MS + 1).is_some());
+        assert_eq!(s.len(), 1, "{b} is swept although an older load lives on");
     }
 
     #[test]
@@ -992,18 +1040,30 @@ mod flood_tests {
         assert!(s.record_fetch(&active, FetchKind::Css, 10));
         let hit = s.create(1);
         assert!(s.record_hidden(&hit, HiddenVariant::Script, true, 10));
-        for t in 2..50 {
-            s.create(t);
+        for t in 1..40 {
+            s.create(t * 6_000);
         }
         assert_eq!(s.len(), 4);
+        let now = 39 * 6_000;
         assert!(
-            s.get(&active, 60).is_some(),
+            s.get(&active, now).is_some(),
             "load with a fetch survives the flood"
         );
         assert!(
-            s.get(&hit, 60).is_some(),
+            s.get(&hit, now).is_some(),
             "load with a hidden hit survives the flood"
         );
+    }
+
+    #[test]
+    fn a_load_just_served_is_not_evicted_for_having_no_activity_yet() {
+        let s = LoadStore::new(2);
+        let active = s.create(0);
+        assert!(s.record_fetch(&active, FetchKind::Css, 0));
+        let fresh = s.create(100);
+        s.create(200);
+        assert!(s.get(&fresh, 300).is_some());
+        assert!(s.get(&active, 300).is_none(), "the oldest goes");
     }
 
     #[test]

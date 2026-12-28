@@ -56,7 +56,7 @@ One dial, two thresholds on the automation score. A preset sets both and only mo
 | balanced (default) | 0.40 | 0.80 |
 | strict | 0.35 | 0.70 |
 
-Owners can give explicit numbers instead. Below **low** a client is let in. Between low and **high** it goes through the next stage. Above high it goes to a gate.
+Owners can give explicit numbers instead. With the default settings a first request never scores below 0.5, so in practice every visitor without a pass does the stage-2 check. Below **low** a client is let in. Between low and **high** it goes through the next stage. Above high it goes to a gate.
 
 After the probe, a client that has paid passes when the evidence of automation against it is small: the sum of its positive bot-direction contributions is at most `probe_pass_bot_nats` (default 0.15 nats). That replaces an earlier "low plus a margin" pass line, which a clean human could miss and a bot with mild signals could clear. The passive stage uses plain `low`, and a score at or above `high` at the passive stage refuses only when at least two different modules contributed to it (a known command-line client counts as one by itself); otherwise the visitor is challenged. See [field notes](/field-notes/) for how the first rule came about.
 
@@ -76,13 +76,13 @@ Today the heavy stage is built and the service's gate is the cheapest one. Choos
 
 Stage 2 difficulty rises linearly with the automation score, from 12 leading zero bits at the low end to 20 at the high end by default. Each extra bit doubles the expected work.
 
-Stage 3 difficulty is sized to a target time (3 seconds by default). It is set from the larger of the stage-2 hash rate and a device-class floor, because the short stage-2 solve under-reads on real phones. A fast reading still gets a harder puzzle.
+Stage 3 difficulty is sized to a target time (3 seconds by default). It is set from the larger of the stage-2 hash rate (counted as at most 5 million per second) and a device-class floor, because the short stage-2 solve under-reads on real phones. A fast reading still gets a harder puzzle.
 
 **The proxy-scaled heavy puzzle.** On top of that, a client that looks like a proxy gets extra bits: 3 per nat of proxy log-odds by default, at most 4 extra, all within the configured maximum. A hosting address adds one bit, which doubles the work. A neutral or human-looking connection adds none.
 
 We measured this once with a temporary service and real Chromium: about 1.5 seconds on average for a home address, about 3.0 seconds for a hosting one, three loads each. A small sample. It also costs a human on a VPN the same as a bot on a hosting address, because the score cannot tell them apart. The price is a reason to charge more, not a verdict.
 
-<!--fig:price|The default balanced preset: no puzzle below 0.40, a stage-2 puzzle that gets steadily harder up to 0.80, and a gate above that.-->
+<!--fig:price|The stage-2 puzzle: 12 bits up to a score of 0.3, rising to 20 bits at 0.9. With the default settings a visit nothing is known about starts at 0.5, so every visitor without a pass solves one of about 15 bits or more.-->
 
 ## The pass note
 
@@ -102,7 +102,7 @@ Each signal is a module with the same shape. A module is off, record-only (runs,
 - **Hash rate against the claimed device:** the stage-2 puzzle solve rate against the device class in the user agent.
 - **Clock and timezone consistency:** the client's own clocks against each other and the timezone against the network's country. Never trusts the client clock, only its consistency.
 - **Hidden-URL timing:** a request to an unguessable per-load address, checked for timing and script-initiated headers.
-- **Heavy rate against the stage-2 rate, and against the claimed device:** how fast the heavy puzzle was solved.
+- **Heavy rate against the claimed device:** how fast the heavy puzzle was solved.
 - **Latency and upload:** round trips and upload speed, timed by the server, against the network class; whether the browser's own connection took longer to open than to encrypt, the mark of a relay; and whether the upload asked for was actually sent.
 - **Render consistency:** the graphics renderer, platform name and a few browser values as the page reports them, against the same values as a short-lived same-origin worker reports them. A browser agrees with itself; tools that rewrite what the page sees usually do not reach the worker.
 - **Graphics signature:** the server picks, for each visit, 8 of 25 graphics limits (three from a set where real graphics cards differ from software renderers, five at random) and 2 of 64 small test drawings at random, and the browser reports them from the page and from a worker. Limits that match a software renderer (a graphics card made of CPU code) while the browser claims a real GPU are bot evidence. The random choice is the point: a tool that fakes one device cannot know which questions it will be asked, so it has to fake all of them. The drawing hashes are only recorded for now, to learn what real devices produce. Record-only on this site.

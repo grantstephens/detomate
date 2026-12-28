@@ -77,18 +77,6 @@ fn hosting_ptr(ptr: &str) -> bool {
     })
 }
 
-fn class_name(c: AsnClass) -> &'static str {
-    match c {
-        AsnClass::Residential => "residential",
-        AsnClass::Mobile => "mobile",
-        AsnClass::Business => "business",
-        AsnClass::Education => "education",
-        AsnClass::Hosting => "hosting",
-        AsnClass::Vpn => "vpn",
-        AsnClass::Unknown => "unknown",
-    }
-}
-
 impl Module for AsnGeoRdns {
     fn decl(&self) -> &ModuleDecl {
         &self.decl
@@ -109,7 +97,7 @@ impl Module for AsnGeoRdns {
                 (
                     "cls",
                     sig.asn_class
-                        .map_or(Value::Nil, |c| Value::from(class_name(c))),
+                        .map_or(Value::Nil, |c| Value::from(util::class_name(Some(c)))),
                 ),
                 ("asn", sig.asn.map_or(Value::Nil, Value::from)),
                 ("ptr", Value::from(ptr_hosting)),

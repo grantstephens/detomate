@@ -10,7 +10,7 @@ order: 30
 
 The service reads one TOML file: `detomate-service --config <file>`. `detomate-service --print-default-config` prints every setting with its default. Unknown keys are rejected, so a typo cannot silently weaken a deployment. Values are checked at start-up and the service refuses to start on a bad one.
 
-Anything you leave out takes its default. The sections are `[service]`, `[net]`, `[stage2]`, `[heavy]`, `[engine]`, `[record]` and `[[gates]]`.
+Anything you leave out takes its default. The sections are `[service]`, `[net]`, `[stage2]`, `[heavy]`, `[engine]`, `[record]`, `[guard]`, `[[gates]]` and `[turnstile]`.
 
 ## `[service]`
 
@@ -74,7 +74,7 @@ The stage-3 puzzle and the upload test. When `enabled = false`, a visitor who wo
 | `count` | `4` | Solutions required, `1` to `8`. |
 | `min_bits` | `1` | At most `max_bits`. |
 | `max_bits` | `10` | At most `12`. |
-| `floor_hps_desktop` | `1000000` | Lowest SHA-256 rate (compressions per second) a desktop browser is sized for. The puzzle is sized from the larger of the measured probe rate and this floor, because the short probe solve under-reads real phones by a large factor. `0` disables the floor. Not negative. |
+| `floor_hps_desktop` | `1000000` | Lowest SHA-256 rate (compressions per second) a desktop browser is sized for. The puzzle is sized from the larger of the measured probe rate (counted as at most 5 million per second) and this floor, because the short probe solve under-reads real phones by a large factor. `0` disables the floor. Not negative. |
 | `floor_hps_mobile` | `600000` | The same for phones and tablets. |
 | `proxy_bits_per_nat` | `3.0` | Extra puzzle bits per nat of proxy log-odds, so a client that looks proxied pays more. Only positive log-odds count. `0` switches it off. |
 | `proxy_max_extra_bits` | `4` | Most bits the proxy scaling may add. At most `12`. The total still stops at `max_bits`. |
@@ -146,6 +146,8 @@ When a line is written, it also carries a `label` if the request had an `X-Detom
 |---|---|---|
 | `max_bytes_per_day` | `50000000` | Most bytes written per day; beyond it lines are dropped (one warning per day) and `/healthz` reports `record_capped`. `0` means no limit. |
 | `unsigned_label_prefixes` | `["test-"]` | Labels starting with one of these are recorded as they are, with `label_ok: false`. |
+| `label_key_env` | not set | Name of an environment variable holding a 64-hex-character key used only to sign labels, so two instances accept each other's. Unset, labels are keyed by the instance's own secret. |
+| `check_src` | `"guard"` | The `src` written on the lines of `P/check`: `"guard"` where it enforces, `"mirror"` where it only watches copies of page views. |
 
 ## `[guard]`
 
@@ -180,7 +182,7 @@ The Cloudflare Turnstile compatible API, for other sites; see [use it instead of
 
 ## A complete example
 
-This is the configuration this site uses: record mode on every visitor, nothing ever blocked.
+This is a shortened version of the configuration the site's record-only instance uses: record mode on every visitor, nothing blocked there. (The [block test](/block-test/) page has its own instance that does block.) It leaves out some of that instance's settings, such as `gl_signature`, the edge round-trip and data-centre headers and `label_key_env`.
 
 ```toml
 [service]

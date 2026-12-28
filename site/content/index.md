@@ -48,7 +48,7 @@ Everything is in one public repository: the Rust service and scoring, the browse
 
 <!--fig:flow|Three stages. A client leaves the funnel as soon as its score is low enough and never moves backwards.-->
 
-1. **Passive.** The server looks at what it sees for free: the network the address belongs to, headers, how the page's other files are fetched. No work for the visitor. Most people stop here.
+1. **Passive.** The server looks at what it sees for free: the network the address belongs to, headers, how the page's other files are fetched. No work for the visitor. It can refuse the obvious cases, but with the default settings it clears nobody new: every visitor without a pass goes on to the short check.
 2. **Probe and a small puzzle.** A script runs a few cheap checks (clocks, a hidden request, round-trip pings, hardware claims, the page's graphics and browser values against a worker's) alongside a small proof-of-work puzzle that is itself a measurement. It takes a fraction of a second.
 3. **Heavy puzzle and upload test.** Only for clients that still look off. A larger, memory-hard puzzle, sized from what the earlier stages measured, with a short upload test. The price is higher for clients that look more like proxies.
 
@@ -56,7 +56,7 @@ The details are on [how it works](/how-it-works/).
 
 ## The price follows the evidence
 
-<!--fig:price|The default balanced preset. Each extra bit of difficulty doubles the work, so the most suspicious clients pay 256 times what the least suspicious pay.-->
+<!--fig:price|Each extra bit of difficulty doubles the work, so the top of the range (20 bits) costs 256 times the bottom (12).-->
 
 Solving the puzzle is allowed; it just costs more the more automated the client looks. The owner picks the thresholds, and a block line above them is optional.
 

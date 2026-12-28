@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
+  Doc,
   HungWorker,
   RealWorker,
   assertSolution,
@@ -44,12 +45,14 @@ test('interstitial: hidden request first, nonces verify against the submitted s0
   const { ch, env, loc, server, document } = interstitial();
   assert.equal(await run(interstitialCfg(), env), 'pass');
 
-  const [hidden, answer] = server.log;
+  const [hidden, answer, kept] = server.log;
   assert.equal(hidden.url, `https://svc.example${ch.h}`);
   assert.equal(hidden.init.headers['X-Detomate'], ch.load);
   assert.equal(hidden.init.credentials, 'omit');
   assert.equal(hidden.init.cache, 'no-store');
-  assert.equal(server.log.length, 2, 'no start request when the challenge is embedded');
+  assert.equal(server.log.length, 3, 'no start request when the challenge is embedded');
+  assert.equal(kept.path, `${P}/api/pass`);
+  assert.equal(kept.init.credentials, 'same-origin');
 
   assert.equal(answer.url, `https://svc.example${ch.api}`);
   const body = answer.body;
@@ -76,6 +79,40 @@ test('interstitial: hidden request first, nonces verify against the submitted s0
   assert.equal(answer.init.credentials, 'same-origin');
   assert.deepEqual(loc.calls, [['replace', '/page?a=1&b=%20x#frag']]);
   assert.match(statusOf(document).textContent, /\S/);
+});
+
+test('interstitial: a pass cookie the browser did not keep stops the check instead of looping', async () => {
+  const { env, loc, document } = interstitial({ kept: false });
+  assert.equal(await run(interstitialCfg(), env), 'failed');
+  assert.deepEqual(loc.calls, []);
+  assert.match(statusOf(document).textContent, /needs cookies/);
+});
+
+test('interstitial: returning to the current address reloads it, keeping fragment and POST', async () => {
+  const { env, loc } = interstitial();
+  loc.pathname = '/page';
+  loc.search = '?a=1';
+  await run(interstitialCfg('/page?a=1'), env);
+  assert.deepEqual(loc.calls, [['reload']]);
+});
+
+test('a 429 is answered by sending the same body again', async () => {
+  const { env, server, script } = widget({ answers: [[429, { v: 1, error: 'busy' }], [200, passBody()]] });
+  env.setTimeout = (f, ms) => (ms === 1000 ? setImmediate(f) : ms >= 60000 ? 0 : setTimeout(f, ms));
+  assert.equal(await run(widgetCfg(script), env), 'pass');
+  const [first, second] = server.answers();
+  assert.deepEqual(second.body, first.body);
+});
+
+test('autostart runs every script tag that loaded the module', async () => {
+  const url = 'https://svc.example/__detomate/a/widget.js';
+  const doc = new Doc();
+  const forms = [0, 1].map(() => doc.body.appendChild(new El('form')));
+  doc.scripts = forms.map((f) => Object.assign(f.appendChild(new El('script')), { src: url }));
+  const { env } = makeEnv({ server: mockFetch({ start: passBody() }), document: doc });
+  loader.autostart(url, 'widget', doc, env);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(forms.map((f) => f.querySelector('input')?.getAttribute('value')), ['NOTE.abc', 'NOTE.abc']);
 });
 
 test('interstitial: tz is omitted when Intl has no zone', async () => {
@@ -173,7 +210,7 @@ test('widget: bad_solution is retried twice, then a retry button is offered', as
   assert.match(statusOf(doc).textContent, /did not complete/);
   const button = doc.querySelector('button');
   assert.ok(button, 'retry button');
-  assert.equal(button.focused, true);
+  assert.equal(button.focused, false, 'a widget does not take the keyboard from the host form');
 
   // The button starts a fresh run with a fresh retry budget and reuses the status element.
   const before = server.answers().length;
@@ -190,7 +227,7 @@ test('widget: expired then success restarts once and passes', async () => {
 });
 
 test('widget: errors that a restart cannot fix are not retried', async () => {
-  for (const code of ['bad_request', 'too_large', 'unknown_load', 'unsupported']) {
+  for (const code of ['bad_request', 'too_large', 'unsupported']) {
     const { env, server, script } = widget({ answers: [errorBody(code)] });
     assert.equal(await run(widgetCfg(script), env), 'failed', code);
     assert.equal(server.answers().length, 1, code);
@@ -300,6 +337,7 @@ test('a solver that never answers hits the deadline, is terminated, and is a fai
   const w = widget();
   const { env, workers } = makeEnv({ server: mockFetch(), document: w.doc, Worker: HungWorker });
   env.setTimeout = (f, ms) => (ms === 30000 || ms === 400 ? setImmediate(f) : setTimeout(f, ms));
+  // The heavy puzzle's longer deadline is covered by the heavy tests below.
   assert.equal(await run(widgetCfg(w.script), env), 'failed');
   assert.equal(workers.length, 2, 'the render probe and one solver; timeouts are not retried');
   assert.ok(workers.every((x) => x.terminated));

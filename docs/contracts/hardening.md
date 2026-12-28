@@ -20,7 +20,7 @@ Every line written by the service gains, all optional on read (old lines lack th
 - `src`: `"mirror"` | `"widget"` | `"interstitial"` | `"guard"`. Where the evaluation came from. `mirror` = the nginx `mirror` of a page view; `widget` = the JS widget's API calls; `interstitial`/`guard` = the forward-auth path.
 - `rel`: string, `"<crate version>/<config hash 8 hex>"`. The config hash covers the scoring-relevant config (modes, weights, caps, thresholds, presets), not paths or secrets.
 - `dec`: `"allow"` | `"challenge"` | `"pass"` | `"refuse"`, the decision made for this load at this stage.
-- `price`: `{"bits": n, "mem_kib": n, "count": n}` the puzzle the client was asked to pay at this stage (absent when none), plus `"ms"` on the answering line = the client-reported solve time.
+- `price`: `{"bits": n, "mem_kib": n, "count": n}` the puzzle the client was asked to pay at this stage (absent when none), plus `"ms"` on the answering line = the solve time as the service measured it.
 - `label_ok`: bool, true only when the `X-Detomate-Label` header carried a valid signature (I3). `label` is the label string without run id and MAC, set ONLY when `label_ok`.
 - New line stage `"expired"`: a challenge that was issued and never answered before its load expired or was evicted. Carries `run`, `src`, `rel`, `price`, and the stage reached.
 - Duplicate evaluations are not recorded: see I2.
@@ -37,7 +37,7 @@ Every line written by the service gains, all optional on read (old lines lack th
 - Labels remain SELF-DECLARED evidence: a bot can call the endpoint. Analysis treats `human-*` as "claimed human", never as verified ground truth. The documents must say so.
 
 ### I4. Network classes (B classifies, A consumes)
-- PeeringDB `Content` networks map to `AsnClass::Unknown`, not `Hosting` (CDNs front real people on relays; evidence neither way).
+- PeeringDB `Content` networks map to `AsnClass::Hosting`.
 - Apple's published iCloud Private Relay egress ranges (`https://mask-api.icloud.com/egress-ip-ranges.csv`) are loaded into the existing VPN prefix feed (`AsnClass::Vpn`): proxy evidence, never bot evidence. B adds the loader and a way to refresh the file with the other net data; the file is optional (missing = no Apple ranges).
 - A: `Vpn` alone must NOT reach `high` at any preset (the old arithmetic gave 0.5226 vs 0.52). Pin it with a test.
 
@@ -47,7 +47,7 @@ Every line written by the service gains, all optional on read (old lines lack th
 3. **Delete `probe_margin`.** From `Stage::Probe` on the funnel passes any client whose total BOT evidence is small: pass iff `L_bot_pos <= probe_pass_bot_nats` (config, default `0.15`), where `L_bot_pos` is the sum of positive `eff` on the bot feed. No refusal above `high` changes.
 4. **Corroboration at the passive stage.** Config `passive_refuse_min_modules` (default `2`): at `Stage::Passive` a score at or above `high` refuses only if at least that many distinct modules contributed positive bot `eff`; otherwise the visitor is challenged. A known-tool UA is its own module signal, so `curl` and friends are still refused on one request. `min_stage_to_skip_to_gate` keeps meaning what it means.
 5. `hardware_probes`: the NaN-byte rule applies only when the UA is Chromium-family (Chrome, Edge, Opera, Samsung Internet; not Firefox, not Safari). Firefox canonicalizes NaN.
-6. `hash_rate_vs_device` stage 2 divides actual work (`Work::hashes`) by the solve time, not `expected_hashes`, when the client reports it. If the protocol does not carry it, B adds `hashes` to the stage-2 answer; A consumes it when present.
+6. `hash_rate_vs_device` stage 2 divides actual work (`Work::hashes`) by the solve time, not the expected work, when the client reports it. If the protocol does not carry it, B adds `hashes` to the stage-2 answer; A consumes it when present.
 
 ### I6. Service rules (B)
 1. **Pass notes.** A pass note carries a keyed hash of the UA device class (already `hw`) and of the client ASN (or `0` if unknown). `Flow::check` rejects a note whose `hw` or ASN hash does not match the current request. Each note has a use budget `pass_max_uses` (config, default `300`), counted in Storage keyed by the note hash, expiring with the note; beyond it the visitor re-challenges. TTL unchanged.

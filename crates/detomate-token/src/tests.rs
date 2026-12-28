@@ -689,25 +689,11 @@ fn memory_storage_evicts_expired_keys() {
 }
 
 #[test]
-fn memory_storage_secret_is_stable_until_rotated() {
+fn memory_storage_secret_is_stable() {
     let st = MemoryStorage::new();
     let a = st.get_or_create_secret().unwrap();
     assert_eq!(a.as_bytes(), st.get_or_create_secret().unwrap().as_bytes());
-    st.rotate_secret().unwrap();
-    assert_ne!(a.as_bytes(), st.get_or_create_secret().unwrap().as_bytes());
     assert_eq!(format!("{a:?}"), "Secret(<redacted>)");
-}
-
-#[test]
-fn rotation_invalidates_challenges_and_pass_notes() {
-    let (s, _) = svc();
-    let t = issue(&s);
-    let n = solve(&s, &t, SIG);
-    let p = s.issue_pass(2, HW, ASN, 3600, NOW).unwrap();
-    s.rotate_secret().unwrap();
-    assert_eq!(s.open_challenge(&t, NOW_MS), Err(TokenError::BadSignature));
-    assert_eq!(s.redeem(&t, SIG, &n, NOW_MS), Err(TokenError::BadSignature));
-    assert_eq!(s.verify_pass(&p, NOW), Err(TokenError::BadSignature));
 }
 
 #[test]
@@ -767,9 +753,6 @@ fn hw_class_hash_is_stable_per_deployment_only() {
         a.hw_class_hash(f).unwrap(),
         a.hw_class_hash(b"x86").unwrap()
     );
-    let before = a.hw_class_hash(f).unwrap();
-    a.rotate_secret().unwrap();
-    assert_ne!(before, a.hw_class_hash(f).unwrap());
 }
 
 #[test]
@@ -868,7 +851,18 @@ fn claims() -> ResponseClaims {
         run: "r".repeat(22),
         iat_ms: NOW_MS,
         pass: true,
+        quiet: true,
     }
+}
+
+#[test]
+fn gate_tokens_are_not_pass_notes() {
+    let (s, _) = svc();
+    let gate = s.issue_gate(3, HW, ASN, 300, NOW).unwrap();
+    let pass = s.issue_pass(3, HW, ASN, 300, NOW).unwrap();
+    assert_eq!(s.verify_pass(&gate, NOW), Err(TokenError::BadSignature));
+    assert_eq!(s.verify_gate(&pass, NOW), Err(TokenError::BadSignature));
+    assert_eq!(s.verify_gate(&gate, NOW).map(|p| p.band), Ok(3));
 }
 
 #[test]

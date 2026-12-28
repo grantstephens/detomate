@@ -47,16 +47,10 @@ impl std::fmt::Debug for Secret {
 
 /// What the library needs remembered. In a multi-server deployment every server
 /// shares one implementation (for example a database or Redis).
-///
-/// The token service asks for the secret on every operation, so a backend that caches
-/// it must pick up rotation made through another server.
 pub trait Storage: Send + Sync {
     /// The secret, created from 32 random bytes the first time anyone asks. Concurrent
     /// first calls must all see the same secret.
     fn get_or_create_secret(&self) -> Result<Secret, StorageError>;
-
-    /// Replace the secret. Every outstanding challenge and pass note stops verifying.
-    fn rotate_secret(&self) -> Result<(), StorageError>;
 
     /// Record `key` until `expires_at_unix`. Returns `true` only for the first caller
     /// (this must be atomic), `false` if `key` is already recorded and unexpired.
@@ -138,11 +132,6 @@ impl Storage for MemoryStorage {
         let s = Secret::generate()?;
         g.secret = Some(s.clone());
         Ok(s)
-    }
-
-    fn rotate_secret(&self) -> Result<(), StorageError> {
-        self.lock().secret = Some(Secret::generate()?);
-        Ok(())
     }
 
     fn insert_if_absent(

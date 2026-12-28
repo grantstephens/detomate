@@ -77,11 +77,11 @@ If you use record mode, the files in `record.dir` are your **replay set**: the r
 
 The repository has a `Dockerfile` that builds the browser client, builds the service, downloads the free network data (except the lists whose licence does not allow redistribution), and produces a small non-root image. Its default configuration, `/app/detomate.toml`, is **this site's configuration: record mode on, every module `record`, an `allow` gate**. Mount your own file over it for any other use. The image has a health check using the service binary's own `healthcheck` subcommand, because it has no shell.
 
-No release image has been published yet; see the [roadmap](/roadmap/).
+Released versions are published as `ghcr.io/grantstephens/detomate` and `ghcr.io/grantstephens/detomate-site`; see the [roadmap](/roadmap/) for what is in them.
 
 ## Upgrade notes
 
-Detomate has no published releases yet, so there is no compatibility promise. What the code does today:
+Detomate is early software and makes no compatibility promise between releases. What the code does today:
 
 - **Configuration is strict.** Unknown keys are errors. After an upgrade, run `detomate-service --print-default-config` and compare, then start the service once to validate your file.
 - **Scores carry a version.** Every score has a verdict version (`X-Detomate-Verdict`, `scores.ver` in record lines). It changes when a scoring constant or the formula changes. Compare records only within one version.

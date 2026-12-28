@@ -445,3 +445,18 @@ fn proxy_context_scales_with_bot_evidence() {
     let expect = scorer::sigma(-1.2 + 0.3 * scorer::sigma(-1.7));
     assert!((f64::from(o.auto) - expect).abs() < 1e-6);
 }
+
+#[test]
+fn a_misspelt_engine_key_is_rejected_at_every_level() {
+    for bad in [
+        r#"{"refuse_need_hard": true}"#,
+        r#"{"modules": {"m": {"mode": "on", "weight": 2}}}"#,
+        r#"{"proxy": {"K": 1.0}}"#,
+        r#"{"threshold": {"explicit": {"low": 0.4, "high": 0.6, "hgih": 0.7}}}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<detomate_core::Config>(bad).is_err(),
+            "{bad}"
+        );
+    }
+}

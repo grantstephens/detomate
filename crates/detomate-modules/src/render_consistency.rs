@@ -27,14 +27,14 @@ use crate::util;
 
 // UNVERIFIED: recalibrate from record-mode data. Every number is from one software-only machine
 // (docs/contracts/render-and-transport.md, "Evidence"); no real GPU, Safari, Firefox or Brave was
-// measured. Weight 0.2 and cap 0.2 (nats): the strongest rule is 0.18, which alone clears the
-// guard's post-probe pass line (0.15) when the client carries even a faint item from another module
-// (`hardware_probes` +0.08); the weakest (0.3 * 0.2 = 0.06) does not.
+// measured. Declared weight 0.2 and cap 0.2 (nats): the strongest rule is 0.18, which alone clears
+// the post-probe pass line (0.15). The guard runs weight 1.0, cap 0.6, so the navigator rule, a
+// known privacy-mode false positive, is kept at 0.1 to stay under that line there too.
 const STR_RENDERER: f32 = 0.9;
 const STR_VENDOR: f32 = 0.6;
 const STR_PLATFORM: f32 = 0.7;
 const STR_LEAK: f32 = 0.5;
-const STR_NAVIGATOR: f32 = 0.3;
+const STR_NAVIGATOR: f32 = 0.1;
 /// Strings are compared on their first this-many characters.
 const MAX_STR: usize = 200;
 
@@ -104,13 +104,15 @@ fn differs(a: &Option<String>, b: &Option<String>) -> Option<bool> {
     Some(a.to_lowercase() != b.to_lowercase())
 }
 
-/// `navigator.platform` differs between the page and a worker. One real-device pair is NOT a difference:
-/// iPadOS Safari in its default desktop-class mode reports `MacIntel` in the page (with a Macintosh user
-/// agent) but `iPad` in a worker. Seen on a real iPad Pro on BrowserStack (iPadOS 26); the same device
-/// otherwise passes every check. Only that exact page/worker pair is excused.
+/// `navigator.platform` differs between the page and a worker. Two pairs are NOT a difference: WebKit's
+/// desktop-class mode reports `MacIntel` in the page (with a Macintosh user agent) but the real device
+/// in a worker. Seen as `iPad` on a real iPad Pro on BrowserStack (iPadOS 26); `iPhone` ("Request
+/// Desktop Website") is the same mode, not yet measured. Only those exact page/worker pairs are excused.
 fn platform_differs(page: &Option<String>, worker: &Option<String>) -> Option<bool> {
     let (p, w) = (page.as_ref()?, worker.as_ref()?);
-    if p.eq_ignore_ascii_case("MacIntel") && w.eq_ignore_ascii_case("iPad") {
+    if p.eq_ignore_ascii_case("MacIntel")
+        && (w.eq_ignore_ascii_case("iPad") || w.eq_ignore_ascii_case("iPhone"))
+    {
         return Some(false);
     }
     differs(page, worker)
@@ -381,8 +383,12 @@ mod tests {
             "navigator.platform differs between the page and a worker"
         );
         assert_ne!(dir, Direction::Bot);
-        // The excuse is only that exact pair: another claimed platform on the page still counts, and so does
-        // the reverse direction.
+        // An iPhone in "Request Desktop Website" mode is the same pair.
+        let worker = with(honest(), "plat", Some(Value::from("iPhone")));
+        let page = with(honest(), "plat", Some(Value::from("MacIntel")));
+        assert_ne!(judge(payload(page, Some(worker), None)).0, Direction::Bot);
+        // The excuse is only those exact pairs: another claimed platform on the page still counts, and so
+        // does the reverse direction.
         for (p, w) in [
             ("Win32", "iPad"),
             ("iPad", "MacIntel"),
@@ -444,7 +450,7 @@ mod tests {
                 (dir, s, why.as_str()),
                 (
                     Direction::Bot,
-                    0.3,
+                    0.1,
                     "navigator values differ between the page and a worker"
                 ),
                 "{key}"
@@ -452,7 +458,7 @@ mod tests {
         }
         // Three differences are still one weak item.
         let page = side(SWIFT, "Google Inc.", "Linux x86_64", 4, "de", "UA/2");
-        assert_eq!(judge(payload(page, Some(honest()), None)).1, 0.3);
+        assert_eq!(judge(payload(page, Some(honest()), None)).1, 0.1);
     }
 
     #[test]
@@ -491,7 +497,7 @@ mod tests {
         );
         assert_eq!(
             judge(payload(no_vendor, Some(honest()), Some(false))).1,
-            0.3
+            0.1
         );
     }
 

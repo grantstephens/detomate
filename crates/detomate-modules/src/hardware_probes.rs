@@ -31,7 +31,9 @@ const STR_IMPOSSIBLE: f32 = 1.0;
 const STR_MOBILE_DESKTOP_GPU: f32 = 0.7;
 const STR_MOBILE_X86: f32 = 0.5;
 const STR_SOFTWARE: f32 = 0.5;
-const STR_DESKTOP_MOBILE_GPU: f32 = 0.4;
+/// Named but never scored: Snapdragon Windows laptops, ARM Chromebooks and Android "desktop site"
+/// mode are real devices that do this.
+const STR_DESKTOP_MOBILE_GPU: f32 = 0.0;
 const STR_NO_WEBGL: f32 = 0.2;
 // UNVERIFIED: 0 false positives in 40 real phone loads, 31 of 31 hits on a bot that only fakes the UA, and
 // it is the first thing Playwright's device emulation fixes (it reports 1). A second line, not a first.
@@ -56,6 +58,8 @@ const MOBILE_GPU: &[&str] = &[
     "adreno",
     "mali",
     "powervr",
+    // Android reports "NVIDIA Tegra", which the desktop list also matches.
+    "tegra",
     "apple gpu",
     "apple a",
     "apple m",
@@ -449,6 +453,8 @@ mod tests {
         assert_eq!((d, s), (Direction::Bot, 0.7));
         assert_eq!(w, "mobile agent with a desktop GPU");
         assert_eq!(judge(TABLET, None, Some("Intel(R) UHD Graphics")).1, 0.7);
+        // An Android Tegra device is a mobile GPU although the string says NVIDIA.
+        assert_eq!(judge(TABLET, Some(127), Some("NVIDIA Tegra")).1, 0.2);
         assert_eq!(judge(IPHONE, None, Some("AMD Radeon Pro")).1, 0.7);
         // A string naming both kinds is not accused by this rule (the mobile GPU wins).
         assert_ne!(judge(PIXEL, None, Some("Mali via Intel(R) bridge")).1, 0.7);
@@ -493,10 +499,10 @@ mod tests {
     #[test]
     fn rule_4_desktop_agent_with_a_mobile_gpu() {
         let (d, s, w) = judge(WIN, Some(255), Some(ADRENO));
-        assert_eq!((d, s), (Direction::Bot, 0.4));
+        assert_eq!((d, s), (Direction::Bot, 0.0));
         assert_eq!(w, "desktop agent with a mobile GPU");
-        assert_eq!(judge(WIN, None, Some("Mali-G78")).1, 0.4);
-        assert_eq!(judge(WIN, None, Some("PowerVR Rogue")).1, 0.4);
+        assert_eq!(judge(WIN, None, Some("Mali-G78")).1, 0.0);
+        assert_eq!(judge(WIN, None, Some("PowerVR Rogue")).1, 0.0);
         // Apple GPUs sit in Macs that say Intel in the user agent: never accused, either NaN byte.
         for nan in [Some(255), Some(127), None] {
             for r in [
@@ -652,7 +658,7 @@ mod tests {
         // x86 + software renderer on a phone: equal strength, the earlier rule (2) is named.
         let (_, s, w) = judge(PIXEL, Some(255), Some(SWIFT));
         assert_eq!((s, w.as_str()), (0.5, "mobile agent on x86 floating point"));
-        // Software + a mobile GPU string on a desktop: 0.5 over 0.4.
+        // Software + a mobile GPU string on a desktop: 0.5 over the unscored mobile GPU.
         let (_, s, w) = judge(WIN, None, Some("Adreno software"));
         assert_eq!((s, w.as_str()), (0.5, "software-rendered GPU"));
         // A bot item beats a matching human item: software + desktop GPU names never earn human.

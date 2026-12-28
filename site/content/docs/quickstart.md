@@ -62,7 +62,7 @@ The service warns that record mode is on, lists each module as record-only (all 
 Why these settings:
 
 - `trusted_proxies` says which peers may tell the service who the real client is and which URL was requested. A request from any other peer has its forwarding headers ignored. Leave your proxy out of this list and every visitor looks like the proxy.
-- With no `[engine.modules.*]` entries every module is in `record` mode: it measures and is listed, but carries no weight. Nobody scores low, so everybody is sent to a check, and the `allow` gate lets them in afterwards. That is exactly what you want while you are learning what your traffic looks like. [Configuration](/docs/configuration/) shows how to turn modules on.
+- With no `[engine.modules.*]` entries every module is in `record` mode: it measures and is listed, but carries no weight. Nobody scores low, so everybody is sent to a check, and passes it because nothing counts against them. The `allow` gate is there so that nobody can be refused. That is exactly what you want while you are learning what your traffic looks like. [Configuration](/docs/configuration/) shows how to turn modules on.
 - With no `[[gates]]` the service refuses whoever reaches the gate stage.
 
 The same service, run from the container image, reads its config from a mounted file. The `Dockerfile` defaults to `--config /app/detomate.toml`; mount your own file over it and a volume at `/data` for the secret and records.
@@ -89,7 +89,9 @@ server {
     # The service's public paths. An allow-list: not /check, /api/verify, /admin/ or /healthz.
     location ~ ^/__detomate/(a|h|hi|ping|r)/            { proxy_pass http://detomate; include snippets/detomate_proxy.conf; }
     location = /__detomate/continue                      { proxy_pass http://detomate; include snippets/detomate_proxy.conf; }
-    location ~ ^/__detomate/api/(start|answer|heavy)$    { proxy_pass http://detomate; include snippets/detomate_proxy.conf; }
+    location ~ ^/__detomate/api/(start|answer|heavy|pass)$ { proxy_pass http://detomate; include snippets/detomate_proxy.conf; }
+    # Only if you use the Turnstile-compatible API; see "Instead of Turnstile".
+    location ~ ^/__detomate/turnstile/v0/(api\.js|frame|siteverify|outcome)$ { proxy_pass http://detomate; include snippets/detomate_proxy.conf; }
     location ~ ^/__detomate/api/up/ {
         proxy_pass http://detomate;
         proxy_http_version 1.1;
@@ -106,7 +108,6 @@ server {
         proxy_set_header Content-Length "";
         include snippets/detomate_proxy.conf;
         proxy_set_header X-Forwarded-Uri $request_uri;
-        proxy_set_header X-Forwarded-Method $request_method;
     }
 
     # auth_request discards the body of a 401 or 403, so ask again to fetch the page.
@@ -117,7 +118,7 @@ server {
         proxy_set_header Content-Length "";
         include snippets/detomate_proxy.conf;
         proxy_set_header X-Forwarded-Uri $request_uri;
-        proxy_set_header X-Forwarded-Method $request_method;
+        proxy_set_header X-Detomate-Render 1;    # second call of the same visit: do not record it again
     }
 
     location / {
@@ -133,8 +134,10 @@ server {
 ```nginx
 proxy_set_header Host $host;
 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-proxy_set_header X-Forwarded-Host $host;
-proxy_set_header X-Forwarded-Proto $scheme;
+# The service believes these from a trusted proxy, so never pass on what a client sent. Empty = not sent.
+proxy_set_header X-Detomate-Label "";
+proxy_set_header X-Detomate-Render "";
+proxy_set_header X-Detomate-No-Record "";
 ```
 
 What the service needs from the proxy, and why:
@@ -143,15 +146,17 @@ What the service needs from the proxy, and why:
 |---|---|
 | `X-Forwarded-For` | The client address, for the network lookups. The service takes the rightmost entry that is not in `trusted_proxies`. |
 | `X-Forwarded-Uri` | The original path and query. Paths under the service prefix are always answered `200`, and the check page returns the visitor to this path. Set it to `$request_uri`. |
-| `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Method` | Recorded as context for the request. |
+| `X-Detomate-Label`, `X-Detomate-Render`, `X-Detomate-No-Record` | Instructions from the proxy (attach a label, this is the second fetch of the check page, do not record). Clear them on every request unless you set them yourself. |
 | `Cookie` | The `detomate_pass` cookie. Sent by default. |
 | `User-Agent` and the rest | Passed on by default; the user agent is read by several modules. |
 
 Things to know:
 
 - **Redirect gates.** nginx treats any `auth_request` answer other than `2xx`, `401` or `403` as an error. A `302` from `/check` would become a `500`. With the default `min_stage_to_skip_to_gate = "probe"` the service does not send a `302` from `/check` at all, because the first request only reaches the passive stage. Do not lower that setting with nginx, or use the Caddy form below. This combination has not been tested.
-- **A challenged request is evaluated twice** (once by the subrequest, once by the replay in `@detomate_challenge`). In record mode that writes two passive lines.
-- **Secure cookies.** With `cookie_secure = true` (the default) the browser keeps `detomate_pass` only on HTTPS. If TLS ends at another proxy in front of nginx, set `X-Forwarded-Proto` accordingly and add that proxy's address to `trusted_proxies`.
+- **A challenged request is evaluated twice** (once by the subrequest, once by the replay in `@detomate_challenge`). The `X-Detomate-Render: 1` header on the replay keeps it from being recorded twice.
+- **Secure cookies.** With `cookie_secure = true` (the default) the browser keeps `detomate_pass` only on HTTPS, wherever TLS ends.
+- **Content security policy.** The check page sends its own. A page of yours that embeds the widget needs `script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'`.
+- **Score headers.** If `location /` passes to an application that reads `X-Detomate-*` headers, set each one there from `auth_request_set` (or to `""`), so a client cannot send its own.
 
 ## 4. Caddy with `forward_auth`
 
@@ -159,7 +164,9 @@ This follows Caddy's documented behaviour: `forward_auth` sends a `GET` to the u
 
 ```caddyfile
 example.com {
-    @detomate path /__detomate/a/* /__detomate/h/* /__detomate/hi/* /__detomate/ping/* /__detomate/r/* /__detomate/continue /__detomate/api/start /__detomate/api/answer /__detomate/api/heavy /__detomate/api/up/*
+    # Never pass on X-Detomate-* headers a client sent.
+    request_header -X-Detomate-*
+    @detomate path /__detomate/a/* /__detomate/h/* /__detomate/hi/* /__detomate/ping/* /__detomate/r/* /__detomate/continue /__detomate/api/start /__detomate/api/answer /__detomate/api/heavy /__detomate/api/pass /__detomate/api/up/* /__detomate/turnstile/v0/api.js /__detomate/turnstile/v0/frame /__detomate/turnstile/v0/siteverify /__detomate/turnstile/v0/outcome
     handle @detomate {
         reverse_proxy 127.0.0.1:8787
     }
@@ -190,7 +197,7 @@ The widget runs the same check inside a page and puts a signed pass note in a hi
 </form>
 ```
 
-When the check passes, the widget writes the note into `<input type="hidden" name="detomate">` in the closest form (it creates the input if missing) and fires a `detomate:pass` event. The widget must be served from the same origin as the page: the service sends no CORS headers.
+When the check passes, the widget writes the note into `<input type="hidden" name="detomate">` in the closest form (it creates the input if missing) and fires a `detomate:pass` event. Each matching script tag present when the module loads gets one widget; a form added or re-mounted later does not start a new one. The widget must be served from the same origin as the page: the service sends no CORS headers.
 
 Your backend then verifies the note with the service. This endpoint is for your server only; do not expose it publicly.
 
@@ -201,7 +208,7 @@ curl -s -X POST http://127.0.0.1:8787/__detomate/api/verify \
 # {"ok":false,"v":1}                              anything else, never says why
 ```
 
-A note only proves admission to the site that issued it. `band` is 0 to 3, from the final score (0 is the most human-looking).
+A note only proves admission to the site that issued it. `band` is 0 to 3, from the final score (0 is the most human-looking). **Verifying a note does not use it up:** the same note verifies again until it expires, so your backend must remember the notes it has accepted and reject repeats. The token a redirect gate hands over is not a pass: `verify` answers `"ok": false` with `"gate": true` for a genuine one, and `/check` rejects it.
 
 ## 6. First things to check
 

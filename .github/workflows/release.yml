@@ -66,7 +66,10 @@ jobs:
           sbom: true
           # The network data stage downloads; cached, it would ship the data of an earlier release.
           no-cache-filters: netdata
-          build-args: FETCH_STRICT=1
+          # DETOMATE_RELEASE: the tag's version, which the service writes into record lines.
+          build-args: |
+            FETCH_STRICT=1
+            DETOMATE_RELEASE=${{ steps.meta.outputs.version }}
           # For api.github.com and PeeringDB in that stage.
           secrets: github_token=${{ github.token }}
           secret-envs: peeringdb_key=PEERINGDB_API_KEY

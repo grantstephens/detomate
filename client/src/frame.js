@@ -25,6 +25,7 @@ export function boot(win, env, url) {
   const target = embedderOrigin(win);
   const post = (message) => win.parent.postMessage({ detomate: 1, id: q.get('id') || '', ...message }, target);
   const api = new URL('../', url);
+  post({ type: 'ready' }); // the frame loaded: api.js stops waiting for it
 
   // The document is small and fixed: keep the status line and a retry button inside 65 px.
   doc.body.setAttribute('style', 'margin:0;padding:8px;font:14px/1.4 system-ui,sans-serif');

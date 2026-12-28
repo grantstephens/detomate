@@ -8,6 +8,7 @@
   'use strict';
   const SCRIPT = '/turnstile/v0/api.js';
   const TTL_MS = 290000; // the service accepts a token for 300 s
+  const LOAD_MS = 30000; // a frame that has said nothing by then did not load
   const SIZES = { normal: ['300', '65'], flexible: ['100%', '65'], compact: ['150', '140'] };
 
   try {
@@ -93,6 +94,15 @@
       if (w.input) w.input.setAttribute('value', token);
     };
 
+    const expire = (w) => {
+      w.expired = true;
+      load(w);
+      notify(w, 'expired-callback');
+    };
+
+    /** A token older than its life: the timer pauses while the device sleeps, the clock does not. */
+    const stale = (w) => w.token !== '' && Date.now() - w.at >= TTL_MS;
+
     /** (Re)load a widget's frame. A new element, not a new `src`: no history entry. */
     const load = (w) => {
       win.clearTimeout(w.timer);
@@ -104,12 +114,7 @@
         action: option(w.el, w.params, 'action') || '',
         cdata: option(w.el, w.params, 'cdata') || '',
       });
-    };
-
-    const expire = (w) => {
-      w.expired = true;
-      load(w);
-      notify(w, 'expired-callback');
+      w.timer = win.setTimeout(quiet(() => notify(w, 'error-callback', 'load_timeout')), LOAD_MS);
     };
 
     /** The widget named by an id or a container; the first one when nothing is named. */
@@ -134,6 +139,7 @@
         frame: null,
         input: null,
         token: '',
+        at: 0,
         expired: false,
         timer: 0,
       };
@@ -170,15 +176,29 @@
       if (ev.origin !== service || !m || m.detomate !== 1) return;
       const w = widgets.get(m.id);
       if (!w || !ev.source || ev.source !== w.frame.contentWindow) return;
-      if (m.type === 'token' && typeof m.token === 'string') {
+      if (m.type === 'ready') {
+        if (!w.token) win.clearTimeout(w.timer);
+      } else if (m.type === 'token' && typeof m.token === 'string') {
         win.clearTimeout(w.timer);
         w.expired = false;
+        w.at = Date.now();
         setToken(w, m.token);
         w.timer = win.setTimeout(quiet(() => expire(w)), TTL_MS);
         notify(w, 'callback', m.token);
       } else if (m.type === 'error') {
+        if (!w.token) win.clearTimeout(w.timer);
         notify(w, 'error-callback', m.code);
       }
+    }));
+
+    // Back from the back-forward cache, the field may hold a token the form has already spent.
+    win.addEventListener('pageshow', quiet((ev) => {
+      if (!ev.persisted) return;
+      for (const w of widgets.values()) if (w.token) expire(w);
+    }));
+    doc.addEventListener('visibilitychange', quiet(() => {
+      if (doc.visibilityState !== 'visible') return;
+      for (const w of widgets.values()) if (stale(w)) expire(w);
     }));
 
     win[name] = {
@@ -197,7 +217,11 @@
         if (w.input) w.input.remove();
         widgets.delete(w.id);
       }),
-      getResponse: quiet((x) => find(x)?.token || undefined),
+      getResponse: quiet((x) => {
+        const w = find(x);
+        if (w && stale(w)) expire(w);
+        return w?.token || undefined;
+      }),
       isExpired: quiet((x) => find(x)?.expired === true),
       execute: quiet((x, params) => {
         const w = find(x);

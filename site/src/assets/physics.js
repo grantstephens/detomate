@@ -101,18 +101,26 @@ document.addEventListener('DOMContentLoaded', () => {
     run.disabled = true;
     note.textContent = '';
     out.textContent = 'Measuring, about five seconds. Please leave this tab in front.';
+    // The server refuses to keep an opted-out visitor's result; do not send it at all. A calibration run the
+    // visitor started pauses the opt-out (the server honours the same cookie).
+    const cookies = '; ' + document.cookie;
+    const optedOut = !cookies.includes('; detomate_calibrating=1')
+      && (/; detomate_optout=[^;]/.test(cookies) || navigator.globalPrivacyControl === true
+        || navigator.doNotTrack === '1' || window.doNotTrack === '1' || navigator.msDoNotTrack === '1');
     try {
       const r = await window.detomatePhysics();
       r.ua = navigator.userAgent;
       out.textContent = JSON.stringify(r, null, 1);
       copy.hidden = false;
-      try {
+      const notSent = 'Not sent: your opt-out (or Global Privacy Control, or Do Not Track) is on, so nothing was kept.';
+      if (optedOut) note.textContent = notSent;
+      else try {
         const res = await fetch('/__detomate/api/physics', {
           method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ v: 1, data: r }),
         });
         note.textContent = res.status === 204 ? 'Sent to the server and kept in the log.'
-          : res.status === 202 ? 'Not sent: your opt-out (or Global Privacy Control, or Do Not Track) is on, so nothing was kept.'
+          : res.status === 202 ? 'Sent, but not kept: the server saw your opt-out.'
           : 'Not kept by the server (it answered ' + res.status + '). You can still copy the result.';
       } catch (_e) { note.textContent = 'Could not reach the server. You can still copy the result.'; }
     } catch (e) {

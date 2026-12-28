@@ -58,7 +58,9 @@ jobs:
           key: client-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: client-${{ runner.os }}-
       - run: rustup target add wasm32-unknown-unknown
-      - run: command -v wasm-pack || cargo install wasm-pack --locked
+      # Same version as the Dockerfile. The cache restores the binary without cargo's install
+      # record, so check the version rather than letting `install` refuse to overwrite it.
+      - run: '[ "$(wasm-pack --version 2>/dev/null)" = "wasm-pack 0.15.2" ] || cargo install wasm-pack --version 0.15.2 --locked --force'
       - run: ./client/install-binaryen.sh "$HOME/binaryen" && echo "$HOME/binaryen/bin" >> "$GITHUB_PATH"
       - run: ./client/build.sh
       - run: node --test "client/test/*.test.mjs"

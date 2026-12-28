@@ -2,7 +2,7 @@
 //! 2 of 64 seeded shader scenes (`cli["gl_signature"].asked`); the client answers on the page and in
 //! a Worker. Rules: docs/contracts/randomness.md, sections 5 and 6.
 //!
-//! Two rules: the two realms must agree on every asked index, and when five or more answered
+//! Two rules: the two realms must agree on every asked parameter, and when five or more answered
 //! parameters ALL equal the SwiftShader table (section 4b) the visitor's limits are a software
 //! renderer's, which is a bot when `r` claims a hardware GPU. The scene hashes are only recorded
 //! (`val`), to learn a reference per renderer later.
@@ -171,6 +171,7 @@ impl Module for GlSignature {
         let r = util::get_str(c, "r").map_or_else(String::new, |r| cut(r.trim(), MAX_R));
 
         let parameter_mm = mismatches(&pg, &wg);
+        // Scene mismatches are counted for the record only: canvas noise differs per realm.
         let mm = parameter_mm + mismatches(&ps, &ws);
         let n = SWIFTSHADER
             .iter()
@@ -182,7 +183,7 @@ impl Module for GlSignature {
             .count();
 
         let lower = r.to_lowercase();
-        let (dir, strength, why) = if mm > 0 {
+        let (dir, strength, why) = if parameter_mm > 0 {
             (
                 Direction::Bot,
                 STR_REALMS,
@@ -226,8 +227,7 @@ impl Module for GlSignature {
             feed: Feed::Bot,
             str: strength,
             why: why.to_owned(),
-            // A context limit read two ways takes tampering; scene hashes alone can differ under
-            // canvas-noise privacy modes, so they stay soft.
+            // A context limit read two ways takes tampering.
             hard: parameter_mm > 0,
         }])
     }
@@ -326,25 +326,30 @@ mod tests {
     #[test]
     fn rule_1_realms_differ() {
         let g = soft(&ASK);
-        // A differing parameter (page real, worker different), then a differing scene.
+        // A differing parameter (page real, worker different).
         let mut wg = g.clone();
         wg[3].1 = "2048";
-        let cases = [
-            (realm(&g, &[]), realm(&wg, &[])),
-            (realm(&g, &[(7, "d88c0103")]), realm(&g, &[(7, "d88c0104")])),
-        ];
-        for (page, worker) in cases {
-            let (dir, s, why) = judge(payload(GPU_R, &ASK, page, Some(worker)));
-            assert_eq!(
-                (dir, s, why.as_str()),
-                (
-                    Direction::Bot,
-                    0.5,
-                    "WebGL readings differ between the page and a worker"
-                )
-            );
-        }
-        // Rule 1 beats rule 2, and counts every mismatch.
+        let (dir, s, why) = judge(payload(GPU_R, &ASK, realm(&g, &[]), Some(realm(&wg, &[]))));
+        assert_eq!(
+            (dir, s, why.as_str()),
+            (
+                Direction::Bot,
+                0.5,
+                "WebGL readings differ between the page and a worker"
+            )
+        );
+        // A differing scene alone is recorded, not scored.
+        let mut off = g.clone();
+        off[0].1 = "16384";
+        let out = run_cli(Some(payload(
+            GPU_R,
+            &ASK,
+            realm(&off, &[(7, "d88c0103")]),
+            Some(realm(&off, &[(7, "d88c0104")])),
+        )));
+        assert_eq!((out.ev[0].dir, out.ev[0].str), (Direction::Human, 0.0));
+        assert_eq!(val(&out, "mm").as_i64(), Some(1));
+        // Rule 1 beats rule 2; `mm` counts every mismatch.
         let out = run_cli(Some(payload(
             GPU_R,
             &ASK,

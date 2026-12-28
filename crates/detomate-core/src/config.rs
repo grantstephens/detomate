@@ -9,6 +9,7 @@ use crate::scorer::Params;
 
 /// Owner setting for one module. A module with no entry runs in [`Mode::Record`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModuleCfg {
     pub mode: Mode,
     /// Weight override. `None` keeps the module's declared weight.
@@ -54,7 +55,7 @@ impl Preset {
 
 /// The single dial: a preset word or explicit numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Threshold {
     Preset(Preset),
     Explicit { low: f32, high: f32 },
@@ -91,7 +92,7 @@ pub const DEFAULT_HUMAN_CREDIT_MODULES: [&str; 1] = ["hardware_probes"];
 
 /// Engine and funnel configuration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     /// Per-module settings by module name.
     pub modules: BTreeMap<String, ModuleCfg>,

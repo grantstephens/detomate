@@ -327,8 +327,10 @@ impl Turnstile {
         };
         let success = site.shadow || would == Would::Pass;
         // The signature held, so the run is real even when the token is no good to this site.
-        let run = claims.as_ref().map(|c| c.run.clone());
-        if let Some(r) = &flow.recorder {
+        // A visitor who opted out is not written down, and the site gets no run to report on.
+        let quiet = claims.as_ref().is_some_and(|c| c.quiet);
+        let run = claims.as_ref().filter(|_| !quiet).map(|c| c.run.clone());
+        if let Some(r) = flow.recorder.as_ref().filter(|_| !quiet) {
             r.write_verify(&VerifyLine {
                 ts: now_ms,
                 stage: "verify",
@@ -438,6 +440,7 @@ fn test_reply(token: &str, error: Option<&'static str>, now_ms: u64) -> VerifyRe
         run: String::new(),
         iat_ms: now_ms,
         pass: true,
+        quiet: false,
     });
     reply
 }

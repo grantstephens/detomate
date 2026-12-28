@@ -2,9 +2,12 @@
 //! the stage-2 puzzle (`cli["hps"]`, injected by the service) with what the
 //! claimed device class can plausibly do. Rules: docs/contracts/modules.md, section 4.
 //!
+//! `hps` is timed from challenge issue to answer, so it includes page load and network time and is
+//! the conservative (low) reading.
+//!
 //! Known limits: a bot that claims a device class matching its real hardware (or one that
 //! hashes slowly on purpose) passes; the bands are wide. Only a rate *above* the band accuses:
-//! start-up and network time can only make the measured rate read low, never high.
+//! start-up and network time only make the measured rate read low.
 
 use detomate_core::Module;
 use detomate_proto::{

@@ -10,7 +10,11 @@ import { POOL_SIZE, readAsked, SCENES, SCENE_SIDE } from './glpool.js';
 
 const SPIN_MS = 20; // fixed duration of the timer-resolution probe
 const DEADLINE_MS = 30000; // overall limit for solving
+const HEAVY_DEADLINE_MS = 90000; // the memory-hard puzzle takes longer; its challenge lives 300 s
 const REQUEST_TIMEOUT_MS = 15000;
+const BUSY_RETRIES = 3; // a 429 changes nothing on the server: the same body is sent again
+const REFRESH_LEAD_MS = 60000; // a widget's note is renewed this long before it expires ...
+const REFRESH_MIN_MS = 300000; // ... but never sooner than this, whatever the client's clock says
 const PING_MAX = 6; // latency pings before the solve
 const PING_BUDGET_MS = 1200; // wall time after which no further ping starts
 const PING_SECOND_MAX_MS = 3000; // ...except the second ping, which is sent unless the first took longer than this
@@ -29,7 +33,7 @@ const HW_CHASE_KIB = [16, 64, 256, 1024];
 const HW_CHASE_WARM = 20000;
 const HW_CHASE_MAX = 400000;
 const MAX_RESTARTS = 2;
-const RESTARTABLE = ['bad_solution', 'expired', 'replayed'];
+const RESTARTABLE = ['bad_solution', 'expired', 'replayed', 'unknown_load']; // outside the interstitial
 
 class Failure extends Error {
   constructor(code) {
@@ -314,7 +318,52 @@ async function collectGlSignature(env, asked, worker) {
   }
 }
 
+/** Settle as `promise` does, or fail with `network` when it has not after `REQUEST_TIMEOUT_MS`. */
+function withTimeout(env, promise) {
+  return new Promise((resolve, reject) => {
+    const timer = env.setTimeout(() => reject(new Failure('network')), REQUEST_TIMEOUT_MS);
+    promise.then(resolve, reject).finally(() => env.clearTimeout(timer));
+  });
+}
+
+/** Load the WASM. A download that fails or stalls is `network`; anything else means this browser cannot run it. */
+const loadWasm = (env) =>
+  withTimeout(
+    env,
+    init().catch((e) => {
+      throw new Failure(e instanceof TypeError && typeof WebAssembly === 'object' ? 'network' : 'solver');
+    }),
+  );
+
+/**
+ * Whether the browser kept the pass cookie the answer set. Only an explicit `ok: false` says no: a proxy
+ * that does not expose the endpoint, or any failure, must not stop a visitor who passed.
+ */
+async function cookieKept(cfg, env) {
+  const ctl = new AbortController();
+  const timer = env.setTimeout(() => ctl.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await env.fetch(`${cfg.api}/api/pass`, { credentials: 'same-origin', cache: 'no-store', signal: ctl.signal });
+    return !res.ok || (await res.json()).ok !== false;
+  } catch (_e) {
+    return true;
+  } finally {
+    env.clearTimeout(timer);
+  }
+}
+
+/** `postOnce`, sent again after a `429` (every heavy slot taken, or the proxy's rate limit). */
 async function postJson(env, url, body, credentials) {
+  for (let n = 1; ; n++) {
+    const reply = await postOnce(env, url, body, credentials);
+    if (reply !== null) return reply;
+    if (n > BUSY_RETRIES) throw new Failure('busy');
+    await new Promise((r) => env.setTimeout(r, n * 1000));
+  }
+}
+
+/** The reply's JSON, or `null` for a `429`. */
+async function postOnce(env, url, body, credentials) {
   const ctl = new AbortController();
   const timer = env.setTimeout(() => ctl.abort(), REQUEST_TIMEOUT_MS);
   try {
@@ -326,6 +375,7 @@ async function postJson(env, url, body, credentials) {
       cache: 'no-store',
       signal: ctl.signal,
     });
+    if (res.status === 429) return null;
     let data = null;
     try {
       data = await res.json();
@@ -474,7 +524,7 @@ function solveInWorker(env, job) {
       w.terminate();
       settle(value);
     };
-    timer = env.setTimeout(() => done(reject, new Failure('timeout')), DEADLINE_MS);
+    timer = env.setTimeout(() => done(reject, new Failure('timeout')), job.mem === undefined ? DEADLINE_MS : HEAVY_DEADLINE_MS);
     w.onmessage = ({ data }) =>
       data && data.nonces && data.nonces.length === job.count
         ? done(resolve, Array.from(data.nonces))
@@ -513,7 +563,7 @@ async function attempt(cfg, env, ui) {
   if (ch.next !== 'probe') return ch;
 
   ui.stage('look');
-  const wasm = init();
+  const wasm = loadWasm(env);
   wasm.catch(() => {}); // surfaced when awaited below
   // Before the hidden request and the solve: no CPU contention, bracket unchanged.
   const rtts = isPath(ch.ping) ? await pingRtts(env, cfg.origin + ch.ping) : [];
@@ -714,7 +764,8 @@ function makeUi(cfg, env) {
       extra.textContent = 'Try again';
       extra.addEventListener('click', onRetry);
       el.parentNode.insertBefore(extra, el.nextSibling);
-      extra.focus();
+      // A widget must not pull the keyboard away from the host page's form.
+      if (cfg.mode === 'interstitial') extra.focus();
     },
   };
 }
@@ -741,6 +792,29 @@ function writeField(cfg, env, next) {
 }
 
 /**
+ * Check again shortly before the widget's note expires (`exp`, unix seconds), so the form never submits a
+ * stale one. Timers pause while a device sleeps, so a return to the page looks at the clock too.
+ */
+function refreshBefore(cfg, env, ui, exp) {
+  if (!Number.isFinite(exp)) return;
+  const wait = Math.max(REFRESH_MIN_MS, exp * 1000 - env.dateNow() - REFRESH_LEAD_MS);
+  if (!(wait < 2 ** 31)) return;
+  const due = env.dateNow() + wait;
+  const doc = env.document;
+  let timer;
+  const again = () => {
+    env.clearTimeout(timer);
+    doc.removeEventListener?.('visibilitychange', woke);
+    if (cfg.anchor.isConnected !== false) run(cfg, env, ui);
+  };
+  const woke = () => {
+    if (doc.visibilityState === 'visible' && env.dateNow() >= due) again();
+  };
+  timer = env.setTimeout(again, wait);
+  doc.addEventListener?.('visibilitychange', woke);
+}
+
+/**
  * Run the whole flow. Resolves to `pass`, `gate`, `refuse` or `failed` once the
  * outcome has been shown or acted on.
  * @param {{mode: string, ret: string, api: string, origin: string, field: string, anchor: ?Element}} cfg
@@ -752,6 +826,8 @@ export async function run(cfg, env, ui = makeUi(cfg, env)) {
   const interstitial = cfg.mode === 'interstitial';
   const again = () => (interstitial ? env.location.reload() : run(cfg, env, ui));
   if (!interstitial) ui.status('Checking your browser\u2026');
+  // Tells the watchdog in the check page's `b.js` that the modules loaded.
+  else globalThis.__detomate_started = true;
   for (let restarts = 0; ; restarts++) {
     let next;
     try {
@@ -763,7 +839,11 @@ export async function run(cfg, env, ui = makeUi(cfg, env)) {
       if (restartable && restarts < MAX_RESTARTS) continue;
       ui.stage('failed');
       ui.retry(
-        code === 'timeout' ? 'The check took too long.' : 'The check did not complete.',
+        code === 'timeout'
+          ? 'The check took too long.'
+          : code === 'solver'
+            ? 'This browser could not run the check. WebAssembly may be turned off or blocked.'
+            : 'The check did not complete.',
         again,
         code,
       );
@@ -775,6 +855,7 @@ export async function run(cfg, env, ui = makeUi(cfg, env)) {
       // blocked page and not a check that seems to be stuck.
       const heading = interstitial ? env.document.querySelector('h1') : null;
       if (heading) heading.textContent = 'Access not granted';
+      if (interstitial) env.document.title = 'Access not granted';
       // "It takes a few seconds and needs nothing from you" would be wrong under a refusal.
       const lead = interstitial ? env.document.querySelector('[class="lead"]') : null;
       if (lead) lead.remove();
@@ -797,14 +878,24 @@ export async function run(cfg, env, ui = makeUi(cfg, env)) {
       return 'gate';
     }
     if (interstitial) {
+      // Without the cookie the next request gets the check page again, for ever.
+      if (!(await cookieKept(cfg, env))) {
+        ui.stage('failed');
+        ui.retry('This site needs cookies. Allow them for this site, then try again.', again);
+        return 'failed';
+      }
       ui.stage('done');
       ui.status('Done. Continuing\u2026');
       // A beat with every step ticked, so a fast check is still seen to finish.
       await new Promise((r) => env.setTimeout(r, DONE_PAUSE_MS));
-      env.location.replace(isPath(cfg.ret) ? cfg.ret : '/');
+      const to = isPath(cfg.ret) ? cfg.ret : '/';
+      // A reload of the same address keeps its #fragment and lets the browser offer to resend a POST.
+      if (to === env.location.pathname + env.location.search) env.location.reload();
+      else env.location.replace(to);
     } else {
       writeField(cfg, env, next);
       ui.status('Verified.');
+      refreshBefore(cfg, env, ui, next.exp);
     }
     return 'pass';
   }
@@ -846,13 +937,14 @@ export function browserEnv(base) {
 }
 
 /**
- * Start from the `<script>` element that loaded `url` (an `import.meta.url`).
- * Does nothing outside a page that includes that script.
+ * Start from every `<script>` element that loaded `url` (an `import.meta.url`): a module runs once per
+ * URL, however many tags name it. Does nothing outside a page that includes that script.
  */
-export function autostart(url, mode) {
-  if (typeof document === 'undefined') return;
-  const el = Array.from(document.scripts).find((s) => s.src === url);
-  if (el) run(configFromScript(el, url, mode, document), browserEnv(url));
+export function autostart(url, mode, doc = globalThis.document, env) {
+  if (!doc) return;
+  for (const el of Array.from(doc.scripts)) {
+    if (el.src === url) run(configFromScript(el, url, mode, doc), env || browserEnv(url));
+  }
 }
 
 autostart(import.meta.url);

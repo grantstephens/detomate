@@ -556,7 +556,7 @@ async fn hosting_network_gets_an_interstitial_with_the_challenge() {
         format!("<link rel=\"stylesheet\" href=\"/__detomate/r/{load}/s.css\">"),
         format!("<link rel=\"icon\" href=\"/__detomate/r/{load}/f.ico\">"),
         format!("<noscript><meta http-equiv=\"refresh\" content=\"5;url=/__detomate/continue?l={load}&amp;r=%2Fpage%3Fx%3D1%26y%3D%3C2%3E\"></noscript>"),
-        "<main aria-live=\"polite\">".to_string(),
+        "<main>".to_string(),
         format!("<img src=\"/__detomate/r/{load}/i.gif\" width=\"1\" height=\"1\" alt=\"\">"),
         format!("<img src=\"/__detomate/hi/{load}\" width=\"1\" height=\"1\" alt=\"\" style=\"display:none\">"),
         format!("<script src=\"/__detomate/r/{load}/b.js\"></script>"),
@@ -669,7 +669,7 @@ async fn untrusted_peer_cannot_borrow_a_forwarded_identity() {
 }
 
 #[tokio::test]
-async fn gate_redirect_carries_a_verifiable_pass_note() {
+async fn gate_redirect_carries_a_gate_token_that_is_not_a_pass() {
     let env = Env::with_gates(SKIP_TO_GATE, GateSet::new(vec![Box::new(RedirectGate)]));
     let r = env
         .get(
@@ -692,10 +692,26 @@ async fn gate_redirect_carries_a_verifiable_pass_note() {
         .await
         .json();
     assert_eq!(
-        (v["ok"].clone(), v["band"].clone()),
-        (json!(true), json!(3))
+        (v["ok"].clone(), v["gate"].clone(), v["band"].clone()),
+        (json!(false), json!(true), json!(3))
     );
     assert_eq!(v["exp"], (T0 / 1000 + 300));
+
+    // Handed back as the pass cookie by the same client it opens nothing.
+    let cookie = format!("detomate_pass={note}");
+    let again = env
+        .get(
+            "/__detomate/check",
+            PROXY,
+            &[("x-forwarded-for", HOSTING_IP), ("cookie", &cookie)],
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::FOUND);
+    let asked = env
+        .get("/__detomate/api/pass", BROWSER, &[("cookie", &cookie)])
+        .await
+        .json();
+    assert_eq!(asked["ok"], false);
 
     let next = env
         .send(request(
@@ -742,7 +758,12 @@ async fn interstitial_flow_passes_and_sets_the_admission_cookie() {
         assert_eq!(r.header("content-type"), Some(ct));
         assert_eq!(r.header("cache-control"), Some("no-store"));
         match kind {
-            "js" => assert_eq!(r.text(), format!("window.__detomate_load=\"{load}\";")),
+            "js" => assert!(
+                r.text()
+                    .starts_with(&format!("window.__detomate_load=\"{load}\";")),
+                "{}",
+                r.text()
+            ),
             "gif" => {
                 assert!(r.body.starts_with(b"GIF89a\x01\x00\x01\x00") && r.body.ends_with(&[0x3b]))
             }
@@ -1202,17 +1223,16 @@ async fn record_mode_shows_what_the_server_injected() {
     assert_eq!(cli["clock_tz_consistency"]["srv_dt_ms"], 100);
     assert_eq!(cli["clock_tz_consistency"]["ts0"], 1);
     assert_eq!(cli["clock_tz_consistency"]["ts1"], 101);
-    assert!(
-        cli["resource_fetch_coherence"].is_null(),
-        "the widget has no sub-resource links, so it gets no html age: {cli}"
-    );
-    // The work the solver did (the last nonce plus one, derived by the server), over the 60 ms
-    // between the hidden hit and the answer.
+    // The load is a check page's, so it has an age even though the client called itself a widget.
+    assert_eq!(cli["resource_fetch_coherence"]["html_age_ms"], 100);
+    assert_eq!(lines[1]["src"], "interstitial");
+    // The work the solver did (the last nonce plus one, derived by the server), over the 100 ms
+    // from the challenge's issue to the answer.
     let hashes = cli["hash_rate_vs_device"]["hashes"].as_f64().unwrap();
     assert!(hashes >= 8.0);
     // Equal up to float rounding: which way the last digit falls depends on the (random) nonce count.
     let hps = cli["hash_rate_vs_device"]["hps"].as_f64().unwrap();
-    let want = hashes / (60.0 / 1000.0);
+    let want = hashes / (100.0 / 1000.0);
     assert!((hps - want).abs() <= want * 1e-9, "{hps} vs {want}");
 }
 
@@ -1917,7 +1937,8 @@ async fn the_heavy_answer_is_recorded_with_what_the_server_injected() {
     let cli = &lines[2]["cli"];
     // What the probe was scored on is scored again, with the heavy evidence added.
     assert_eq!(cli["clock_tz_consistency"]["ts1"], 101);
-    // The stage-2 rate is the work actually done over the 100 ms of the solve, and the work is
+    // The stage-2 rate is the work actually done over the 100 ms from issue to answer, and the
+    // work is
     // recorded next to it.
     let done = cli["hash_rate_vs_device"]["hashes"].as_f64().unwrap();
     assert!(done >= 1.0);
@@ -3521,7 +3542,10 @@ async fn an_opted_out_visit_is_evaluated_and_decided_but_never_written_down() {
         ))
         .await;
     assert_eq!(r.json()["next"], "pass", "{}", r.text());
-    // ...and nothing was written.
+    // ...and nothing was written, nor for a challenge that is left unanswered until it expires.
+    env.check("/page", &h).await.challenge();
+    env.advance(301_000);
+    env.check("/page", &h).await.challenge();
     assert_eq!(lines_so_far(&env).len(), 0);
     // The same flow without the header is recorded: the silence above is the header, not a broken recorder.
     env.check("/page", &[]).await.challenge();
@@ -3562,20 +3586,25 @@ async fn lines_carry_run_src_rel_decision_and_price_and_unanswered_challenges_ex
     let (passive, probe_line, heavy_line) = (mine[0], mine[1], mine[2]);
     let rel = passive["rel"].as_str().unwrap();
     let (version, hash) = rel.split_once('/').unwrap();
-    assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        version,
+        option_env!("DETOMATE_RELEASE")
+            .filter(|v| !v.is_empty())
+            .unwrap_or(env!("CARGO_PKG_VERSION"))
+    );
     assert!(
         hash.len() == 8 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
         "{rel}"
     );
     assert!(mine.iter().all(|l| l["rel"] == passive["rel"]));
-    // The passive line is the forward-auth check's; the answers come from the widget.
+    // The passive line is the forward-auth check's; the answers are of its check page.
     assert_eq!(
         (
             passive["src"].clone(),
             probe_line["src"].clone(),
             heavy_line["src"].clone()
         ),
-        (json!("guard"), json!("widget"), json!("widget"))
+        (json!("guard"), json!("interstitial"), json!("interstitial"))
     );
     assert_eq!(
         (
