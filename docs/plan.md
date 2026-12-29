@@ -449,3 +449,13 @@ dates show. No labelled person is among them, but only 27 of 340 labelled visits
 says little about false refusals yet. Calibration runs that finish the heavy puzzle would.
 - CSS `ActiveText` as an operating-system claim check: red on headless Chromium on Linux (measured). The value on a
   real Windows desktop is not measured; without it there is no rule.
+
+## Residential proxies in the widget checks (29 Dec)
+Matching the shadow record against the proxy's access log: of 88 home and mobile widget checks, 16 came from addresses
+that only ever called the API and never fetched a page or the widget. Seven of those passed (timezone against IP
+country, mostly with no graphics card, is 0.60: just under 0.64), eight started and never finished, one was challenged.
+The 72 that had loaded the page passed, except two that left within seconds. So "home network" counts need that join.
+
+**Built: `widget_frame`** (record only): the frame carries a signed stamp that `start` sends back; missing, forged,
+stale or from another network is bot evidence. Unknown until recorded: how these clients get the frame (a local cache
+is a guess), and how often a real visitor trips it.

@@ -16,6 +16,11 @@ pub const MAX_MODULE_BYTES: usize = 4096;
 /// Per module: `(name, keys a client may report, keys only the service injects)`.
 const SCHEMA: &[(&str, &[&str], &[&str])] = &[
     ("asn_geo_rdns", &[], &[]),
+    (
+        "widget_frame",
+        &[],
+        &["stamp", "age_ms", "same_ip", "same_asn"],
+    ),
     ("tls_ua_coherence", &[], &[]),
     ("hidden_url_timing", &[], &[]),
     ("resource_fetch_coherence", &[], &["html_age_ms"]),

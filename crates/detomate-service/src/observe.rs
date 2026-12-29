@@ -188,6 +188,8 @@ pub struct LoadObs {
     pub profile: Option<Profile>,
     /// The Turnstile-style widget this load belongs to, if it is one.
     pub site: Option<Arc<SiteVisit>>,
+    /// The `widget_frame` payload of a widget's load: what its `start` showed about the frame.
+    pub frame: serde_json::Map<String, serde_json::Value>,
     /// The load was served as a check page (`P/check`), not started by a widget.
     pub interstitial: bool,
 }
@@ -500,12 +502,19 @@ impl LoadStore {
 
     /// Mark `load` as a flow of a Turnstile-style widget. `false` if the load is unknown or
     /// expired.
-    pub fn set_site(&self, load: &str, site: Arc<SiteVisit>, now_ms: u64) -> bool {
+    pub fn set_site(
+        &self,
+        load: &str,
+        site: Arc<SiteVisit>,
+        frame: serde_json::Map<String, serde_json::Value>,
+        now_ms: u64,
+    ) -> bool {
         let mut inner = self.lock();
         let Some(obs) = inner.live_mut(load, now_ms) else {
             return false;
         };
         obs.site = Some(site);
+        obs.frame = frame;
         true
     }
 

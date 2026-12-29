@@ -1,14 +1,18 @@
 <svg viewBox="0 0 640 524" role="img" aria-labelledby="signals-t signals-d">
-<title id="signals-t">Twelve checks across three stages</title>
-<desc id="signals-d">Schematic of the twelve signal modules in three stages. Passive, what the server sees: network and ISP type, and TLS fingerprint against the claimed browser. Probe, what the browser reports: how page files are fetched, hash rate against claimed device, clock and time zone, hidden request timing, hardware (GPU, cores, ARM), page against worker graphics, random WebGL limits, and round-trip latency. Heavy, extra work and extra measurement, only if the visit still looks off: heavy puzzle rate against device, and upload speed against network.</desc>
+<title id="signals-t">Thirteen checks across three stages</title>
+<desc id="signals-d">Schematic of the thirteen signal modules in three stages. Passive, what the server sees: network and ISP type, TLS fingerprint against the claimed browser, and whether the widget's frame was loaded by the visitor who starts its check. Probe, what the browser reports: how page files are fetched, hash rate against claimed device, clock and time zone, hidden request timing, hardware (GPU, cores, ARM), page against worker graphics, random WebGL limits, and round-trip latency. Heavy, extra work and extra measurement, only if the visit still looks off: heavy puzzle rate against device, and upload speed against network.</desc>
 <rect x="8" y="10" width="624" height="106" rx="8" class="f-soft s-line" stroke-width="1.5"/>
 <text x="20" y="38" font-size="18" font-weight="700" class="f-text">Passive</text>
 <text x="112" y="38" font-size="16" class="f-muted">what the server sees</text>
-<rect x="20" y="58" width="292" height="44" rx="8" class="f-bg s-muted" stroke-width="1.5"/>
-<text x="166" y="86" font-size="16" text-anchor="middle" class="f-text">Network and ISP type</text>
-<rect x="328" y="58" width="292" height="44" rx="8" class="f-bg s-muted" stroke-width="1.5"/>
-<text x="474" y="77" font-size="16" text-anchor="middle" class="f-text">TLS fingerprint vs</text>
-<text x="474" y="95" font-size="16" text-anchor="middle" class="f-text">claimed browser</text>
+<rect x="20" y="58" width="190" height="44" rx="8" class="f-bg s-muted" stroke-width="1.5"/>
+<text x="115" y="77" font-size="16" text-anchor="middle" class="f-text">Network and</text>
+<text x="115" y="95" font-size="16" text-anchor="middle" class="f-text">ISP type</text>
+<rect x="225" y="58" width="190" height="44" rx="8" class="f-bg s-muted" stroke-width="1.5"/>
+<text x="320" y="77" font-size="16" text-anchor="middle" class="f-text">TLS fingerprint vs</text>
+<text x="320" y="95" font-size="16" text-anchor="middle" class="f-text">claimed browser</text>
+<rect x="430" y="58" width="190" height="44" rx="8" class="f-bg s-muted" stroke-width="1.5"/>
+<text x="525" y="77" font-size="16" text-anchor="middle" class="f-text">Widget frame vs</text>
+<text x="525" y="95" font-size="16" text-anchor="middle" class="f-text">check start</text>
 <rect x="8" y="128" width="624" height="268" rx="8" class="f-soft s-line" stroke-width="1.5"/>
 <text x="20" y="156" font-size="18" font-weight="700" class="f-text">Probe</text>
 <text x="84" y="156" font-size="16" class="f-muted">what the browser reports</text>

@@ -172,6 +172,9 @@ cap = 0.6
 # Weight 0.4, cap 0.6: it cannot refuse alone.
 [engine.modules.gl_signature]
 mode = "on"
+# Record only: not yet seen on real visitors.
+[engine.modules.widget_frame]
+mode = "record"
 
 # On, since 22 Dec: the transport gap. It is proxy evidence from 40 ms above the visitor's data centre's leg
 # to the origin, and BOT evidence (0.5, a 0.2 nat contribution) only from 150 ms above a data centre whose

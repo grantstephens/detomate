@@ -136,6 +136,8 @@ mode = "record"
 mode = "record"
 [engine.modules.gl_signature]
 mode = "record"
+[engine.modules.widget_frame]
+mode = "record"
 
 # With every module at zero weight every visitor passes at the probe and never reaches a gate; this
 # one is what would apply if they did. Nothing is ever blocked.

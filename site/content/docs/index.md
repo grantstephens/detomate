@@ -43,7 +43,7 @@ This site runs Detomate in record mode on its own visitors, to collect the data 
 
 | Part | Status |
 |---|---|
-| Service (`detomate-service`), twelve built-in modules, three stages, pass cookie, widget | Built and tested |
+| Service (`detomate-service`), thirteen built-in modules, three stages, pass cookie, widget | Built and tested |
 | Record mode, used to collect calibration data | Built; running on this site |
 | Weights, caps and thresholds | First guesses, not final |
 | Hardware and latency measurements | Built; on by default |

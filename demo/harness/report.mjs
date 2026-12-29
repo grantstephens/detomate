@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 const MODULES = {
   asn_geo_rdns: { w: 0.6, cap: 0.6, feed: 'proxy', silence: 0 },
   tls_ua_coherence: { w: 1.0, cap: 0.6, feed: 'bot', silence: 0 },
+  widget_frame: { w: 0.4, cap: 0.4, feed: 'bot', silence: 0 },
   resource_fetch_coherence: { w: 0.4, cap: 0.5, feed: 'bot', silence: 0 },
   hash_rate_vs_device: { w: 0.6, cap: 0.6, feed: 'bot', silence: 0.5 },
   clock_tz_consistency: { w: 0.5, cap: 0.5, feed: 'bot', silence: 0.5 },
@@ -23,7 +24,7 @@ const MODULES = {
   hardware_probes: { w: 0.6, cap: 0.6, feed: 'bot', silence: 0 },
   render_consistency: { w: 1.0, cap: 0.6, feed: 'bot', silence: 0 },
 };
-const PASSIVE = ['asn_geo_rdns', 'tls_ua_coherence'];
+const PASSIVE = ['asn_geo_rdns', 'tls_ua_coherence', 'widget_frame'];
 const HEAVY = ['heavy_rate_vs_probe', 'heavy_rate_vs_device', 'upload_vs_network']; // judged on heavy-stage lines
 const PRESETS = { relaxed: [0.45, 0.75], balanced: [0.4, 0.64], strict: [0.35, 0.57] };
 const MARGIN = 0.07; // Config::probe_margin: pass line from the probe stage on is low + MARGIN

@@ -15,6 +15,7 @@ pub mod render_consistency;
 pub mod resource_fetch_coherence;
 pub mod tls_ua_coherence;
 pub mod upload_vs_network;
+pub mod widget_frame;
 
 use detomate_core::Module;
 
@@ -50,5 +51,6 @@ pub fn all_with(origin: OriginRtt) -> Vec<Box<dyn Module>> {
         Box::new(hardware_probes::HardwareProbes::new()),
         Box::new(render_consistency::RenderConsistency::new()),
         Box::new(gl_signature::GlSignature::new()),
+        Box::new(widget_frame::WidgetFrame::new()),
     ]
 }
