@@ -151,6 +151,11 @@ pub struct NetCfg {
     /// last `-`; only the three or four capital letters are kept, as `Signals.colo`, and the rest
     /// (a per-request id) is dropped. Read only from a peer in `trusted_proxies`. Unset by default.
     pub colo_header: Option<String>,
+    /// Name of the header (for example `X-Edge-Http-Version`) in which a trusted proxy reports the
+    /// visitor's HTTP version. Recorded as `sig.http_version`; no module reads it. Unset by default.
+    pub http_version_header: Option<String>,
+    /// The same for the TLS version (for example `X-Edge-Tls-Version`), recorded as `sig.tls_version`.
+    pub tls_version_header: Option<String>,
     /// Whole milliseconds of round trip between the CDN (or proxy) and this origin, 0 to 5000;
     /// 0 (the default) when the client's connection ends at the origin. `latency_probe` subtracts
     /// it from the gap between the round trip the browser measures (which includes that leg) and
@@ -181,6 +186,8 @@ impl Default for NetCfg {
             header_allowlist: Vec::new(),
             client_rtt_header: None,
             colo_header: None,
+            http_version_header: None,
+            tls_version_header: None,
             client_quic_rtt_header: None,
             origin_rtt_ms: 0,
             origin_rtt_by_colo: std::collections::BTreeMap::new(),
@@ -508,6 +515,8 @@ impl Config {
             ("client_rtt_header", &self.net.client_rtt_header),
             ("client_quic_rtt_header", &self.net.client_quic_rtt_header),
             ("colo_header", &self.net.colo_header),
+            ("http_version_header", &self.net.http_version_header),
+            ("tls_version_header", &self.net.tls_version_header),
         ] {
             if let Some(h) = h
                 && http::HeaderName::from_bytes(h.as_bytes()).is_err()
@@ -560,6 +569,16 @@ impl Config {
             colo_header: self
                 .net
                 .colo_header
+                .as_ref()
+                .map(|h| h.to_ascii_lowercase()),
+            http_version_header: self
+                .net
+                .http_version_header
+                .as_ref()
+                .map(|h| h.to_ascii_lowercase()),
+            tls_version_header: self
+                .net
+                .tls_version_header
                 .as_ref()
                 .map(|h| h.to_ascii_lowercase()),
         })
