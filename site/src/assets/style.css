@@ -360,6 +360,11 @@ pre code {
   margin: 0 0 1rem;
 }
 
+.agent-line pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .codeblock pre {
   margin: 0;
   padding-right: 5.5rem;

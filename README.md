@@ -10,6 +10,16 @@ The name is *de-automate* run together: Detomate takes the advantage out of auto
 - **How it works:** <https://detomate.hub13.xyz/how-it-works/>
 - **Quickstart:** <https://detomate.hub13.xyz/docs/quickstart/>
 
+## Add it to your site
+
+Paste this into your coding agent:
+
+```text
+Add Detomate bot protection to my site. Read https://detomate.hub13.xyz/agents.md and follow it.
+```
+
+Or follow [the same instructions](https://detomate.hub13.xyz/agents.md) yourself: the published image, three small files and a form widget, watch-only until you say so.
+
 ## Status
 
 Early. The Rust core, the small and heavy proof-of-work puzzles, the standalone service, the browser client and twelve signal modules are built and tested. Thresholds and weights are not final: every module starts in record mode (measures, carries no weight) and is counted on real traffic before it gets any. The [roadmap](https://detomate.hub13.xyz/roadmap/) and [field notes](https://detomate.hub13.xyz/field-notes/) say what is measured, what is not and what did not work.
