@@ -8,7 +8,7 @@ order: 20
 
 # Quickstart
 
-Using a coding agent? Paste this into it. The [instructions it reads](/agents.md) set up the form widget with the published image, in watch-only mode.
+Using a coding agent? Paste this into it. The [instructions it reads](/agents.md) set up the form widget with the published image and block what fails the check.
 
 <div class="agent-line">
 

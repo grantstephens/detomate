@@ -18,7 +18,7 @@ Paste this into your coding agent:
 Add Detomate bot protection to my site. Read https://detomate.hub13.xyz/agents.md and follow it.
 ```
 
-Or follow [the same instructions](https://detomate.hub13.xyz/agents.md) yourself: the published image, three small files and a form widget, watch-only until you say so.
+Or follow [the same instructions](https://detomate.hub13.xyz/agents.md) yourself: the published image, three small files and a form widget that blocks what fails the check.
 
 ## Status
 

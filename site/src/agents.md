@@ -8,13 +8,14 @@ Facts about the project, generated with the site (version {{version}}). When som
 
 ## Add it to a site
 
-These steps add the check to a form (sign-up, contact, login, comment), in watch-only mode: nobody can be blocked until the owner says so. It works like Cloudflare Turnstile: a script tag, a hidden form field and one server-side call.
+These steps add the check to a form (sign-up, contact, login, comment), and enforces it: a submission that fails the check is refused. It works like Cloudflare Turnstile: a script tag, a hidden form field and one server-side call.
 
 ### Ask the owner first
 
 - A hostname for the service, such as `bots.example.org`, with a DNS record pointing at a Linux amd64 server that has Docker.
 - The hostnames of the site that will show the widget.
 - Which forms to protect.
+- How someone who is wrongly refused can reach them (an email address or a phone number).
 
 If that server already has a web server on ports 80 and 443, leave out the `caddy` service, publish the service on localhost only, and copy the path allow-list into the existing proxy (nginx example: {{url}}/docs/quickstart.md).
 
@@ -91,10 +92,13 @@ vpn_dir = "/app/net/vpn"
 sitekey = "forms"
 secret_env = "DETOMATE_SECRET"
 hostnames = ["example.org", "www.example.org"]   # the site(s) that show the widget
-shadow = true                                     # watch only: siteverify always succeeds
+shadow = false                                    # enforce: siteverify fails a refused visitor
 
 [heavy]
 upload_bytes = 0
+
+[engine]
+threshold = { explicit = { low = 0.4, high = 0.64 } }   # refuse at 0.64, as the project's test page does
 
 # Without "on" a module only measures and every visitor scores as unknown.
 [engine.modules.asn_geo_rdns]
@@ -161,17 +165,19 @@ curl -s https://bots.example.org/__detomate/turnstile/v0/siteverify \
 # {"success":true,"error-codes":[],...,"detomate":{"run":"...","would":"pass"}}
 ```
 
-- Accept the submission only if `success` is `true`. In watch mode it always is, for the right secret.
-- Log `detomate.would`: `pass`, `refuse`, `missing`, `invalid`, `expired` or `duplicate`. It says what enforcing would have done.
-- A token works once and lasts 300 seconds.
-- Give the call a short timeout and decide with the owner what happens if the service cannot be reached. While watching, accept the submission.
+- Accept the submission only if `success` is `true`. Otherwise refuse it on the server, with a message that asks the person to try again and gives the owner's contact.
+- A missing or empty field is a refusal too: the visitor has no JavaScript, or the check had not finished.
+- A token works once and lasts 300 seconds. Show the form again with a fresh widget after any failed submission.
+- Give the call a short timeout. If the service cannot be reached, refuse with "try again" unless the owner would rather let submissions through.
+- Log `success` and `detomate.would` (`pass`, `refuse`, `missing`, `invalid`, `expired` or `duplicate`), so refusals can be counted.
 
 ### 4. Verify, then hand over
 
-Load the form in a real browser, submit it, and confirm that the handler logs `would: pass`. Then tell the owner:
+Load the form in a real browser and submit it: it must be accepted. Submit it without the field (for example with `curl`): it must be refused. Then tell the owner:
 
-- It is watching only. To enforce, set `shadow = false`, run `docker compose restart detomate`, and keep a way to make contact for people who are refused.
-- Look at the `would` values from real traffic before enforcing. The false-positive rate is not yet measured to a useful bound.
+- It is blocking now. Real people can be refused, for instance on Windows without a graphics card (remote desktops, some virtual machines) or without JavaScript. The false-positive rate is not yet measured to a useful bound.
+- To stop blocking and only watch, set `shadow = true` and run `docker compose restart detomate`: `siteverify` then always succeeds and `detomate.would` says what it would have done.
+- Some automated browsers get through; this raises their cost, it does not stop all of them.
 - Nothing about visitors is written to disk with this configuration. Their browsers do contact the new hostname, so the site's privacy notice should mention the bot check.
 
 Other set-ups: replacing or running next to Turnstile ({{url}}/docs/turnstile.md), gating whole pages with nginx `auth_request` or Caddy `forward_auth` ({{url}}/docs/quickstart.md; exempt search crawlers, link previews and API clients, which cannot run the check), and every setting ({{url}}/docs/configuration.md).
