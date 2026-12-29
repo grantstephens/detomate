@@ -56,6 +56,8 @@ export function boot(win, env, url) {
     origin: api.origin,
     credentials: 'omit',
     anchor: null,
+    // The service signs when and to whom it served this document; it goes back with `start`.
+    stamp: doc.querySelector('meta[name="detomate-stamp"]')?.getAttribute('content') || undefined,
     turnstile: {
       sitekey: q.get('sitekey') || '',
       host: q.get('host') || '',

@@ -36,10 +36,10 @@ A line chart. x: automation score 0 to 1 (axis labels 0, 0.3, 0.5, 0.9, 1 only).
 
 ### `signals` (how-it-works; real module list; schematic)
 Three rows (stages) of chips, one chip per module, human wording, in this grouping:
-- Passive (the request itself): "Network and ISP type" (asn_geo_rdns), "TLS fingerprint vs claimed browser" (tls_ua_coherence).
+- Passive (the request itself): "Network and ISP type" (asn_geo_rdns), "TLS fingerprint vs claimed browser" (tls_ua_coherence), "Widget frame vs check start" (widget_frame).
 - Probe (a script in the browser): "How page files are fetched" (resource_fetch_coherence), "Hash rate vs claimed device" (hash_rate_vs_device), "Clock and time zone" (clock_tz_consistency), "Hidden request timing" (hidden_url_timing), "Hardware: GPU, cores, ARM" (hardware_probes), "Page vs worker graphics" (render_consistency), "Random WebGL limits" (gl_signature), "Round-trip latency" (latency_probe).
 - Heavy (only if it still looks off): "Heavy puzzle rate vs device" (heavy_rate_vs_device), "Upload speed vs network" (upload_vs_network).
-Each row has a label on the left ("Passive", "Probe", "Heavy") and a small caption ("what the server sees", "what the browser reports", "extra work, extra measurement"). Chips may wrap into two columns on a 640 wide viewBox. Title: "Twelve checks across three stages".
+Each row has a label on the left ("Passive", "Probe", "Heavy") and a small caption ("what the server sees", "what the browser reports", "extra work, extra measurement"). Chips may wrap into two columns on a 640 wide viewBox. Title: "Thirteen checks across three stages".
 
 ### `random` (how-it-works; real numbers)
 Two grids. Left: 25 small tiles (5 by 5), labelled "25 graphics limits"; this visit asks 8 of them (filled accent), of which 3 are outlined/marked as "always 3 from a set where real GPUs differ from software renderers". Right: 64 small tiles (8 by 8), labelled "64 test drawings"; this visit draws 2 (filled accent). A caption line under each: "8 asked per visit" and "2 drawn per visit". Below, one line: "The server picks fresh each visit, so a bot cannot know what it will be asked". Pick the highlighted tiles by hand to look random (not a pattern). Title: "Every visit gets different questions".

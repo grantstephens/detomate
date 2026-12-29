@@ -62,7 +62,7 @@ const RELEASE: &str = match option_env!("DETOMATE_RELEASE") {
 /// recorded was 3.5e6; a stalled hidden request can make any visitor read far faster.
 const SIZING_HPS_MAX: f64 = 5.0e6;
 /// Keys only the server may put into a module payload.
-const RESERVED_KEYS: [&str; 17] = [
+const RESERVED_KEYS: [&str; 21] = [
     "up_asked",
     "up_spent_ms",
     "up_budget_ms",
@@ -80,6 +80,10 @@ const RESERVED_KEYS: [&str; 17] = [
     "ms_adj",
     "rtt_ms",
     "detail",
+    "stamp",
+    "age_ms",
+    "same_ip",
+    "same_asn",
 ];
 /// Largest single upload chunk accepted, bytes.
 pub const UP_CHUNK_MAX: usize = 262_144;
@@ -648,13 +652,57 @@ impl Flow {
         })
     }
 
+    /// The stamp a widget frame served to this request carries to its `start`.
+    pub fn frame_stamp(
+        &self,
+        peer: PeerInfo,
+        headers: &HeaderMap,
+        now_ms: u64,
+    ) -> Result<String, ApiError> {
+        let sig = self.extract(peer, headers, now_ms);
+        self.tokens
+            .issue_stamp(now_ms, sig.ip.as_deref(), sig.asn)
+            .map_err(token_err)
+    }
+
+    /// The `widget_frame` payload of a widget's `start`.
+    fn check_frame(
+        &self,
+        stamp: Option<&str>,
+        sig: &Signals,
+        now_ms: u64,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        let mut out = serde_json::Map::new();
+        let opened = stamp.map(|s| {
+            self.tokens
+                .open_stamp(s, now_ms, sig.ip.as_deref(), sig.asn)
+        });
+        let state = match opened {
+            None => "missing",
+            Some(Err(_)) => "invalid",
+            Some(Ok(s)) => {
+                out.insert("age_ms".into(), json!(s.age_ms));
+                if let Some(same) = s.same_ip {
+                    out.insert("same_ip".into(), json!(same));
+                }
+                if let Some(same) = s.same_asn {
+                    out.insert("same_asn".into(), json!(same));
+                }
+                "ok"
+            }
+        };
+        out.insert("stamp".into(), json!(state));
+        out
+    }
+
     /// Widget entry: the passive stage, then a challenge. `site` is what a Turnstile-style widget
-    /// said about itself; its flow ends in a response token.
+    /// said about itself; its flow ends in a response token. `stamp` is what its frame was served.
     pub fn start(
         &self,
         peer: PeerInfo,
         headers: &HeaderMap,
         site: Option<SiteVisit>,
+        stamp: Option<&str>,
         now_ms: u64,
     ) -> Result<Next, ApiError> {
         self.flush_expired(now_ms);
@@ -666,7 +714,15 @@ impl Flow {
             quiet: self.no_record(peer, headers),
             site: site.as_deref().map(|s| s.sitekey.as_str()),
         };
-        let cli = BTreeMap::new();
+        let frame = match &site {
+            Some(_) => self.check_frame(stamp, &sig, now_ms),
+            None => serde_json::Map::new(),
+        };
+        let cli = if frame.is_empty() {
+            BTreeMap::new()
+        } else {
+            to_cli(BTreeMap::from([("widget_frame".to_owned(), frame.clone())]))
+        };
         let (scores, decision) = self.score(Stage::Passive, now_ms, &sig, &cli, true);
         self.count(&visit, Stage::Passive, &decision);
         let verdict = self.resolve(&visit, decision, &scores, &sig, true, now_ms)?;
@@ -682,7 +738,8 @@ impl Flow {
                 let track = (!visit.quiet).then_some(Src::Widget);
                 let probe = self.issue_probe(now_ms, scores.auto, track, None)?;
                 if let Some(site) = &site {
-                    self.loads.set_site(&probe.load, site.clone(), now_ms);
+                    self.loads
+                        .set_site(&probe.load, site.clone(), frame, now_ms);
                 }
                 self.record(&visit, &probe.load, &eval, Dec::Challenge, None);
                 Ok(Next::new(NextKind::Probe(probe)))
@@ -873,6 +930,9 @@ impl Flow {
         }
 
         payload::apply_profile(&mut payload, obs.profile.as_ref());
+        if !obs.frame.is_empty() {
+            payload.insert("widget_frame".into(), std::mem::take(&mut obs.frame));
+        }
         // A client that has to pay more needs what the heavy answer will be scored on.
         let kept = self.config.heavy.enabled.then(|| payload.clone());
         let cli = to_cli(payload);

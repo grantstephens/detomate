@@ -78,7 +78,7 @@ This is a small test, not a benchmark. The [field notes](/field-notes/) keep the
 
 ## What it looks at
 
-<!--fig:signals|Twelve checks across three stages. A check can be off, record-only (measured, no weight) or on.-->
+<!--fig:signals|Thirteen checks across three stages. A check can be off, record-only (measured, no weight) or on.-->
 
 - **Cost-based.** The price of the work follows the evidence rather than being flat.
 - **Measured, not guessed.** A new signal starts in record mode with zero weight and is counted on real traffic before it is given any. A rule change can be replayed over that traffic before it ships, to see who it would have refused. Several signals measure the machine rather than asking it.
@@ -88,7 +88,7 @@ This is a small test, not a benchmark. The [field notes](/field-notes/) keep the
 
 ## Status
 
-Detomate is early. The Rust core, the small and heavy puzzles, the standalone service, the browser client and twelve signal modules are built and tested. Thresholds and weights are not final. Every module on this site runs in record mode, which means it measures and never blocks, except on the one test page. Humans are under-represented in the data so far, and field notes say where that limits what we can claim. See the [roadmap](/roadmap/) and [field notes](/field-notes/).
+Detomate is early. The Rust core, the small and heavy puzzles, the standalone service, the browser client and thirteen signal modules are built and tested. Thresholds and weights are not final. Every module on this site runs in record mode, which means it measures and never blocks, except on the one test page. Humans are under-represented in the data so far, and field notes say where that limits what we can claim. See the [roadmap](/roadmap/) and [field notes](/field-notes/).
 
 No signal is foolproof and a determined attacker can get round any of them. Detomate aims to make each request cost more, and the cheapest route past it as expensive as possible. It does not prove a client is human.
 

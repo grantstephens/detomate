@@ -557,7 +557,7 @@ async function attempt(cfg, env, ui) {
       throw new Failure('bad_response');
     }
   } else {
-    ch = await postJson(env, `${cfg.api}/api/start`, { v: 1, turnstile: cfg.turnstile }, credentialsOf(cfg));
+    ch = await postJson(env, `${cfg.api}/api/start`, { v: 1, turnstile: cfg.turnstile, stamp: cfg.stamp }, credentialsOf(cfg));
   }
   ch = checkNext(ch);
   if (ch.next !== 'probe') return ch;
@@ -818,7 +818,7 @@ function refreshBefore(cfg, env, ui, exp) {
  * Run the whole flow. Resolves to `pass`, `gate`, `refuse` or `failed` once the
  * outcome has been shown or acted on.
  * @param {{mode: string, ret: string, api: string, origin: string, field: string, anchor: ?Element}} cfg
- *   frame.js adds `turnstile` (sent with `start`) and `reply` (takes over every terminal reply)
+ *   frame.js adds `turnstile` and `stamp` (both sent with `start`) and `reply` (takes over every terminal reply)
  * @param {object} env browser services (see `browserEnv`)
  * @param {object} [ui] status renderer to reuse (retries)
  */

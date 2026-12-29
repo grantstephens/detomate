@@ -105,7 +105,7 @@ Request (<= 16 KiB, else `too_large`):
 - `nonces`: JSON integers, each `< 2^53` (the solver counts up from 0, so they always are).
 - `s0`: base64url (no padding) of the UTF-8 bytes of a JSON object `{"<module name>": {payload...}, ...}` collected **before** solving. `signals_hash = SHA256(raw decoded s0 bytes)` and is the `signals_hash` of the puzzle (binds the solution to those signals; no canonicalisation needed because hashing is over the exact bytes).
 - `s1`: plain JSON object of the same shape, collected **after** solving (end-of-run values such as `ts1`, `p1`); not hashed. Per module, `s0[name]` and `s1[name]` are merged; a key present in both -> `bad_request`.
-- Reserved server-injected keys `hps`, `hashes`, `srv_dt_ms`, `html_age_ms`, `heavy_hps`, `srv_rtts`, `bytes`, `ms`, `cli_ms`, `chunks`, `ms_adj`, `rtt_ms`, `detail`, `up_asked`, `up_spent_ms`, `up_budget_ms`, `up_elsewhere` appearing anywhere in `s0`/`s1` -> `bad_request` (`hardware_probes.ms`, its own wall time, is let through). Unknown module names are dropped. Only the keys listed under "Payload schema" are kept of each module; the rest of a payload is dropped without an error, and a module whose kept payload is over 4096 bytes as JSON is dropped whole.
+- Reserved server-injected keys `stamp`, `age_ms`, `same_ip`, `same_asn`, `hps`, `hashes`, `srv_dt_ms`, `html_age_ms`, `heavy_hps`, `srv_rtts`, `bytes`, `ms`, `cli_ms`, `chunks`, `ms_adj`, `rtt_ms`, `detail`, `up_asked`, `up_spent_ms`, `up_budget_ms`, `up_elsewhere` appearing anywhere in `s0`/`s1` -> `bad_request` (`hardware_probes.ms`, its own wall time, is let through). Unknown module names are dropped. Only the keys listed under "Payload schema" are kept of each module; the rest of a payload is dropped without an error, and a module whose kept payload is over 4096 bytes as JSON is dropped whole.
 - There is no client-reported work count: the work done (`hashes`) is derived from the solved nonces (`Work::hashes`, the last nonce plus one) and injected next to `hps`.
 Server steps, in this order (each failure aborts with the stated error and changes nothing unless noted):
 1. Parse, size, `v`. 2. `loads.get(load)` else `unknown_load`. 3. `open_challenge`; `ctx != SHA256(load)` -> `bad_request`. 4. Decode `s0`, compute `signals_hash`. 5. `tokens.redeem(chal, signals_hash, nonces, now_ms)`: map `Expired -> expired`, `Replayed -> replayed`, PoW errors -> `bad_solution`, others -> `bad_request`. 6. Build `cli` (name -> MessagePack `Value` converted from JSON) and inject server keys:
@@ -178,6 +178,7 @@ A module is declared by name, so the keys of its payload are listed in `crates/d
 | `gl_signature` | `r` `page` `worker` (inside `page` and `worker` only `g` `s`, and inside those only the asked keys) | `asked` |
 | `hash_rate_vs_device` | none | `hps` `hashes` |
 | `resource_fetch_coherence` | none | `html_age_ms` |
+| `widget_frame` | none | `stamp` `age_ms` `same_ip` `same_asn` |
 | `heavy_rate_vs_device` | none | `heavy_hps` |
 | `upload_vs_network` | none | `bytes` `ms` `chunks` `cli_ms` `ms_adj` `rtt_ms` `detail` |
 | `asn_geo_rdns` `tls_ua_coherence` `hidden_url_timing` | none | none |

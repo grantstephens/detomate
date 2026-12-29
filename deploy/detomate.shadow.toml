@@ -175,3 +175,6 @@ mode = "on"
 # Record only: the upload test's bands are not verified yet.
 [engine.modules.upload_vs_network]
 mode = "record"
+# Record only: not yet seen on real visitors.
+[engine.modules.widget_frame]
+mode = "record"

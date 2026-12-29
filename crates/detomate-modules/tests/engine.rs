@@ -35,12 +35,12 @@ fn builtin_set_is_valid_unique_and_within_the_single_signal_bound() {
     let engine =
         Engine::new(config(Mode::On), detomate_modules::all()).expect("registry accepts all");
     let caps: Vec<f32> = engine.decls().map(|d| d.cap).collect();
-    assert_eq!(caps.len(), 12);
+    assert_eq!(caps.len(), 13);
     assert!(caps.iter().all(|c| *c <= 0.6), "{caps:?}");
 }
 
 #[test]
-fn an_unconfigured_engine_counts_every_module_but_the_upload_test() {
+fn an_unconfigured_engine_only_records_the_unverified_modules() {
     let cfg = Config::default();
     let engine = Engine::new(cfg.clone(), detomate_modules::all()).unwrap();
     let recorded: Vec<&str> = engine
@@ -48,7 +48,7 @@ fn an_unconfigured_engine_counts_every_module_but_the_upload_test() {
         .filter(|d| cfg.mode_of(&d.n) == Mode::Record)
         .map(|d| d.n.as_str())
         .collect();
-    assert_eq!(recorded, ["upload_vs_network"]);
+    assert_eq!(recorded, ["upload_vs_network", "widget_frame"]);
     let o = engine.evaluate(Stage::Passive, 0, &scraper(), &BTreeMap::new());
     assert!(o.scores.auto > cfg.high(), "{}", o.scores.auto);
 }
@@ -88,7 +88,7 @@ fn the_measurement_modules_move_nothing_for_classes_they_do_not_speak_for() {
     let with = Engine::new(config(Mode::On), detomate_modules::all()).unwrap();
     let mut base = detomate_modules::all();
     base.retain(|m| m.decl().n != "latency_probe" && m.decl().n != "upload_vs_network");
-    assert_eq!(base.len(), 10);
+    assert_eq!(base.len(), 11);
     // `config` names every module; the subset engine needs its own list.
     let mut cfg = config(Mode::On);
     cfg.modules.remove("latency_probe");

@@ -51,6 +51,7 @@ const TYP_CHALLENGE: &str = "chal";
 const TYP_PASS: &str = "pass";
 const TYP_GATE: &str = "gate";
 const TYP_RESPONSE: &str = "resp";
+const TYP_STAMP: &str = "stamp";
 const DOMAIN_RESPONSE: &[u8] = b"detomate/v1/response-sign";
 const DOMAIN_CHALLENGE: &[u8] = b"detomate/v1/challenge-sign";
 const DOMAIN_PASS: &[u8] = b"detomate/v1/pass-sign";
@@ -58,6 +59,8 @@ const DOMAIN_GATE: &[u8] = b"detomate/v1/gate-sign";
 const DOMAIN_HW: &[u8] = b"detomate/v1/hw-class";
 const DOMAIN_ASN: &[u8] = b"detomate/v1/asn-bind";
 const DOMAIN_LABEL: &[u8] = b"detomate/v1/label-sign";
+const DOMAIN_STAMP: &[u8] = b"detomate/v1/frame-stamp-sign";
+const DOMAIN_STAMP_IP: &[u8] = b"detomate/v1/frame-stamp-ip";
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -132,6 +135,26 @@ struct ResponseWire<C> {
     typ: String,
     v: u8,
     claims: C,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StampWire {
+    typ: String,
+    v: u8,
+    iat_ms: u64,
+    ip: Option<[u8; 16]>,
+    asn: Option<u32>,
+}
+
+/// How the request presenting a frame stamp compares with the one that fetched the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    /// Milliseconds since the frame was served.
+    pub age_ms: u64,
+    /// `None` when either request had no address.
+    pub same_ip: Option<bool>,
+    /// `None` when either request had no known network.
+    pub same_asn: Option<bool>,
 }
 
 /// What a response token (the answer of a Turnstile-style widget) vouches for.
@@ -548,6 +571,55 @@ impl TokenService {
     /// binding. Stable until the secret is rotated.
     pub fn asn_hash(&self, asn: Option<u32>) -> Result<[u8; 16], TokenError> {
         let mac = hmac(&*self.key(DOMAIN_ASN)?, &asn.unwrap_or(0).to_be_bytes());
+        let mut out = [0u8; 16];
+        out.copy_from_slice(&mac[..16]);
+        Ok(out)
+    }
+
+    /// Sign a widget frame stamp: when the frame was served, to which network and to which
+    /// address (kept only as a keyed hash).
+    pub fn issue_stamp(
+        &self,
+        iat_ms: u64,
+        ip: Option<&str>,
+        asn: Option<u32>,
+    ) -> Result<String, TokenError> {
+        let wire = StampWire {
+            typ: TYP_STAMP.into(),
+            v: PROTO_VERSION,
+            iat_ms,
+            ip: ip.map(|ip| self.stamp_ip(ip)).transpose()?,
+            asn,
+        };
+        seal(&*self.key(DOMAIN_STAMP)?, &wire)
+    }
+
+    /// Verify a frame stamp and compare it with the request that presents it. Stamps are not
+    /// single use and never expire: the caller judges the age.
+    pub fn open_stamp(
+        &self,
+        token: &str,
+        now_ms: u64,
+        ip: Option<&str>,
+        asn: Option<u32>,
+    ) -> Result<Stamp, TokenError> {
+        let w: StampWire = unseal(&*self.key(DOMAIN_STAMP)?, token)?;
+        if w.typ != TYP_STAMP {
+            return Err(TokenError::WrongType);
+        }
+        if w.v != PROTO_VERSION {
+            return Err(TokenError::UnsupportedVersion);
+        }
+        let ip = ip.map(|ip| self.stamp_ip(ip)).transpose()?;
+        Ok(Stamp {
+            age_ms: now_ms.saturating_sub(w.iat_ms),
+            same_ip: w.ip.zip(ip).map(|(a, b)| a == b),
+            same_asn: w.asn.zip(asn).map(|(a, b)| a == b),
+        })
+    }
+
+    fn stamp_ip(&self, ip: &str) -> Result<[u8; 16], TokenError> {
+        let mac = hmac(&*self.key(DOMAIN_STAMP_IP)?, ip.as_bytes());
         let mut out = [0u8; 16];
         out.copy_from_slice(&mac[..16]);
         Ok(out)

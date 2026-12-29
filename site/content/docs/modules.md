@@ -1,7 +1,7 @@
 ---
 title: Modules
-seo_title: "Detomate modules: the twelve bot-detection checks"
-description: "The twelve built-in Detomate modules, what each measures and concludes, and its default weight and cap."
+seo_title: "Detomate modules: the thirteen bot-detection checks"
+description: "The thirteen built-in Detomate modules, what each measures and concludes, and its default weight and cap."
 section: docs
 order: 40
 ---
@@ -24,6 +24,7 @@ When a module was expected to answer and did not, its **silence** setting decide
 |---|---|---|---|---|---|
 | `asn_geo_rdns` | passive | proxy, bot | 0.6 | 0.6 | ignore |
 | `tls_ua_coherence` | passive | bot | 1.0 | 0.6 | ignore |
+| `widget_frame` | passive | bot | 0.4 | 0.4 | ignore |
 | `resource_fetch_coherence` | probe | bot | 0.4 | 0.5 | ignore |
 | `hash_rate_vs_device` | probe | bot | 0.6 | 0.6 | mild |
 | `clock_tz_consistency` | probe | bot, proxy | 0.5 | 0.5 | mild |
@@ -35,7 +36,7 @@ When a module was expected to answer and did not, its **silence** setting decide
 | `heavy_rate_vs_device` | heavy | bot | 0.6 | 0.6 | ignore |
 | `upload_vs_network` | heavy | proxy, bot | 0.4 | 0.4 | ignore |
 
-Status: all twelve are built and tested. All but `upload_vs_network` are `on` by default, and the strengths below are unverified first guesses pending calibration on real traffic. The strengths quoted are the raw confidence between 0 and 1, before the weight.
+Status: all thirteen are built and tested. All but `upload_vs_network` and `widget_frame` are `on` by default, and the strengths below are unverified first guesses pending calibration on real traffic. The strengths quoted are the raw confidence between 0 and 1, before the weight.
 
 A note on stages: the passive stage sees only the request. The probe stage adds what the browser reports and the small puzzle. The heavy stage adds the memory-hard puzzle and the upload test.
 
@@ -64,6 +65,12 @@ A note on stages: the passive stage sees only the request. The probe stage adds 
 - A browser claim without SNI: 0.4.
 - A current browser on old TLS: 0.4.
 - A browser claim, HTTP/2 or 3 and TLS 1.3: human 0.2.
+
+## `widget_frame` (passive)
+
+**Measures** whether a [widget](/docs/turnstile/) check started from the frame it claims to run in. The service signs a note into every frame it serves (when, to which network, to which address as a keyed hash) and compares it with the request that starts the check. It says nothing about any other kind of visit. Automation that loads the frame normally, over the address it then calls from, passes.
+
+**Concludes** (the strongest finding applies): a note this service did not issue, bot 0.6; no note at all, 0.5; a frame fetched over a different network than the start, 0.5; a frame more than 60 s old, 0.4. A different address on the same network is recorded and not held against anyone. Record-only by default.
 
 ## `resource_fetch_coherence` (probe)
 
@@ -133,4 +140,4 @@ Third, a relayed connection: when the connect took 100 ms or more and longer tha
 
 ## Writing your own
 
-The modules are Rust types implementing the `Module` trait in `detomate-core`. The service runs exactly the twelve built-in modules above; running a custom one means changing the service's source. A loadable plugin interface is not built.
+The modules are Rust types implementing the `Module` trait in `detomate-core`. The service runs exactly the thirteen built-in modules above; running a custom one means changing the service's source. A loadable plugin interface is not built.

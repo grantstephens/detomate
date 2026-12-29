@@ -108,7 +108,7 @@ Each signal is a module with the same shape. A module is off, record-only (runs,
 - **Graphics signature:** the server picks, for each visit, 8 of 25 graphics limits (three from a set where real graphics cards differ from software renderers, five at random) and 2 of 64 small test drawings at random, and the browser reports them from the page and from a worker. Limits that match a software renderer (a graphics card made of CPU code) while the browser claims a real GPU are bot evidence. The random choice is the point: a tool that fakes one device cannot know which questions it will be asked, so it has to fake all of them. The drawing hashes are only recorded for now, to learn what real devices produce. Record-only on this site.
 - **Hardware probes:** the user agent's claim against runtime floating-point behaviour, the graphics renderer and memory access timing. These judge mismatches with the claim, never a fixed speed.
 
-<!--fig:signals|Every check, by the stage it runs in. All twelve are on or record-only according to the owner's configuration.-->
+<!--fig:signals|Every check, by the stage it runs in. All thirteen are on or record-only according to the owner's configuration.-->
 
 <!--fig:random|The graphics check asks different questions every visit: 8 of 25 limits and 2 of 64 drawings, chosen by the server.-->
 

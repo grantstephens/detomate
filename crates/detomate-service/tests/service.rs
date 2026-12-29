@@ -4469,6 +4469,85 @@ async fn outcome_checks_the_secret_the_run_and_the_word() {
     );
 }
 
+/// The stamp in a frame served to `ip`.
+async fn frame_stamp(env: &Env, ip: &str) -> String {
+    let r = env
+        .get(
+            "/__detomate/turnstile/v0/frame?sitekey=open&host=a.example",
+            ip,
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    r.text()
+        .split_once("<meta name=\"detomate-stamp\" content=\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(stamp, _)| stamp.to_owned())
+        .expect("the frame carries a stamp")
+}
+
+#[tokio::test]
+async fn a_widget_start_is_compared_with_the_frame_it_was_served() {
+    let env = Env::new(&with_record(&sites(PROBE_PASS)));
+    let stamp = frame_stamp(&env, HOME_IP).await;
+    env.advance(900);
+    let forged = format!("x{stamp}");
+    for (ip, sent) in [
+        (HOME_IP, Some(stamp.as_str())),
+        (HOSTING_IP, Some(stamp.as_str())),
+        (HOME_IP, None),
+        (HOME_IP, Some(forged.as_str())),
+    ] {
+        let mut body = json!({"v": 1, "turnstile": open_widget()});
+        if let Some(sent) = sent {
+            body["stamp"] = json!(sent);
+        }
+        assert_eq!(env.post(START, ip, &body).await.status, StatusCode::OK);
+    }
+    let lines = lines_so_far(&env);
+    let seen: Vec<&Value> = lines.iter().map(|l| &l["cli"]["widget_frame"]).collect();
+    assert_eq!(
+        seen,
+        [
+            &json!({"stamp": "ok", "age_ms": 900, "same_ip": true, "same_asn": true}),
+            &json!({"stamp": "ok", "age_ms": 900, "same_ip": false, "same_asn": false}),
+            &json!({"stamp": "missing"}),
+            &json!({"stamp": "invalid"}),
+        ]
+    );
+    assert_eq!(
+        reason_of(&lines[1], "widget_frame")["why"],
+        "frame was fetched over a different network"
+    );
+    // Recorded, not counted: the module is not switched on by default.
+    assert_eq!(reason_of(&lines[1], "widget_frame")["eff"], 0.0);
+}
+
+#[tokio::test]
+async fn the_frame_finding_of_start_stays_with_the_load() {
+    let env = Env::new(&with_record(&sites(PROBE_PASS)));
+    let stamp = frame_stamp(&env, BROWSER).await;
+    let body = json!({"v": 1, "turnstile": open_widget(), "stamp": stamp});
+    let probe = env.post(START, BROWSER, &body).await.json();
+    env.advance(50);
+    hit_hidden(&env, &probe).await;
+    env.advance(50);
+    // What a client says under the module's name is not believed.
+    let mut s1 = s1();
+    s1["widget_frame"] = json!({"other": 1});
+    let r = env
+        .post(ANSWER, BROWSER, &answer_body(&probe, "widget", &s0(), s1))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let lines = lines_so_far(&env);
+    assert_eq!(lines[1]["stage"], "probe");
+    assert_eq!(
+        lines[1]["cli"]["widget_frame"],
+        lines[0]["cli"]["widget_frame"]
+    );
+    assert_eq!(lines[1]["cli"]["widget_frame"]["stamp"], "ok");
+}
+
 #[tokio::test]
 async fn the_frame_is_served_only_for_a_sites_own_pages_and_only_they_may_embed_it() {
     let env = Env::new(&sites(PROBE_PASS));

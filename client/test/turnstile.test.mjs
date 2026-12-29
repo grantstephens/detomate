@@ -283,6 +283,9 @@ function frameRun(server, { referrer = 'https://forum.example/', ancestorOrigins
   const doc = new Doc();
   const line = doc.body.appendChild(new El('main')).appendChild(new El('p'));
   line.setAttribute('role', 'status');
+  const meta = doc.body.appendChild(new El('meta'));
+  meta.setAttribute('name', 'detomate-stamp');
+  meta.setAttribute('content', 'STAMP');
   const posted = [];
   const win = {
     document: { referrer },
@@ -293,7 +296,7 @@ function frameRun(server, { referrer = 'https://forum.example/', ancestorOrigins
   return { ...t, doc, posted, done: bootFrame(win, t.env, `${SERVICE}/__detomate/a/frame.js`) };
 }
 
-test('frame: sends the turnstile object with start and posts the token on pass', async () => {
+test('frame: sends the turnstile object and its stamp with start and posts the token on pass', async () => {
   const server = mockFetch({
     answers: [[200, heavyBody()]],
     heavies: [[200, { ...passBody(), response: 'TOK' }]],
@@ -303,6 +306,7 @@ test('frame: sends the turnstile object with start and posts the token on pass',
   assert.deepEqual(server.log[0].body, {
     v: 1,
     turnstile: { sitekey: 'pkcf', host: 'forum.example', action: 'login', cdata: '' },
+    stamp: 'STAMP',
   });
   assert.ok(server.log.every((e) => e.init.credentials !== 'same-origin'));
   assert.deepEqual(t.posted, [

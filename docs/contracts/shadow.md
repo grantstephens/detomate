@@ -40,7 +40,7 @@ Routes, under the service prefix `P`:
 | Route | |
 |---|---|
 | `GET P/turnstile/v0/api.js` | `api.js` from the assets dir. Cacheable for 5 min. No `Cross-Origin-Resource-Policy`. |
-| `GET P/turnstile/v0/frame?sitekey=&host=&id=&action=&cdata=` | The challenge document (HTML). `400` for an unknown sitekey or a `host` not in the site's list. Sends `Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors <https://host for each hostname>` (`http://` for `localhost`/`127.0.0.1`, any port: `http://localhost:*`), `no-store`, `Referrer-Policy: no-referrer`, no `X-Frame-Options`. |
+| `GET P/turnstile/v0/frame?sitekey=&host=&id=&action=&cdata=` | The challenge document (HTML). `400` for an unknown sitekey or a `host` not in the site's list. Sends `Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors <https://host for each hostname>` (`http://` for `localhost`/`127.0.0.1`, any port: `http://localhost:*`), `no-store`, `Referrer-Policy: no-referrer`, no `X-Frame-Options`. Its `<head>` carries `<meta name="detomate-stamp" content="<stamp>">` (below). |
 | `POST P/turnstile/v0/siteverify` | Form or JSON: `secret`, `response`, `remoteip` (ignored), `idempotency_key` (ignored). Always `200` JSON (except over-size body `413`). |
 | `POST P/turnstile/v0/outcome` | Form or JSON: `secret`, `run`, `outcome` = `real`\|`spam`. `200` JSON `{success, "error-codes"}`. |
 
@@ -58,6 +58,12 @@ Frame document body (fixed, C relies on it):
 Unknown sitekey / host not listed / bad field: `400 {"error":"bad_site"}`. Every *terminal* reply of that flow
 (`pass`, `gate`, `refuse`, from start, answer or heavy) carries `"response": "<token>"`, including refusals.
 The `next` value is what the engine would do; the token records it.
+
+**Frame stamp:** every served frame carries a fresh stamp: MAC'd with its own domain separation, holding the time, the
+client's ASN and a keyed hash of its address. `frame.js` sends it back as `"stamp"` next to `turnstile` in the
+`start` body. The service never refuses a start over it: it injects `cli["widget_frame"]` = `{stamp:
+"ok"|"missing"|"invalid", age_ms, same_ip, same_asn}` (the last three only with `ok`; `same_*` only when both requests
+had one) for module `widget_frame` (`docs/contracts/modules.md`, 14). A stamp is not single use.
 
 **Token:** opaque, <= 2048 chars, MAC'd with a key derived from the deployment secret (its own domain separation),
 holding sitekey, host, action, cdata, run, issue time, would (`pass`\|`refuse`; `gate` counts as `refuse`).
@@ -113,7 +119,7 @@ Modes, from the script's query string:
   `detomate_optout` is set. No callbacks, no fields.
 
 `frame.js` runs the existing widget flow of `loader.js` (same-origin to the service, `credentials: "omit"`), adding the
-`turnstile` object to `start`, and posts the token of whatever terminal reply arrives (`refuse` included). A failed flow
+`turnstile` object and the frame's `stamp` to `start`, and posts the token of whatever terminal reply arrives (`refuse` included). A failed flow
 posts `error`.
 
 ## 4. Deployment: one `shadow` instance

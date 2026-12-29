@@ -2,7 +2,7 @@
 
 Normative for `crates/detomate-modules`. Each module is one file `src/<name>.rs` exporting `pub struct <CamelName>` with `pub fn new() -> Self`, implementing `detomate_core::Module`. Shared helpers: `src/util.rs` (evidence/decl builders, payload readers) and `src/ua.rs` (user-agent classification). Scoring semantics: `docs/contracts/scoring.md`.
 
-**All thresholds and bands below are first guesses, held as named `const`s at the top of each file with a `// UNVERIFIED: recalibrate from record-mode data (M5)` comment.** A module absent from config is On if it is named in `detomate_core::DEFAULT_ON_MODULES` (every built-in but `upload_vs_network`) and Record otherwise, so a new module ships record-only until measured.
+**All thresholds and bands below are first guesses, held as named `const`s at the top of each file with a `// UNVERIFIED: recalibrate from record-mode data (M5)` comment.** A module absent from config is On if it is named in `detomate_core::DEFAULT_ON_MODULES` (every built-in but `upload_vs_network` and `widget_frame`) and Record otherwise, so a new module ships record-only until measured.
 
 ## Conventions
 - A module returns at most one `Evidence` per feed (`validate_output` rejects more). Where several sub-checks fire for one feed, return the **strongest** (highest `str`) and name it in `why`; if none fire but at least one check applied and passed, return the module's human-direction item; if nothing applied, `Neutral`.
@@ -162,6 +162,14 @@ Per-visit randomness: the server asks each visit for 8 of 25 WebGL parameters an
   3. Otherwise human `str 0.0` "WebGL readings measured" (a datapoint, no credit).
 - `val`: `{r, n, m, mm, asked_g, asked_s, g, s, ws}` (page parameters, page scene hashes, worker scene hashes: the record keeps them to build references later).
 - UNVERIFIED on real GPUs; hence the 5-reading minimum and `record`.
+
+## 14. `widget_frame` (passive; needs none; feeds `[Bot]`, weight 0.4, cap 0.4, silence `ignore`; inputs: `cli["widget_frame"]` **(svc)** = `{stamp, age_ms, same_ip, same_asn}`). Contract: `docs/contracts/shadow.md`, section 3.
+What the `start` of a widget flow showed about the frame it came from; kept with the load, so the probe and heavy stages see the same. Default mode `record`.
+- `cli` absent (not a widget flow) or `stamp` not one of the three words -> `CouldNotAsk`.
+- One item, feed `Bot`, the strongest applicable rule: `stamp = "invalid"` (0.6) "frame stamp not issued by this service"; `"missing"` (0.5) "started without its frame stamp"; `same_asn = false` (0.5) "frame was fetched over a different network"; `age_ms > 60000` (0.4) "frame was fetched long before the start". Otherwise `Neutral`.
+- `same_ip` alone is never counted (dual-stack and carrier address pools move a real visitor within one network).
+- `val`: `{age, ip}` (`age_ms`, `same_ip`; nil when unknown).
+- Known limits: automation that loads the frame normally over the address it calls from passes; a real visitor who presses "Try again" more than 60 s after the frame loaded reads as stale.
 
 ## Tests every module must have (real failure modes only)
 A module-level table test per rule above (each finding fires at its stated strength; boundary values on both sides), `Neutral`/`CouldNotAsk`/`NoAnswer` cases, human-direction case, all output passes `validate_output` against its own `decl()` (and `validate_decl`), and a no-panic test over hostile input (NaN, inf, i64::MIN/MAX, empty and 64 KiB strings, wrong-typed `cli` fields, `cli` not a map).

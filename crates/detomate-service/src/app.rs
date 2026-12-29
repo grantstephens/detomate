@@ -302,6 +302,8 @@ async fn start(
     struct Body {
         #[serde(default)]
         turnstile: Option<serde_json::Value>,
+        #[serde(default)]
+        stamp: Option<String>,
     }
     let run = async {
         let raw = read_body(&headers, body, MAX_SMALL_BYTES).await?;
@@ -310,7 +312,7 @@ async fn start(
             (Some(t), Some(object)) => Some(t.visit(object).ok_or(ApiError::BadSite)?),
             _ => None,
         };
-        f.start(peer, &headers, site, now)
+        f.start(peer, &headers, site, req.stamp.as_deref(), now)
     };
     match run.await {
         Ok(next) => json_reply(StatusCode::OK, &next),
@@ -731,6 +733,8 @@ struct FrameQuery {
 /// site may frame it. `frame.js` reads the rest of the query string itself.
 async fn frame(
     State(f): State<Arc<Flow>>,
+    ConnectInfo(peer): ConnectInfo<PeerInfo>,
+    headers: HeaderMap,
     query: Result<Query<FrameQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
     let site = query.ok().and_then(|Query(q)| {
@@ -746,12 +750,16 @@ async fn frame(
             "bad request",
         );
     };
+    let stamp = match f.frame_stamp(peer, &headers, f.now_ms()) {
+        Ok(stamp) => stamp,
+        Err(e) => return api_error(e),
+    };
     let p = f.prefix();
     let mut r = reply(
         StatusCode::OK,
         HTML,
         format!(
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Browser check</title></head>\n\
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"detomate-stamp\" content=\"{stamp}\"><title>Browser check</title></head>\n\
              <body><main><p role=\"status\" aria-live=\"polite\">Checking your browser…</p></main>\n\
              <script type=\"module\" src=\"{p}/a/frame.js\"></script></body></html>\n"
         ),

@@ -126,11 +126,11 @@ Each built-in module can be set under `[engine.modules.<name>]`:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `mode` | `on` (`record` for `upload_vs_network`) | `off`: not run. `record`: runs and is listed, but carries no weight. `on`: counts toward the scores. |
+| `mode` | `on` (`record` for `upload_vs_network` and `widget_frame`) | `off`: not run. `record`: runs and is listed, but carries no weight. `on`: counts toward the scores. |
 | `w` | the module's own weight | Weight override. Finite, not negative. |
 | `cap` | the module's own cap | Cap on one item's contribution, in nats. Finite, not negative, and never above 1.5. |
 
-A module with no entry is `on`, except `upload_vs_network`, which only records until it is verified on real traffic. New modules ship record-only. Set `mode = "record"` on any module you want to measure before it counts. The names, default weights and caps are on the [Modules](/docs/modules/) page. A name that is not a built-in module is reported at start-up and ignored.
+A module with no entry is `on`, except `upload_vs_network` and `widget_frame`, which only record until they are verified on real traffic. New modules ship record-only. Set `mode = "record"` on any module you want to measure before it counts. The names, default weights and caps are on the [Modules](/docs/modules/) page. A name that is not a built-in module is reported at start-up and ignored.
 
 About `block`: it acts only when a module that is `on` and declares strong silence gets no answer. None of the built-in modules declares strong silence, so with the built-in set `block` has no effect today.
 
@@ -227,6 +227,8 @@ mode = "record"
 [engine.modules.hardware_probes]
 mode = "record"
 [engine.modules.render_consistency]
+mode = "record"
+[engine.modules.widget_frame]
 mode = "record"
 
 [[gates]]
