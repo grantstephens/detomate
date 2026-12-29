@@ -25,6 +25,9 @@ vpn_dir = "/app/net/vpn"   # ships with lists; to add a licensed one, bind-mount
 # `latency_probe` (record mode below) turns it into the transport-gap datapoints.
 client_rtt_header = "X-Edge-Tcp-Rtt"
 client_quic_rtt_header = "X-Edge-Quic-Rtt"
+# The visitor's HTTP and TLS versions, from the same rule. Recorded only: no module reads them.
+http_version_header = "X-Edge-Http-Version"
+tls_version_header = "X-Edge-Tls-Version"
 # The Cloudflare data centre (the letters after the last "-" of CF-Ray, for example LHR) is recorded as
 # `sig.colo`, never the ray id: the Cloudflare-to-origin round trip depends on it, so the transport gap has
 # to be judged per data centre.

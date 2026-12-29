@@ -103,6 +103,15 @@ pub struct Signals {
     /// Absent in older lines and without `net.colo_header`.
     #[serde(default)]
     pub colo: Option<String>,
+    /// The HTTP version of the visitor's connection to the CDN (`HTTP/1.1`, `HTTP/2`, ...), from a
+    /// trusted proxy's header. Recorded only: no module reads it. Absent in older lines and without
+    /// `net.http_version_header`.
+    #[serde(default)]
+    pub http_version: Option<String>,
+    /// The TLS version of the same connection (`TLSv1.3`, ...). Recorded only, like `http_version`;
+    /// needs `net.tls_version_header`.
+    #[serde(default)]
+    pub tls_version: Option<String>,
     /// Reverse DNS name.
     #[serde(default)]
     pub ptr: Option<String>,

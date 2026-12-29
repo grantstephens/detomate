@@ -540,7 +540,7 @@ const denied = [
 
 // ---------------------------------------------------------------- (i) the CDN's client round-trip headers reach the service
 {
-  const RTT = { 'X-Edge-Tcp-Rtt': '42', 'X-Edge-Quic-Rtt': '57', 'X-Forwarded-For': '198.51.100.230' };
+  const RTT = { 'X-Edge-Tcp-Rtt': '42', 'X-Edge-Quic-Rtt': '57', 'X-Edge-Http-Version': 'HTTP/2', 'X-Edge-Tls-Version': 'TLSv1.3', 'X-Forwarded-For': '198.51.100.230' };
   const post = { 'Content-Type': 'application/json' };
   const cases = [
     ['mirror (a page view)', () => site({ path: '/docs/', headers: RTT }), '/__detomate/check'],
@@ -562,7 +562,7 @@ const denied = [
   for (const [name, action, url] of cases) {
     const { log } = await upstreamAfter(action, 250);
     const h = log[0]?.headers || {};
-    check(`(i) ${name}: both RTT headers reach the service`, log.length === 1 && log[0].url === url && h['x-edge-tcp-rtt'] === '42' && h['x-edge-quic-rtt'] === '57', JSON.stringify({ n: log.length, u: log[0]?.url, t: h['x-edge-tcp-rtt'], q: h['x-edge-quic-rtt'] }));
+    check(`(i) ${name}: the CDN's headers reach the service`, log.length === 1 && log[0].url === url && h['x-edge-tcp-rtt'] === '42' && h['x-edge-quic-rtt'] === '57' && h['x-edge-http-version'] === 'HTTP/2' && h['x-edge-tls-version'] === 'TLSv1.3', JSON.stringify({ n: log.length, u: log[0]?.url, t: h['x-edge-tcp-rtt'], q: h['x-edge-quic-rtt'], hv: h['x-edge-http-version'], tv: h['x-edge-tls-version'] }));
   }
   // The guard's auth subrequest and its challenge-render call (two calls to /__guard/check).
   const chal = await upstreamAfter(() => site({ path: '/block-test/', headers: { ...RTT, 'X-Test-Guard': 'challenge' } }));

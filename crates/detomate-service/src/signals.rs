@@ -39,6 +39,10 @@ pub struct EdgeConfig {
     pub client_quic_rtt_header: Option<String>,
     /// Lower-case header whose last `-` suffix is the CDN data centre code (`CF-Ray`). Trusted peer only.
     pub colo_header: Option<String>,
+    /// Lower-case header holding the visitor's HTTP version. Trusted peer only.
+    pub http_version_header: Option<String>,
+    /// Lower-case header holding the visitor's TLS version. Trusted peer only.
+    pub tls_version_header: Option<String>,
 }
 
 /// What the HTTP layer knows about one request.
@@ -159,6 +163,16 @@ pub fn extract(cfg: &EdgeConfig, req: &RequestMeta<'_>, asn: &dyn AsnDb) -> Extr
         .then(|| colo_from_header(cfg, req.headers))
         .flatten();
 
+    // What the visitor's connection to the CDN spoke, as the CDN reported it.
+    if peer_trusted {
+        signals.http_version = one_of(
+            cfg.http_version_header.as_ref(),
+            req.headers,
+            &HTTP_VERSIONS,
+        );
+        signals.tls_version = one_of(cfg.tls_version_header.as_ref(), req.headers, &TLS_VERSIONS);
+    }
+
     signals.ip = Some(client_ip.to_string());
     signals.ua = req
         .headers
@@ -170,6 +184,8 @@ pub fn extract(cfg: &EdgeConfig, req: &RequestMeta<'_>, asn: &dyn AsnDb) -> Extr
             || cfg.client_rtt_header.as_deref() == Some(name.as_str())
             || cfg.client_quic_rtt_header.as_deref() == Some(name.as_str())
             || cfg.colo_header.as_deref() == Some(name.as_str())
+            || cfg.http_version_header.as_deref() == Some(name.as_str())
+            || cfg.tls_version_header.as_deref() == Some(name.as_str())
             || signals.hdr.contains_key(&name)
         {
             continue;
@@ -216,6 +232,18 @@ fn client_rtt_from_headers(cfg: &EdgeConfig, headers: &HeaderMap) -> Option<u32>
             let ms = rtt_header_ms(single(headers, name)?)?;
             Some(ms * 1000)
         })
+}
+
+const HTTP_VERSIONS: [&str; 5] = ["HTTP/1.0", "HTTP/1.1", "HTTP/2", "HTTP/2.0", "HTTP/3"];
+const TLS_VERSIONS: [&str; 4] = ["TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3"];
+
+/// The header's value if it is one of the known ones, so nothing else a client types is stored.
+fn one_of(name: Option<&String>, headers: &HeaderMap, known: &[&str]) -> Option<String> {
+    let value = single(headers, name?)?.as_bytes();
+    known
+        .iter()
+        .find(|k| k.as_bytes() == value)
+        .map(|k| (*k).to_owned())
 }
 
 /// The data centre code of a `CF-Ray`-style value (`8a1b2c3d4e5f6071-LHR`): the three or four ASCII
@@ -1092,6 +1120,31 @@ mod tests {
                 ]
             ),
             Some(44_000)
+        );
+    }
+
+    #[test]
+    fn protocol_versions_are_read_from_a_trusted_peer_and_only_known_values_kept() {
+        let c = EdgeConfig {
+            http_version_header: Some("x-edge-http-version".into()),
+            tls_version_header: Some("x-edge-tls-version".into()),
+            header_allowlist: vec!["x-edge-http-version".into()],
+            ..cfg(NetModeCfg::Direct)
+        };
+        let versions = |peer: &str, http: &[u8], tls: &[u8]| {
+            let h = hm(&[("x-edge-http-version", http), ("x-edge-tls-version", tls)]);
+            let s = run(&c, peer, &h, None).signals;
+            assert!(s.hdr.is_empty(), "not copied around the check: {:?}", s.hdr);
+            (s.http_version, s.tls_version)
+        };
+        assert_eq!(
+            versions("10.0.0.5", b"HTTP/1.1", b"TLSv1.3"),
+            (Some("HTTP/1.1".into()), Some("TLSv1.3".into()))
+        );
+        assert_eq!(versions("10.0.0.5", b"HTTP/9 <x>", b"none"), (None, None));
+        assert_eq!(
+            versions("198.51.100.7", b"HTTP/2", b"TLSv1.2"),
+            (None, None)
         );
     }
 

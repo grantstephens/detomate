@@ -23,8 +23,16 @@ A **Request Header Transform Rule** (Rules > Transform Rules > Modify Request He
 | Then: second header, operation | **Set dynamic** |
 | Header name | `X-Edge-Quic-Rtt` |
 | Value | `to_string(cf.timings.client_quic_rtt_msec)` |
+| Then: third header, operation | **Set dynamic** |
+| Header name | `X-Edge-Http-Version` |
+| Value | `http.request.version` |
+| Then: fourth header, operation | **Set dynamic** |
+| Header name | `X-Edge-Tls-Version` |
+| Value | `cf.tls_version` |
 
-Both headers use **Set**, never "Add": Set replaces any header of that name the visitor sent. Keep the
+The last two are optional and only recorded (`sig.http_version`, `sig.tls_version`); no module reads them.
+
+Every header here uses **Set**, never "Add": Set replaces any header of that name the visitor sent. Keep the
 expression at `true`; a narrower expression leaves the requests it does not match carrying whatever
 the visitor typed (see "Trust" below).
 
@@ -56,6 +64,14 @@ Token permission: `Zone Transform Rules Write`.
           "X-Edge-Quic-Rtt": {
             "operation": "set",
             "expression": "to_string(cf.timings.client_quic_rtt_msec)"
+          },
+          "X-Edge-Http-Version": {
+            "operation": "set",
+            "expression": "http.request.version"
+          },
+          "X-Edge-Tls-Version": {
+            "operation": "set",
+            "expression": "cf.tls_version"
           }
         }
       }
@@ -72,6 +88,8 @@ In the service config (`[net]`), both keys off by default:
 [net]
 client_rtt_header      = "X-Edge-Tcp-Rtt"
 client_quic_rtt_header = "X-Edge-Quic-Rtt"   # optional
+http_version_header    = "X-Edge-Http-Version"   # optional, recorded only
+tls_version_header     = "X-Edge-Tls-Version"    # optional, recorded only
 # CDN-to-origin round trip in ms, if you know it (see "origin_rtt_ms" below).
 # origin_rtt_ms = 0
 ```
