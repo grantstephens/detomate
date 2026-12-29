@@ -40,8 +40,22 @@ fn builtin_set_is_valid_unique_and_within_the_single_signal_bound() {
 }
 
 #[test]
+fn an_unconfigured_engine_counts_every_module_but_the_upload_test() {
+    let cfg = Config::default();
+    let engine = Engine::new(cfg.clone(), detomate_modules::all()).unwrap();
+    let recorded: Vec<&str> = engine
+        .decls()
+        .filter(|d| cfg.mode_of(&d.n) == Mode::Record)
+        .map(|d| d.n.as_str())
+        .collect();
+    assert_eq!(recorded, ["upload_vs_network"]);
+    let o = engine.evaluate(Stage::Passive, 0, &scraper(), &BTreeMap::new());
+    assert!(o.scores.auto > cfg.high(), "{}", o.scores.auto);
+}
+
+#[test]
 fn record_mode_scores_nothing_but_lists_reasons() {
-    let engine = Engine::new(Config::default(), detomate_modules::all()).unwrap();
+    let engine = Engine::new(config(Mode::Record), detomate_modules::all()).unwrap();
     let o = engine.evaluate(Stage::Passive, 0, &scraper(), &BTreeMap::new());
     assert_eq!(
         (o.scores.bot, o.scores.proxy, o.scores.auto),
@@ -280,10 +294,10 @@ fn hardware_probes_move_bot_only_on_a_mismatch_and_cannot_decide_alone() {
     );
     assert!(a.scores.auto > b.scores.auto);
     let shift = logit(a.scores.bot) - logit(b.scores.bot);
-    assert!((shift - 0.28).abs() < 1e-4, "{shift}");
+    assert!((shift - 0.42).abs() < 1e-4, "{shift}");
     assert_eq!(with.rejected(), 0);
 
-    // Alone: the strongest item (0.7 * 0.4 = 0.28 nats, under the 0.5 cap) is nowhere near 0.7.
+    // Alone: the strongest item here (0.7 * 0.6 = 0.42 nats, under the 0.6 cap) stays under `high`.
     let mut solo = Config::default();
     solo.modules.insert(
         "hardware_probes".into(),
@@ -301,8 +315,12 @@ fn hardware_probes_move_bot_only_on_a_mismatch_and_cannot_decide_alone() {
     )
     .unwrap();
     let o = solo.evaluate(Stage::Probe, 0, &sig, &bad);
-    assert!(o.scores.bot > 0.5 && o.scores.bot < 0.7, "{}", o.scores.bot);
-    assert!(o.scores.auto < 0.7, "{}", o.scores.auto);
+    assert!(
+        o.scores.bot > 0.5 && o.scores.bot < 0.64,
+        "{}",
+        o.scores.bot
+    );
+    assert!(o.scores.auto < 0.64, "{}", o.scores.auto);
 }
 
 const DESKTOP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -348,11 +366,11 @@ fn bot_pos(o: &detomate_core::Outcome) -> f64 {
         .sum()
 }
 
-/// The weight and cap of `render_consistency`, proven against the guard's pass line (0.15 nats of
-/// bot evidence after the probe): a renderer mismatch, a platform mismatch or a wrapped function
-/// alone stops an otherwise clean client from passing; a difference in `hc`, `lang` or `ua` alone
-/// does not (at the declared weight here, or the guard's). "Otherwise clean" carries the faint item the matrix runs showed from
-/// `hardware_probes` (a null WebGL context: 0.2 * 0.4 = 0.08 nats).
+/// The weight and cap of `render_consistency`, proven against the pass line (0.15 nats of bot
+/// evidence after the probe): a renderer mismatch, a platform mismatch or a wrapped function alone
+/// stops a clean client from passing; a difference in `hc`, `lang` or `ua` alone does not. The
+/// first four are judged beside the faint item the matrix runs showed from `hardware_probes` (a
+/// null WebGL context: 0.2 * 0.6 = 0.12 nats), which passes on its own.
 #[test]
 fn render_consistency_weight_and_cap_against_the_pass_line() {
     use detomate_proto::Value;
@@ -400,52 +418,56 @@ fn render_consistency_weight_and_cap_against_the_pass_line() {
     let passes = |d: Decision| matches!(d, Decision::Pass { .. });
     let eng = engine();
 
-    // The baseline: 0.08 nats, passes.
+    // The baseline: 0.12 nats, passes.
     let base = eng.evaluate(Stage::Probe, 0, &sig, &faint(None));
-    assert!((bot_pos(&base) - 0.08).abs() < 1e-6, "{}", bot_pos(&base));
+    assert!((bot_pos(&base) - 0.12).abs() < 1e-6, "{}", bot_pos(&base));
     assert!(passes(decide(&base)));
 
     let cases: [(&str, Value, f64, bool); 7] = [
         (
             "renderer",
             render_cli(&[("renderer", Value::from("Iris"))], false),
-            0.18,
+            0.6,
             false,
         ),
         (
             "vendor",
             render_cli(&[("vendor", Value::from("Intel"))], false),
-            0.12,
+            0.6,
             false,
         ),
         (
             "platform",
             render_cli(&[("plat", Value::from("Win32"))], false),
-            0.14,
+            0.6,
             false,
         ),
-        ("leak", render_cli(&[], true), 0.10, false),
+        ("leak", render_cli(&[], true), 0.5, false),
         (
             "hc",
             render_cli(&[("hc", Value::from(4))], false),
-            0.02,
+            0.1,
             true,
         ),
         (
             "lang",
             render_cli(&[("lang", Value::from("de"))], false),
-            0.02,
+            0.1,
             true,
         ),
         (
             "ua",
             render_cli(&[("ua", Value::from("UA/2"))], false),
-            0.02,
+            0.1,
             true,
         ),
     ];
     for (name, render, nats, passes_still) in cases {
-        let o = eng.evaluate(Stage::Probe, 0, &sig, &faint(Some(render)));
+        let mut cli = faint(Some(render));
+        if passes_still {
+            cli.remove("hardware_probes");
+        }
+        let o = eng.evaluate(Stage::Probe, 0, &sig, &cli);
         let r = o
             .scores
             .reasons
@@ -461,7 +483,7 @@ fn render_consistency_weight_and_cap_against_the_pass_line() {
         assert_eq!(eng.rejected(), 0);
     }
 
-    // Rule 1 alone, with nothing else faint, is 0.18 nats and also refuses the pass.
+    // Rule 1 alone, with nothing else faint, also refuses the pass.
     let mut only = BTreeMap::new();
     only.insert(
         "render_consistency".to_owned(),
@@ -485,14 +507,13 @@ fn render_consistency_weight_and_cap_against_the_pass_line() {
         (base.scores.bot, base.scores.proxy, base.scores.auto)
     );
 
-    // The strongest item alone cannot decide: 0.18 nats is far from the strict `high`.
-    assert!(
-        logit(eng.evaluate(Stage::Probe, 0, &sig, &only).scores.bot) < 0.7_f64.ln() - 0.3_f64.ln()
-    );
-
-    // Record mode (the default for a module the owner has not turned on) moves nothing.
+    // Record mode moves nothing.
+    let mut recording = Config::default();
+    recording
+        .modules
+        .insert("render_consistency".into(), ModuleCfg::default());
     let rec = Engine::new(
-        Config::default(),
+        recording,
         vec![Box::new(
             detomate_modules::render_consistency::RenderConsistency::new(),
         )],

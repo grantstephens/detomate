@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 // silence factor: decl.silence ignore=0, mild=0.5, strong=1.0.
 const MODULES = {
   asn_geo_rdns: { w: 0.6, cap: 0.6, feed: 'proxy', silence: 0 },
-  tls_ua_coherence: { w: 0.4, cap: 0.5, feed: 'bot', silence: 0 },
+  tls_ua_coherence: { w: 1.0, cap: 0.6, feed: 'bot', silence: 0 },
   resource_fetch_coherence: { w: 0.4, cap: 0.5, feed: 'bot', silence: 0 },
   hash_rate_vs_device: { w: 0.6, cap: 0.6, feed: 'bot', silence: 0.5 },
   clock_tz_consistency: { w: 0.5, cap: 0.5, feed: 'bot', silence: 0.5 },
@@ -20,12 +20,12 @@ const MODULES = {
   heavy_rate_vs_device: { w: 0.6, cap: 0.6, feed: 'bot', silence: 0 },
   latency_probe: { w: 0.4, cap: 0.4, feed: 'proxy', silence: 0 },
   upload_vs_network: { w: 0.4, cap: 0.4, feed: 'proxy', silence: 0 },
-  hardware_probes: { w: 0.4, cap: 0.5, feed: 'bot', silence: 0 },
-  render_consistency: { w: 0.2, cap: 0.2, feed: 'bot', silence: 0 },
+  hardware_probes: { w: 0.6, cap: 0.6, feed: 'bot', silence: 0 },
+  render_consistency: { w: 1.0, cap: 0.6, feed: 'bot', silence: 0 },
 };
 const PASSIVE = ['asn_geo_rdns', 'tls_ua_coherence'];
 const HEAVY = ['heavy_rate_vs_probe', 'heavy_rate_vs_device', 'upload_vs_network']; // judged on heavy-stage lines
-const PRESETS = { relaxed: [0.45, 0.9], balanced: [0.4, 0.8], strict: [0.35, 0.7] };
+const PRESETS = { relaxed: [0.45, 0.75], balanced: [0.4, 0.64], strict: [0.35, 0.57] };
 const MARGIN = 0.07; // Config::probe_margin: pass line from the probe stage on is low + MARGIN
 const K = 0.5, B0 = 0.5; // docs/contracts/scoring.md proxy context
 
@@ -75,7 +75,7 @@ function selftest() {
   const hrep = buildReport([{ stage: 'probe', label: 'c', scores: { reasons: [hw] }, cli: {} }]);
   assert.ok(/\| c \| 255 \(1\) \| 0% \| ANGLE \(NVIDIA\) \| 1\.60 \[1\.60 \.\. 1\.60\] \(1\) \| 8\.80 \[8\.80 \.\. 8\.80\] \(1\) \| 5\.50 \[5\.50 \.\. 5\.50\] \(1\) \|/.test(hrep), hrep);
   const rcm = { m: 'render_consistency', dir: 'bot', str: 0.9, why: 'WebGL renderer differs between the page and a worker', feed: 'bot', val: { page_renderer: 'Intel Iris', worker_renderer: 'SwiftShader', leak: false, worker: true, mismatch: 'renderer' } };
-  assert.ok(Math.abs(project([rcm]) - sigma(0.18)) < 1e-9, `render_consistency projects at 0.9 * 0.2 nats, got ${project([rcm])}`);
+  assert.ok(Math.abs(project([rcm]) - sigma(0.6)) < 1e-9, `render_consistency projects at its 0.6 cap, got ${project([rcm])}`);
   const rrep = buildReport([{ stage: 'probe', label: 'f', scores: { reasons: [rcm] }, cli: {} }, { stage: 'probe', label: 'f', scores: { reasons: [{ ...rcm, dir: 'human', str: 0, why: 'page and worker agree', val: { page_renderer: 'SwiftShader', worker_renderer: 'SwiftShader', leak: false, worker: true, mismatch: null } }] }, cli: {} }]);
   assert.ok(/\| f \| 2 \| 100% \| 0% \| renderer x1 \| (Intel Iris|SwiftShader) \| SwiftShader \|/.test(rrep), rrep);
   // v0.2.0 fields: columns appear only when present; old lines still report
@@ -125,11 +125,11 @@ function thresholdAnalysis(lines, scales = [1, 2, 3]) {
   out.push('', 'Share of probe-stage loads below `low` (let in after paying the probe; the rest go to heavy or the gate) as the threshold moves, at today\'s human evidence weights:', '');
   out.push(table(['low', ...groups.map(([g, ls]) => `${g} (${ls.length})`)],
     [0.35, 0.375, 0.4, 0.42, 0.45, 0.475, 0.5].map((lo) => [lo, ...groups.map(([, ls]) => share(ls, (l) => auto(l) < lo))])));
-  out.push('', 'Human evidence scaled (weights and caps on human-direction items multiplied; bot items untouched). Share let in after the probe (below `low` 0.40), and share at or above `high` 0.80:', '');
-  out.push(table(['human scale', 'max-human-evidence floor', ...groups.map(([g]) => `${g} <0.40`), ...groups.map(([g]) => `${g} >=0.80`)],
+  out.push('', 'Human evidence scaled (weights and caps on human-direction items multiplied; bot items untouched). Share let in after the probe (below `low` 0.40), and share at or above `high` 0.64:', '');
+  out.push(table(['human scale', 'max-human-evidence floor', ...groups.map(([g]) => `${g} <0.40`), ...groups.map(([g]) => `${g} >=0.64`)],
     scales.map((s) => {
       const floor = project(['hash_rate_vs_device', 'clock_tz_consistency', 'hidden_url_timing'].map((m) => ({ m, dir: 'human', str: 1, why: 'x' })), s).toFixed(3);
-      return [`x${s}`, floor, ...groups.map(([, ls]) => share(ls, (l) => auto(l, s) < 0.4)), ...groups.map(([, ls]) => share(ls, (l) => auto(l, s) >= 0.8))];
+      return [`x${s}`, floor, ...groups.map(([, ls]) => share(ls, (l) => auto(l, s) < 0.4)), ...groups.map(([, ls]) => share(ls, (l) => auto(l, s) >= 0.64))];
     })));
   return out;
 }

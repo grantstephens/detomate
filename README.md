@@ -22,7 +22,7 @@ Or follow [the same instructions](https://detomate.hub13.xyz/agents.md) yourself
 
 ## Status
 
-Early. The Rust core, the small and heavy proof-of-work puzzles, the standalone service, the browser client and twelve signal modules are built and tested. Thresholds and weights are not final: every module starts in record mode (measures, carries no weight) and is counted on real traffic before it gets any. The [roadmap](https://detomate.hub13.xyz/roadmap/) and [field notes](https://detomate.hub13.xyz/field-notes/) say what is measured, what is not and what did not work.
+Early. The Rust core, the small and heavy proof-of-work puzzles, the standalone service, the browser client and twelve signal modules are built and tested. Thresholds and weights are not final: all modules but the upload test count by default, and a new one starts in record mode (measures, carries no weight) until it has been counted on real traffic. The [roadmap](https://detomate.hub13.xyz/roadmap/) and [field notes](https://detomate.hub13.xyz/field-notes/) say what is measured, what is not and what did not work.
 
 No signal is foolproof, and a determined attacker can get round any of them. Detomate aims to make each request cost more and the cheapest route past it as expensive as possible. It does not prove a client is human.
 

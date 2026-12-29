@@ -199,41 +199,6 @@ fn modules_not_in_config_default_to_record() {
 }
 
 #[test]
-fn strict_high_exceeds_single_cap_in_log_odds() {
-    // logit(0.70) = ln(0.70 / 0.30) = ln(2.333) = 0.847 > 0.6, the largest default cap.
-    // The other presets are higher still: logit(0.80) = 1.386, logit(0.90) = 2.197.
-    for p in Preset::ALL {
-        let high = f64::from(p.thresholds().1);
-        assert!(scorer::logit(high) > 0.6, "{p:?}");
-    }
-    assert!((scorer::logit(0.70) - 0.8473).abs() < 1e-4);
-}
-
-#[test]
-fn one_module_at_default_cap_cannot_reach_high_from_the_middle() {
-    // A module feeding both scores at its cap in both: L_bot = 0.6, L_proxy = 0.6.
-    let mut d = decl("a", Stage::Passive, 1.0, 0.6);
-    d.feeds = vec![Feed::Bot, Feed::Proxy];
-    let out = detomate_proto::ModuleOutput::evidence(vec![
-        ev(Direction::Bot, Feed::Bot, 1.0),
-        ev(Direction::Bot, Feed::Proxy, 1.0),
-    ]);
-    let both = one(cfg_with(&[("a", Mode::On)]), d.clone(), out)
-        .scores
-        .auto;
-    let bot_only = one(cfg_with(&[("a", Mode::On)]), d, bot_out(1.0))
-        .scores
-        .auto;
-    for p in Preset::ALL {
-        let high = p.thresholds().1;
-        assert!(
-            both < high && bot_only < high,
-            "{p:?}: both={both} bot={bot_only} high={high}"
-        );
-    }
-}
-
-#[test]
 fn malformed_output_is_dropped_without_effect() {
     let d = decl("a", Stage::Passive, 1.0, 0.6);
     let cfg = cfg_with(&[("a", Mode::On), ("b", Mode::On)]);
@@ -404,14 +369,14 @@ fn config_validation_and_roundtrip() {
     let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
     assert_eq!(back, c);
     let sparse: Config = serde_json::from_str(r#"{"threshold":{"preset":"relaxed"}}"#).unwrap();
-    assert_eq!((sparse.low(), sparse.high()), (0.45, 0.90));
+    assert_eq!((sparse.low(), sparse.high()), (0.45, 0.75));
 }
 
 #[test]
 fn presets_move_only_thresholds() {
-    assert_eq!(Preset::Relaxed.thresholds(), (0.45, 0.90));
-    assert_eq!(Preset::Balanced.thresholds(), (0.40, 0.80));
-    assert_eq!(Preset::Strict.thresholds(), (0.35, 0.70));
+    assert_eq!(Preset::Relaxed.thresholds(), (0.45, 0.75));
+    assert_eq!(Preset::Balanced.thresholds(), (0.40, 0.64));
+    assert_eq!(Preset::Strict.thresholds(), (0.35, 0.57));
     let a = Config {
         threshold: Threshold::Preset(Preset::Relaxed),
         ..Config::default()

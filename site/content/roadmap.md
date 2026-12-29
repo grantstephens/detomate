@@ -32,7 +32,7 @@ Detomate is early. This page separates what exists from what is planned. Planned
 ## In progress
 
 - Collecting human data. Few humans are in the data so far; [help tune Detomate](/calibrate/).
-- Setting default weights and thresholds from that data. Everything is record-only until then.
+- Tuning the default weights and thresholds from that data.
 - Measuring how long the heavy puzzle takes on real phones at the default target.
 
 ## Planned

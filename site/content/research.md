@@ -42,7 +42,7 @@ The Picasso paper (a device-class fingerprint with a hardware-bound proof of wor
 
 - It prices the work by evidence rather than charging a fixed cost.
 - It leans on signals that measure the machine and the line rather than asking the browser about itself.
-- Every signal is a module that is off, record-only or on, and ships record-only until measured.
+- Every signal is a module that is off, record-only or on, and a new one ships record-only until measured.
 - Scores come with reasons; the site owner decides what a band does.
 - It stores nothing about a visitor once the check is done, apart from record mode, the tuning tool that this site uses and tells you about.
 

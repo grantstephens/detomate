@@ -9,7 +9,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-use detomate_core::{Gate, GateAction, GateCost, GateRequest, GateSet};
+use detomate_core::{DEFAULT_ON_MODULES, Gate, GateAction, GateCost, GateRequest, GateSet};
 use detomate_pow::{HeavyPuzzle, Puzzle};
 use detomate_service::app::build_with_env;
 use detomate_service::config::Config;
@@ -243,6 +243,10 @@ fn router_in(
     std::fs::write(dir.join("edge.key"), EDGE_KEY).unwrap();
     std::fs::create_dir_all(dir.join("assets")).unwrap();
     let mut c = Config::from_toml(toml).unwrap();
+    // Each config here names the modules it is about; the rest only record.
+    for name in DEFAULT_ON_MODULES {
+        c.engine.modules.entry(name.into()).or_default();
+    }
     // The grace has its own test; everywhere else a missing hit must not slow the tests down.
     if !toml.contains("hidden_grace_ms") {
         c.service.hidden_grace_ms = 0;
@@ -466,10 +470,10 @@ async fn clean_request_passes_with_score_headers() {
     assert_eq!(r.header("x-detomate-verdict"), Some("2"));
     assert_eq!(
         r.header("x-detomate-reasons"),
-        Some("tls_ua_coherence:-0.08")
+        Some("tls_ua_coherence:-0.20")
     );
     let auto: f32 = r.header("x-detomate-auto").unwrap().parse().unwrap();
-    assert!((0.47..0.49).contains(&auto), "{auto}");
+    assert!((0.44..0.46).contains(&auto), "{auto}");
     assert_eq!(
         r.header("x-detomate-auto").unwrap().len(),
         5,

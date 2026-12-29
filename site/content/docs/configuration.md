@@ -112,13 +112,13 @@ The automation score runs from 0 to 1. Two thresholds, `low` and `high`, divide 
 
 | Preset | `low` | `high` |
 |---|---|---|
-| `relaxed` | 0.45 | 0.90 |
-| `balanced` (default) | 0.40 | 0.80 |
-| `strict` | 0.35 | 0.70 |
+| `relaxed` | 0.45 | 0.75 |
+| `balanced` (default) | 0.40 | 0.64 |
+| `strict` | 0.35 | 0.57 |
 
 A visitor whose score is below `low` passes at the passive stage. From the probe stage on, a visitor passes when the bot evidence against it is small (`probe_pass_bot_nats`). Otherwise it goes to the next stage, or, at `high` or above, to a cheap gate if one is reachable. Below `high` nobody is gated: after the heavy stage such a visitor passes with low trust, and at `high` or above goes to a gate.
 
-Set the preset with `threshold = { preset = "strict" }` under `[engine]`, or explicit numbers with `threshold = { explicit = { low = 0.4, high = 0.8 } }`. Explicit numbers must satisfy `0 < low < 0.5` and `low < high < 1`. The upper bound on `low` is what makes an unknown visitor (score 0.5) leave the passive stage. Presets move only the thresholds, never the module settings.
+Set the preset with `threshold = { preset = "strict" }` under `[engine]`, or explicit numbers with `threshold = { explicit = { low = 0.4, high = 0.64 } }`. Explicit numbers must satisfy `0 < low < 0.5` and `low < high < 1`. The upper bound on `low` is what makes an unknown visitor (score 0.5) leave the passive stage. Presets move only the thresholds, never the module settings.
 
 ### Modules
 
@@ -126,11 +126,11 @@ Each built-in module can be set under `[engine.modules.<name>]`:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `mode` | `record` | `off`: not run. `record`: runs and is listed, but carries no weight. `on`: counts toward the scores. |
+| `mode` | `on` (`record` for `upload_vs_network`) | `off`: not run. `record`: runs and is listed, but carries no weight. `on`: counts toward the scores. |
 | `w` | the module's own weight | Weight override. Finite, not negative. |
 | `cap` | the module's own cap | Cap on one item's contribution, in nats. Finite, not negative, and never above 1.5. |
 
-A module with no entry runs in `record` mode: new signals ship record-only until they are measured on real traffic. The names, default weights and caps are on the [Modules](/docs/modules/) page. A name that is not a built-in module is reported at start-up and ignored.
+A module with no entry is `on`, except `upload_vs_network`, which only records until it is verified on real traffic. New modules ship record-only. Set `mode = "record"` on any module you want to measure before it counts. The names, default weights and caps are on the [Modules](/docs/modules/) page. A name that is not a built-in module is reported at start-up and ignored.
 
 About `block`: it acts only when a module that is `on` and declares strong silence gets no answer. None of the built-in modules declares strong silence, so with the built-in set `block` has no effect today.
 
@@ -233,4 +233,4 @@ mode = "record"
 kind = "allow"
 ```
 
-To act on the modules instead of only recording them, change some `mode` values to `"on"`, choose a threshold, and replace the `allow` gate with a real one. Start with `strict` thresholds and few modules turned on, watch the [stage mix](/docs/quickstart/), and read the [field notes](/field-notes/) for why the defaults are what they are. All weights are first guesses.
+To act on the findings instead of only recording them, delete the `[engine.modules.*]` entries and replace the `allow` gate with a real one, or with no gate to refuse. Without real visitors to compare against, record first: watch the [stage mix](/docs/quickstart/) and read the [field notes](/field-notes/). All weights are first guesses.

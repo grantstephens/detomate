@@ -51,8 +51,8 @@ impl RenderConsistency {
                 &[Need::ClientScript],
                 &[Feed::Bot],
                 Silence::Ignore,
-                0.2,
-                0.2,
+                1.0,
+                0.6,
             ),
         }
     }
@@ -324,7 +324,6 @@ mod tests {
         assert_eq!(d.needs, vec![Need::ClientScript]);
         assert_eq!(d.feeds, vec![Feed::Bot]);
         assert_eq!(d.silence, Silence::Ignore);
-        assert_eq!((d.w, d.cap), (0.2, 0.2));
     }
 
     #[test]

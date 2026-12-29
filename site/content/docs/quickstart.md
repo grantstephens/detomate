@@ -18,7 +18,7 @@ Add Detomate bot protection to my site. Read {{url}}/agents.md and follow it.
 
 </div>
 
-This page takes you from nothing to a working setup in record mode: the service runs, your reverse proxy asks it about each request, and you can see what it measured. Nothing is blocked until you decide to turn modules on.
+This page takes you from nothing to a working setup in record mode: the service runs, your reverse proxy asks it about each request, and you can see what it measured. Nothing is blocked while the `allow` gate is in place.
 
 Detomate is early software. Images are published to `ghcr.io/grantstephens/detomate` (the service) and `ghcr.io/grantstephens/detomate-site`, or you can build the service from source or from the `Dockerfile` at the root of the [repository](https://github.com/grantstephens/detomate). The commands below were run against a release build.
 
@@ -67,12 +67,12 @@ Start it:
 ./target/release/detomate-service --config detomate.toml
 ```
 
-The service warns that record mode is on, lists each module as record-only (all modules are record-only unless you configure them), and logs `listening on 127.0.0.1:8787`. The secret file is created on first start with mode `0600`. Keep it: it signs the challenges and pass cookies, so a new secret invalidates every pass cookie in circulation.
+The service warns that record mode is on, names `upload_vs_network` as record-only, and logs `listening on 127.0.0.1:8787`. The secret file is created on first start with mode `0600`. Keep it: it signs the challenges and pass cookies, so a new secret invalidates every pass cookie in circulation.
 
 Why these settings:
 
 - `trusted_proxies` says which peers may tell the service who the real client is and which URL was requested. A request from any other peer has its forwarding headers ignored. Leave your proxy out of this list and every visitor looks like the proxy.
-- With no `[engine.modules.*]` entries every module is in `record` mode: it measures and is listed, but carries no weight. Nobody scores low, so everybody is sent to a check, and passes it because nothing counts against them. The `allow` gate is there so that nobody can be refused. That is exactly what you want while you are learning what your traffic looks like. [Configuration](/docs/configuration/) shows how to turn modules on.
+- With no `[engine.modules.*]` entries every module but the upload test is `on`: its findings count toward the score. The `allow` gate lets in everyone the checks would otherwise refuse, so nobody is turned away while you learn what your traffic looks like. [Configuration](/docs/configuration/) shows how to change modules and thresholds.
 - With no `[[gates]]` the service refuses whoever reaches the gate stage.
 
 The same service, run from the container image, reads its config from a mounted file. The `Dockerfile` defaults to `--config /app/detomate.toml`; mount your own file over it and a volume at `/data` for the secret and records.

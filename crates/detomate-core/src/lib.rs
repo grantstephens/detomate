@@ -11,8 +11,8 @@ pub mod report;
 pub mod scorer;
 
 pub use config::{
-    Config, ConfigError, DEFAULT_HUMAN_CREDIT_MODULES, DEFAULT_PASSIVE_REFUSE_MIN_MODULES,
-    DEFAULT_PROBE_PASS_BOT_NATS, ModuleCfg, Preset, Threshold,
+    Config, ConfigError, DEFAULT_HUMAN_CREDIT_MODULES, DEFAULT_ON_MODULES,
+    DEFAULT_PASSIVE_REFUSE_MIN_MODULES, DEFAULT_PROBE_PASS_BOT_NATS, ModuleCfg, Preset, Threshold,
 };
 pub use engine::{Engine, EngineError, Outcome};
 pub use funnel::{Decision, Funnel, TOOL_UA_REASONS, Trust};
