@@ -2,7 +2,7 @@
 
 Normative for `crates/detomate-modules`. Each module is one file `src/<name>.rs` exporting `pub struct <CamelName>` with `pub fn new() -> Self`, implementing `detomate_core::Module`. Shared helpers: `src/util.rs` (evidence/decl builders, payload readers) and `src/ua.rs` (user-agent classification). Scoring semantics: `docs/contracts/scoring.md`.
 
-**All thresholds and bands below are first guesses, held as named `const`s at the top of each file with a `// UNVERIFIED: recalibrate from record-mode data (M5)` comment.** Every module ships in Record mode (the core's default for modules absent from config), so a wrong guess costs nothing until measured.
+**All thresholds and bands below are first guesses, held as named `const`s at the top of each file with a `// UNVERIFIED: recalibrate from record-mode data (M5)` comment.** A module absent from config is On if it is named in `detomate_core::DEFAULT_ON_MODULES` (every built-in but `upload_vs_network`) and Record otherwise, so a new module ships record-only until measured.
 
 ## Conventions
 - A module returns at most one `Evidence` per feed (`validate_output` rejects more). Where several sub-checks fire for one feed, return the **strongest** (highest `str`) and name it in `why`; if none fire but at least one check applied and passed, return the module's human-direction item; if nothing applied, `Neutral`.
@@ -17,7 +17,7 @@ Normative for `crates/detomate-modules`. Each module is one file `src/<name>.rs`
 | name | stage | needs | feeds | silence | w | cap |
 |---|---|---|---|---|---|---|
 | `asn_geo_rdns` | passive | none | proxy, bot | ignore | 0.6 | 0.6 |
-| `tls_ua_coherence` | passive | none | bot | ignore | 0.4 | 0.5 |
+| `tls_ua_coherence` | passive | none | bot | ignore | 1.0 | 0.6 |
 | `resource_fetch_coherence` | probe | none | bot | ignore | 0.4 | 0.5 |
 | `hash_rate_vs_device` | probe | client_script | bot | mild | 0.6 | 0.6 |
 | `clock_tz_consistency` | probe | client_script | bot, proxy | mild | 0.5 | 0.5 |

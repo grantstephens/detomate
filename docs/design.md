@@ -58,7 +58,7 @@ Every signal is a module with the same small shape, so any can be switched on or
 **Per-module setting**
 
 - **Off:** never runs, costs nothing.
-- **Record only:** runs and appears in the reasons, but carries zero weight. Every new signal ships this way until it has been measured on real traffic.
+- **Record only:** runs and appears in the reasons, but carries zero weight. Every new signal ships this way until it has been measured on real traffic; the built-in ones that have been are on by default.
 - **On:** runs and counts.
 
 **Requirements.** A module declares what it needs, such as client script, a UDP endpoint, or edge headers. If a requirement is not met the module quietly turns itself off and the reasons list says why.

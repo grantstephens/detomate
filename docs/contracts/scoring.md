@@ -47,11 +47,11 @@ auto    = sigma(L_auto)
 ```
 Defaults: `k = 0.5`, `b0 = 0.5`. Unknown bot evidence (`L_bot = 0`) gives `gate = 0.38`; with credited human evidence (`L_bot = -1.2`, only possible from a human-credit module) `gate = 0.15`; two corroborating bot items (`L_bot = 1.2`) give `gate = 0.67`. A datacenter ASN is expressed as direct bot-feed evidence by its module, not through `k`. Human-like proxy evidence never lowers the automation score.
 
-A VPN or relay alone (`vpn` class: proxy item `0.8 * 0.6 = 0.48`, `L_bot = 0`) scores `sigma(0.5 * 0.48 * 0.378) = 0.5227`: under every preset's `high` (0.70 to 0.90) and the guard's 0.64, but above an explicit `high` of 0.52. A VPN is not bot evidence, so it must never be refused on that score: at the passive stage no bot module corroborates it (so it is challenged), and after the probe `L_bot_pos = 0` passes it. Pinned for every preset and the guard's thresholds by `crates/detomate-modules/tests/hardening.rs`.
+A VPN or relay alone (`vpn` class: proxy item `0.8 * 0.6 = 0.48`, `L_bot = 0`) scores `sigma(0.5 * 0.48 * 0.378) = 0.5227`: under every preset's `high` (0.57 to 0.75) and the guard's 0.64, but above an explicit `high` of 0.52. A VPN is not bot evidence, so it must never be refused on that score: at the passive stage no bot module corroborates it (so it is challenged), and after the probe `L_bot_pos = 0` passes it. Pinned for every preset and the guard's thresholds by `crates/detomate-modules/tests/hardening.rs`.
 
 ## Invariants (core tests must enforce)
 1. **Bounded:** `|eff| <= cap` per item, and a module returns at most one item per feed (validation rejects duplicates, `MAX_EVIDENCE = 2`), so `cap` bounds a module's total contribution to each score; `cap` is further clamped to a global `MAX_CAP` (default 1.5) so a custom module cannot declare itself unbounded.
-2. **No single-signal crossing:** every default cap `<= 0.6`, and `0.6 < logit(high)` for the *strict* preset's high threshold, so one module at its cap cannot reach the high threshold from the middle.
+2. **Bounded single signal:** every built-in default cap `<= 0.6`, so one module at its cap scores at most `sigma(0.6) = 0.646` from the middle. That is at or above `high` on `balanced` (0.64) and `strict` (0.57): one strong finding decides from the probe stage on. At the passive stage `passive_refuse_min_modules` still applies.
 3. Record mode changes no score.
 4. Scores are deterministic: same inputs, same bytes out, across platforms (compute in `f64`, round only at the API boundary).
 5. Every output carries the verdict version string (`"2"`: bot-only scoring); any change to a constant above bumps it. Score fixtures pin it (`expect.ver`).

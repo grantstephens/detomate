@@ -81,7 +81,7 @@ This is a small test, not a benchmark. The [field notes](/field-notes/) keep the
 <!--fig:signals|Twelve checks across three stages. A check can be off, record-only (measured, no weight) or on.-->
 
 - **Cost-based.** The price of the work follows the evidence rather than being flat.
-- **Measured, not guessed.** Every signal starts in record mode with zero weight and is counted on real traffic before it is given any. A rule change can be replayed over that traffic before it ships, to see who it would have refused. Several signals measure the machine rather than asking it.
+- **Measured, not guessed.** A new signal starts in record mode with zero weight and is counted on real traffic before it is given any. A rule change can be replayed over that traffic before it ships, to see who it would have refused. Several signals measure the machine rather than asking it.
 - **Different every visit.** The server asks each visit a different set of graphics questions, so a bot cannot rehearse them.
 - **Privacy by design.** Decisions are per page load, with no cross-request history and no visitor identifier. The signed pass note carries no identifier.
 - **No third parties.** The service runs on your own server. This site loads nothing from anyone else: no CDN scripts or fonts. Its visitor statistics come from the owner's own Umami server on a `hub13.xyz` address, not from an analytics company.

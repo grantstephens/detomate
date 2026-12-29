@@ -10,41 +10,17 @@ use detomate_core::{
 };
 use detomate_proto::{AsnClass, Direction, Feed, Mode, Scores, Signals, Stage, Value};
 
-/// The guard's configuration: nine modules on, the two unverified ones record-only, `low` 0.4
-/// and `high` 0.64, the robot-tell weights, passive signals allowed to refuse.
+/// The guard's configuration: the default modules and weights, `low` 0.4 and `high` 0.64,
+/// passive signals allowed to refuse.
 fn guard() -> Config {
-    let mut c = Config::default();
-    for n in [
-        "asn_geo_rdns",
-        "tls_ua_coherence",
-        "resource_fetch_coherence",
-        "hash_rate_vs_device",
-        "clock_tz_consistency",
-        "hidden_url_timing",
-        "heavy_rate_vs_device",
-        "hardware_probes",
-        "render_consistency",
-    ] {
-        let (w, cap) = match n {
-            "tls_ua_coherence" | "render_consistency" => (Some(1.0), Some(0.6)),
-            "hardware_probes" => (Some(0.6), Some(0.6)),
-            _ => (None, None),
-        };
-        c.modules.insert(
-            n.into(),
-            ModuleCfg {
-                mode: Mode::On,
-                w,
-                cap,
-            },
-        );
+    Config {
+        threshold: Threshold::Explicit {
+            low: 0.4,
+            high: 0.64,
+        },
+        min_stage_to_skip_to_gate: Stage::Passive,
+        ..Config::default()
     }
-    c.threshold = Threshold::Explicit {
-        low: 0.4,
-        high: 0.64,
-    };
-    c.min_stage_to_skip_to_gate = Stage::Passive;
-    c
 }
 
 struct Record {
@@ -216,8 +192,12 @@ fn gl_signature_prices_a_spoofed_renderer_over_software_limits_only_when_on() {
             .unwrap()
     };
 
-    // Record mode (the default for a module the config does not name): visible, weightless.
-    let (s, d) = run(&guard(), r.stage, &r.sig, &with(&software));
+    // Record mode: visible, weightless.
+    let mut recording = guard();
+    recording
+        .modules
+        .insert("gl_signature".into(), ModuleCfg::default());
+    let (s, d) = run(&recording, r.stage, &r.sig, &with(&software));
     assert_eq!(d, Decision::Pass { trust: Trust::Full }, "{s:?}");
     assert!(
         reason(&s).str > 0.5 && reason(&s).eff == 0.0,
@@ -581,6 +561,10 @@ fn a_vpn_alone_is_never_refused_at_any_preset_or_on_the_guard() {
             min_stage_to_skip_to_gate: Stage::Passive,
             ..Config::default()
         };
+        // A VPN alone: every other module only records.
+        for m in detomate_modules::all() {
+            cfg.modules.insert(m.decl().n.clone(), ModuleCfg::default());
+        }
         for n in ["asn_geo_rdns", "tls_ua_coherence"] {
             cfg.modules.insert(
                 n.into(),

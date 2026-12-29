@@ -44,7 +44,7 @@ Under the hood each signal is a bounded amount of evidence in log-odds. Amounts 
 
 Proxy evidence is context, not an addend. It only counts when it points to a proxy, and only in proportion to how elevated the bot evidence already is. A human on a VPN looks like a normal browser behind a different network, so it costs them little. Human-like proxy evidence never lowers the automation score. A datacenter address is expressed as direct bot evidence by the network module instead.
 
-Each module's contribution is capped, and no default cap is enough on its own to reach the strictest preset's top threshold. One noisy signal cannot decide a visit. Scores are deterministic and every output carries a verdict version (now `2`), so tuning is traceable. Evidence for "this is a person" counts only from the hardware probes; other modules show it in their reasons with no effect on the score, because a client can supply those values itself.
+Each module's contribution is capped at 0.6 nats by default. A single finding at that cap scores 0.646, which is over `high` on the balanced and strict presets, so one strong finding is enough after the probe; refusing on the very first request still takes two modules. Scores are deterministic and every output carries a verdict version (now `2`), so tuning is traceable. Evidence for "this is a person" counts only from the hardware probes; other modules show it in their reasons with no effect on the score, because a client can supply those values itself.
 
 ## Presets and thresholds
 
@@ -52,9 +52,9 @@ One dial, two thresholds on the automation score. A preset sets both and only mo
 
 | Preset | Low | High |
 | --- | --- | --- |
-| relaxed | 0.45 | 0.90 |
-| balanced (default) | 0.40 | 0.80 |
-| strict | 0.35 | 0.70 |
+| relaxed | 0.45 | 0.75 |
+| balanced (default) | 0.40 | 0.64 |
+| strict | 0.35 | 0.57 |
 
 Owners can give explicit numbers instead. With the default settings a first request never scores below 0.5, so in practice every visitor without a pass does the stage-2 check. Below **low** a client is let in. Between low and **high** it goes through the next stage. Above high it goes to a gate.
 

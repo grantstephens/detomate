@@ -18,7 +18,7 @@ Add Detomate bot protection to my site. Read {{url}}/agents.md and follow it.
 
 </div>
 
-This page takes you from nothing to a working setup in record mode: the service runs, your reverse proxy asks it about each request, and you can see what it measured. Nothing is blocked until you decide to turn modules on.
+This page takes you from nothing to a working setup in record mode: the service runs, your reverse proxy asks it about each request, and you can see what it measured. Nothing is blocked while the `allow` gate is in place.
 
 Detomate is early software. Images are published to `ghcr.io/grantstephens/detomate` (the service) and `ghcr.io/grantstephens/detomate-site`, or you can build the service from source or from the `Dockerfile` at the root of the [repository](https://github.com/grantstephens/detomate). The commands below were run against a release build.
 

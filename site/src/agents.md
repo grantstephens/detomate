@@ -96,39 +96,6 @@ shadow = false                                    # enforce: siteverify fails a 
 
 [heavy]
 upload_bytes = 0
-
-[engine]
-threshold = { explicit = { low = 0.4, high = 0.64 } }   # refuse at 0.64, as the project's test page does
-
-# Without "on" a module only measures and every visitor scores as unknown.
-[engine.modules.asn_geo_rdns]
-mode = "on"
-[engine.modules.tls_ua_coherence]
-mode = "on"
-w = 1.0
-cap = 0.6
-[engine.modules.resource_fetch_coherence]
-mode = "on"
-[engine.modules.hash_rate_vs_device]
-mode = "on"
-[engine.modules.heavy_rate_vs_device]
-mode = "on"
-[engine.modules.clock_tz_consistency]
-mode = "on"
-[engine.modules.hidden_url_timing]
-mode = "on"
-[engine.modules.hardware_probes]
-mode = "on"
-w = 0.6
-cap = 0.6
-[engine.modules.render_consistency]
-mode = "on"
-w = 1.0
-cap = 0.6
-[engine.modules.gl_signature]
-mode = "on"
-[engine.modules.latency_probe]
-mode = "on"
 ```
 
 Then create the secret and start it. Keep `.env` out of version control.

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::scorer::Params;
 
-/// Owner setting for one module. A module with no entry runs in [`Mode::Record`].
+/// Owner setting for one module. A module with no entry runs as [`Config::mode_of`] says.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModuleCfg {
@@ -21,7 +21,7 @@ pub struct ModuleCfg {
 }
 
 impl Default for ModuleCfg {
-    /// New signals ship record-only until measured on real traffic.
+    /// Record-only, as for a module that is not in [`DEFAULT_ON_MODULES`].
     fn default() -> Self {
         Self {
             mode: Mode::Record,
@@ -44,9 +44,9 @@ impl Preset {
     /// `(low, high)` thresholds on the automation score.
     pub const fn thresholds(self) -> (f32, f32) {
         match self {
-            Preset::Relaxed => (0.45, 0.90),
-            Preset::Balanced => (0.40, 0.80),
-            Preset::Strict => (0.35, 0.70),
+            Preset::Relaxed => (0.45, 0.75),
+            Preset::Balanced => (0.40, 0.64),
+            Preset::Strict => (0.35, 0.57),
         }
     }
 
@@ -76,6 +76,22 @@ impl Threshold {
         }
     }
 }
+
+/// Modules that count toward the score without a config entry: those whose evidence held up on real
+/// traffic. Every other module, new ones included, is record-only until it is measured.
+pub const DEFAULT_ON_MODULES: [&str; 11] = [
+    "asn_geo_rdns",
+    "tls_ua_coherence",
+    "resource_fetch_coherence",
+    "hash_rate_vs_device",
+    "clock_tz_consistency",
+    "hidden_url_timing",
+    "heavy_rate_vs_device",
+    "hardware_probes",
+    "render_consistency",
+    "gl_signature",
+    "latency_probe",
+];
 
 /// Default for [`Config::probe_pass_bot_nats`]: from the probe stage on, a client passes when the
 /// positive bot evidence against it sums to no more than this. A real browser that paid the probe
@@ -173,9 +189,14 @@ impl Config {
         self.human_credit_modules.iter().any(|m| m == name)
     }
 
-    /// Mode for a module; modules not in the config are record-only.
+    /// Mode for a module: its config entry, else on for [`DEFAULT_ON_MODULES`] and record-only for
+    /// the rest.
     pub fn mode_of(&self, name: &str) -> Mode {
-        self.modules.get(name).map_or(Mode::Record, |m| m.mode)
+        match self.modules.get(name) {
+            Some(m) => m.mode,
+            None if DEFAULT_ON_MODULES.contains(&name) => Mode::On,
+            None => Mode::Record,
+        }
     }
 
     pub fn check(&self) -> Result<(), ConfigError> {

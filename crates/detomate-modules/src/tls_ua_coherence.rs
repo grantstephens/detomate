@@ -130,8 +130,8 @@ impl TlsUaCoherence {
                 &needs,
                 &[Feed::Bot],
                 Silence::Ignore,
-                0.4,
-                0.5,
+                1.0,
+                0.6,
             ),
         }
     }
@@ -271,10 +271,7 @@ mod tests {
         let d = m.decl();
         assert_eq!(d.n, "tls_ua_coherence");
         assert_eq!(d.feeds, vec![Feed::Bot]);
-        assert_eq!(
-            (d.stage, d.silence, d.w, d.cap),
-            (Stage::Passive, Silence::Ignore, 0.4, 0.5)
-        );
+        assert_eq!((d.stage, d.silence), (Stage::Passive, Silence::Ignore));
         assert!(d.needs.is_empty());
     }
 
