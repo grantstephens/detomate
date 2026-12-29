@@ -8,6 +8,16 @@ order: 20
 
 # Quickstart
 
+Using a coding agent? Paste this into it. The [instructions it reads](/agents.md) set up the form widget with the published image and block what fails the check.
+
+<div class="agent-line">
+
+```text
+Add Detomate bot protection to my site. Read {{url}}/agents.md and follow it.
+```
+
+</div>
+
 This page takes you from nothing to a working setup in record mode: the service runs, your reverse proxy asks it about each request, and you can see what it measured. Nothing is blocked until you decide to turn modules on.
 
 Detomate is early software. Images are published to `ghcr.io/grantstephens/detomate` (the service) and `ghcr.io/grantstephens/detomate-site`, or you can build the service from source or from the `Dockerfile` at the root of the [repository](https://github.com/grantstephens/detomate). The commands below were run against a release build.

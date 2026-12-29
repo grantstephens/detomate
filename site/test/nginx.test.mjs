@@ -368,6 +368,12 @@ const denied = [
   const smap = (await site({ path: '/sitemap.xml' })).body.toString();
   check('sitemap.xml does not list the disallowed pages', !/\/calibrate\/|\/block-test\//.test(smap), smap);
   check('sitemap.xml lists the visible sitemap page and carries lastmod dates', /<loc>https:\/\/detomate\.hub13\.xyz\/sitemap\/<\/loc>/.test(smap) && /<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/.test(smap), smap.slice(0, 400));
+  for (const md of ['/agents.md', '/docs/index.md', '/docs/quickstart.md']) {
+    const r = await site({ path: md });
+    check(`${md}: served as Markdown`, r.status === 200 && /^text\/markdown/.test(r.headers['content-type']) && /^# /.test(r.body.toString()), `${r.status} ${r.headers['content-type']}`);
+  }
+  const full = await site({ path: '/llms-full.txt' });
+  check('llms-full.txt: plain text holding the setup steps and the quickstart', full.status === 200 && /^text\/plain/.test(full.headers['content-type']) && /## Add it to a site/.test(full.body.toString()) && /# Quickstart/.test(full.body.toString()), `${full.status} ${full.headers['content-type']}`);
   const llms = await site({ path: '/llms.txt' });
   check('llms.txt: plain text, names the project and its licence, lists the pages', llms.status === 200 && /^text\/plain/.test(llms.headers['content-type']) && /^# Detomate/.test(llms.body.toString()) && /AGPL-3\.0/.test(llms.body.toString()) && /\/how-it-works\//.test(llms.body.toString()), `${llms.status} ${llms.headers['content-type']}`);
   const og = await site({ path: '/assets/og.png' });

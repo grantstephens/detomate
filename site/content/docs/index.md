@@ -12,6 +12,16 @@ Detomate is early software. It is built and tested, but the module weights and t
 
 ## Where to start
 
+Using a coding agent? Paste this into it ([what it will read](/agents.md)):
+
+<div class="agent-line">
+
+```text
+Add Detomate bot protection to my site. Read {{url}}/agents.md and follow it.
+```
+
+</div>
+
 - **[Quickstart](/docs/quickstart/)** runs the service, puts it behind nginx or Caddy, adds the widget to a form and shows what to check first.
 - **[Configuration](/docs/configuration/)** lists every key of the service's TOML file with its default and its limits, plus a complete example.
 - **[Modules](/docs/modules/)** explains each built-in signal: what it measures, what it concludes, and its default weight and cap.

@@ -12,6 +12,16 @@ order: 1
 
 <p class="cta"><a class="btn primary" href="{{repo}}" rel="noopener">View the source on GitHub</a> <a class="btn" href="/how-it-works/">How it works</a> <a class="btn" href="/block-test/">Try the blocking</a></p>
 
+**Add it with your coding agent.** Paste this into it ([what it will read](/agents.md)):
+
+<div class="agent-line">
+
+```text
+Add Detomate bot protection to my site. Read {{url}}/agents.md and follow it.
+```
+
+</div>
+
 <!--fig:hero|Detomate sits between visitors and your site. A person pays a fraction of a second; a script pays more, or is refused.-->
 
 Detomate decides how much work a client must do before a request is accepted. A flat proof of work charges everyone the same, so a scraper with plenty of resources pays once and walks through. Detomate makes the cost follow suspicion instead: a clean-looking browser pays very little, and a client that looks automated pays more.

@@ -254,6 +254,8 @@ for (const page of real) {
   page.html = page.html.replace('<!--sitemap-->', parts.join('\n'));
 }
 const byOrder = (a, b) => a.order - b.order || a.title.localeCompare(b.title);
+// Where a docs page's Markdown copy is served: `/docs/quickstart.md`, and `/docs/index.md` for `/docs/`.
+const mdPath = (p) => (p.url === '/docs/' ? '/docs/index.md' : `${p.url.slice(0, -1)}.md`);
 const inSection = (section) => real.filter((p) => p.section === section && !p.hidden).sort(byOrder);
 
 // ---- navigation -------------------------------------------------------------
@@ -301,7 +303,7 @@ for (const file of ['style.css', 'measure.js']) assetHash.update(await readFile(
 const assetVersion = assetHash.digest('hex').slice(0, 10);
 
 const template = await readFile(path.join(root, 'src', 'template.html'), 'utf8');
-const TEMPLATE_VARS = new Set([...SITE_VARS, 'og_image', 'og_alt', 'robots', 'jsonld', 'og_title', 'page_title', 'description', 'canonical', 'asset_version', 'body_class', 'logo', 'nav', 'sidebar', 'toc', 'content']);
+const TEMPLATE_VARS = new Set([...SITE_VARS, 'og_image', 'og_alt', 'robots', 'jsonld', 'og_title', 'page_title', 'description', 'canonical', 'alternate', 'asset_version', 'body_class', 'logo', 'nav', 'sidebar', 'toc', 'content']);
 function renderPage(vars) {
   return template.replace(/\{\{([a-z_]+)\}\}/g, (match, name) => {
     if (!TEMPLATE_VARS.has(name)) fail(`src/template.html: unknown variable ${match}`);
@@ -402,6 +404,7 @@ function pageHtml(page) {
     og_alt: escapeHtml(page.ogAlt ?? `${site.name}: ${site.tagline}`),
     robots: page.hidden || page.noindex ? 'noindex' : 'index, follow, max-image-preview:large, max-snippet:-1',
     jsonld: jsonLd(page, pageTitle),
+    alternate: page.section === 'docs' ? `<link rel="alternate" type="text/markdown" href="${mdPath(page)}">` : '',
     description: escapeHtml(page.description),
     canonical: `${site.url}${page.url}`,
     asset_version: assetVersion,
@@ -454,23 +457,45 @@ await writeFile(
   path.join(distDir, 'sitemap.xml'),
   `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${sitemap}\n</urlset>\n`,
 );
+// agents.md: how to add the project to a site, and the facts an assistant needs to answer questions about it,
+// written once in src/agents.md with the same {{variables}} as the pages.
+const agents = fillSiteVars(await readFile(path.join(root, 'src', 'agents.md'), 'utf8'), false);
+await writeFile(path.join(distDir, 'agents.md'), agents);
+// The documentation again as Markdown, for assistants: each docs page at `mdPath`, links made absolute.
+const full = [agents.trim()];
+for (const p of indexable.filter((x) => x.section === 'docs').sort(byOrder)) {
+  const { content } = matter(await readFile(path.join(contentDir, p.file), 'utf8'));
+  const md = fillSiteVars(content, false)
+    .replace(/<!--[\s\S]*?-->\n?|<\/?div[^>]*>\n?| \{#[\w-]+\}/g, '')
+    .replace(/\]\(\//g, `](${site.url}/`)
+    .trim();
+  await writeFile(path.join(distDir, mdPath(p)), `${md}\n`);
+  full.push(md);
+}
+await writeFile(path.join(distDir, 'llms-full.txt'), `${full.join('\n\n---\n\n')}\n`);
 // llms.txt (llmstxt.org): a plain-text map for language-model tools, one line per indexable page.
 {
   const groups = ['product', 'docs', 'project', 'legal'];
-  const lines = [`# ${site.name}`, '', `> ${site.tagline} Open source (${site.license}): ${site.repo}`, ''];
+  const lines = [
+    `# ${site.name}`,
+    '',
+    `> ${site.tagline} Open source (${site.license}): ${site.repo}`,
+    '',
+    '## For assistants',
+    '',
+    `- [agents.md](${site.url}/agents.md): read this to add ${site.name} to a site; also cost, status, limits and contact`,
+    `- [llms-full.txt](${site.url}/llms-full.txt): agents.md and all the documentation in one file`,
+    '',
+  ];
   for (const g of groups) {
     const list = indexable.filter((p) => p.section === g);
     if (!list.length) continue;
     lines.push(`## ${SECTION_LABELS[g]}`, '');
-    for (const p of list.sort(byOrder)) lines.push(`- [${p.title}](${site.url}${p.url}): ${p.description}`);
+    for (const p of list.sort(byOrder)) lines.push(`- [${p.title}](${site.url}${g === 'docs' ? mdPath(p) : p.url}): ${p.description}`);
     lines.push('');
   }
-  lines.push('## For assistants', '', `- [agents.md](${site.url}/agents.md): cost, how to get it, status, limits and contact, in one plain-text file`);
   await writeFile(path.join(distDir, 'llms.txt'), `${lines.join('\n').trim()}\n`);
 }
-// agents.md: the facts an assistant needs to answer questions about the project (cost, how to get it, contact,
-// status), written once in src/agents.md with the same {{variables}} as the pages.
-await writeFile(path.join(distDir, 'agents.md'), fillSiteVars(await readFile(path.join(root, 'src', 'agents.md'), 'utf8'), false));
 if (Object.keys(gitDates).length) {
   const out = JSON.stringify(Object.fromEntries(Object.entries({ ...storedDates, ...gitDates }).sort()), null, 2) + '\n';
   if (!existsSync(datesFile) || readFileSync(datesFile, 'utf8') !== out) await writeFile(datesFile, out);
