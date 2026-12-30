@@ -175,6 +175,7 @@ mode = "on"
 # Record only: the upload test's bands are not verified yet.
 [engine.modules.upload_vs_network]
 mode = "record"
-# Record only: not yet seen on real visitors.
+# The frame stamp. "on" since 30 Dec, watching only: in its first day every home check without a stamp claimed
+# an old browser, and no current one tripped it. This shows what the heavy puzzle does with them.
 [engine.modules.widget_frame]
-mode = "record"
+mode = "on"

@@ -459,3 +459,13 @@ The 72 that had loaded the page passed, except two that left within seconds. So 
 **Built: `widget_frame`** (record only): the frame carries a signed stamp that `start` sends back; missing, forged,
 stale or from another network is bot evidence. Unknown until recorded: how these clients get the frame (a local cache
 is a guess), and how often a real visitor trips it.
+
+## First day of the frame stamp (30 Dec)
+About 28 hours of `shadow`. Home and mobile checks that answered: 265 without a stamp, all claiming Chrome 118 to 121
+or Firefox 120 or 121 (197 passed); 82 with a good stamp, 80 of them current browsers, all passed. Meta replays a saved
+frame hours later from other addresses in its network (1169 stale). Replaying the same lines with the module `on`:
+passes 376 to 96, residential 274 to 83; the difference is asked for the heavy puzzle, which the record cannot answer.
+So it is `on` on `shadow` only (0.7.2). Small sample of real visitors, none labelled.
+
+Cached client files: the service sends `max-age=300`, the live site serves 4 hours (probably a Cloudflare setting), so
+"missing" after a release can last that long.
