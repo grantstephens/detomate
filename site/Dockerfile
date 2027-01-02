@@ -2,7 +2,7 @@
 # Build context is this directory:  docker build -f site/Dockerfile site/
 # (from the repository root).
 
-FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS build
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS build
 # Local testing only: BUILD_ARGS=--include-placeholders CHECK_ARGS=--allow-missing
 ARG BUILD_ARGS=""
 ARG CHECK_ARGS=""
