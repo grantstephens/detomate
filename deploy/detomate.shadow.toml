@@ -118,6 +118,13 @@ sitekey = "perthshire"
 hostnames = ["perthshire.events"]
 shadow = true
 
+# rexfuzzle.com: whole-site mode, no siteverify. The blog is on Cloudflare Pages, so there is no proxy to
+# mirror its page views.
+[[turnstile.sites]]
+sitekey = "rexfuzzle"
+hostnames = ["rexfuzzle.com"]
+shadow = true
+
 # The cycle forum's mailing list sign-up, next to the real Turnstile.
 [[turnstile.sites]]
 sitekey = "pkcf"

@@ -126,7 +126,7 @@ posts `error`.
 
 Same image, `deploy/detomate.shadow.toml`, prefix `/__shadow`, own volume. Engine settings are the guard's, so a record's
 `dec`/`would` is what enforcement *would* do; nothing it says is ever acted on. No upload test, cheap heavy puzzle.
-Sites: `perthshire` (no secret), `pkcf` (secret). Published on the docker host's LAN address, port 8092, for the
+Sites: `perthshire` and `rexfuzzle` (no secret, `?mode=page`), `pkcf` (secret). Published on the docker host's LAN address, port 8092, for the
 perthshire proxy; also proxied (allow-list) by the site nginx at `https://detomate.hub13.xyz/__shadow/` for other sites.
 The perthshire proxy mirrors page views to `P/check` without cookies or `Authorization`, skipping opted-out visitors
 (`DNT`, `Sec-GPC`, `detomate_optout`), non-GET, API, asset and admin paths.
